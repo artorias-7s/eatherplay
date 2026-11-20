@@ -1,0 +1,6 @@
+{
+  "name": "AetherPlay",
+  "description": "PS5-inspired unified Windows game launcher with interactive 3D physical game boxes, Steam/Epic manifest scanning, SteamGridDB artwork caching, and custom emulator ROM support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
