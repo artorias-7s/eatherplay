@@ -1,0 +1,332 @@
+import {
+  ArtworkFetchResult,
+  DEFAULT_LAUNCHER_SETTINGS,
+  DownloadItem,
+  ExeGame,
+  GameSource,
+  LauncherSettings,
+  SteamSyncData,
+  SteamTrophyReport,
+  UserProfile,
+  WishlistItem,
+} from '../types/launcher';
+
+export interface PersistedLauncherState {
+  games: ExeGame[];
+  savedAccounts: UserProfile[];
+  activeProfileId: string | null;
+  settings: LauncherSettings;
+  wishlist: WishlistItem[];
+  pinnedGameIds: string[];
+  initialScanDone?: boolean;
+  steamSync?: SteamSyncData | null;
+}
+
+interface ElectronBridge {
+  isElectron?: boolean;
+  storeGet: () => Promise<Partial<PersistedLauncherState>>;
+  storeSet: (partial: Partial<PersistedLauncherState>) => Promise<PersistedLauncherState>;
+  secretGetAll: () => Promise<Record<string, string>>;
+  secretSet: (key: string, value: string) => Promise<boolean>;
+  wipeAllData: () => Promise<boolean>;
+  focusWindow: () => Promise<boolean>;
+  pickAndCopyMedia: (
+    kind: 'audio' | 'image' | 'video' | 'avatar' | 'cover',
+    previousUrl?: string,
+  ) => Promise<{ mediaUrl: string; fileName: string; isVideo: boolean } | null>;
+  deleteMediaUrl: (mediaUrl: string) => Promise<boolean>;
+  pickExeFile: () => Promise<{
+    exePath: string;
+    title: string;
+    directory: string;
+    source: GameSource;
+  } | null>;
+  scanInstalledGames: () => Promise<ExeGame[]>;
+  launchExeGame: (game: ExeGame) => Promise<{ launched: boolean }>;
+  forceQuitActiveGame: () => Promise<boolean>;
+  getActiveGameState: () => Promise<{ running: boolean; game: { id: string; title: string } | null }>;
+  fetchSteamGridArtwork: (
+    payload: string | { title: string; steamAppId?: string },
+  ) => Promise<ArtworkFetchResult>;
+  fetchSteamOwnedGames: (
+    steamId64: string,
+  ) => Promise<{ appId: string; name: string; playtimeHours: number; coverUrl: string }[]>;
+  fetchSteamWishlist: (
+    steamId64: string,
+  ) => Promise<{ steamAppId: string; title: string; coverUrl: string; source: 'steam' }[]>;
+  fetchSteamTrophies: (steamId64: string, appId: string) => Promise<SteamTrophyReport>;
+  syncSteamProfile: (payload?: { apiKey?: string; steamId?: string }) => Promise<SteamSyncData>;
+  autoDetectSteamId: () => Promise<{
+    steamId64: string | null;
+    personaName: string | null;
+    source: 'registry' | 'loginusers' | null;
+  }>;
+  connectSteamGuided: (payload?: { steamId?: string }) => Promise<{
+    connected: boolean;
+    cancelled: boolean;
+    steamId64: string;
+    personaName: string | null;
+    detectedSource: 'registry' | 'loginusers' | null;
+  }>;
+  applyDisplaySettings: (display: LauncherSettings['display']) => Promise<boolean>;
+  quitApp: () => Promise<void>;
+  notifyNative: (payload: { title: string; body: string }) => Promise<boolean>;
+  captureScreenshot: () => Promise<{
+    mediaUrl: string;
+    dataUrl: string;
+    fileName: string;
+    byteLength: number;
+  }>;
+  toggleOverlay: () => Promise<boolean>;
+  closeOverlay: () => Promise<boolean>;
+  registerOverlayShortcut: (accelerator: string) => Promise<boolean>;
+  getDownloads: () => Promise<DownloadItem[]>;
+  pauseDownload: (id: string) => Promise<boolean>;
+  resumeDownload: (id: string) => Promise<boolean>;
+  cancelDownload: (id: string) => Promise<boolean>;
+  revealDownload: (id: string) => Promise<boolean>;
+  onGameStateChange: (
+    cb: (data: { running: boolean; elapsedHours?: number; gameId?: string }) => void,
+  ) => () => void;
+  onDownloadsUpdate: (cb: (list: DownloadItem[]) => void) => () => void;
+  onDownloadBlocked: (cb: (info: { filename: string; reason: string }) => void) => () => void;
+  onOverlayToggled: (cb: (open: boolean) => void) => () => void;
+}
+
+declare global {
+  interface Window {
+    electronAPI?: ElectronBridge;
+  }
+}
+
+const BROWSER_STATE_KEY = 'aetherplay_state_v2';
+
+export function isElectronRuntime(): boolean {
+  return Boolean(window.electronAPI?.isElectron);
+}
+
+export async function loadPersistedState(): Promise<PersistedLauncherState> {
+  const emptyDefault: PersistedLauncherState = {
+    games: [],
+    savedAccounts: [],
+    activeProfileId: null,
+    settings: DEFAULT_LAUNCHER_SETTINGS,
+    wishlist: [],
+    pinnedGameIds: [],
+  };
+
+  if (window.electronAPI) {
+    try {
+      const raw = (await window.electronAPI.storeGet()) as Partial<PersistedLauncherState> & {
+        localProfiles?: UserProfile[];
+      };
+      const rawAccounts = Array.isArray(raw?.savedAccounts)
+        ? raw.savedAccounts
+        : Array.isArray(raw?.localProfiles)
+          ? raw.localProfiles
+          : [];
+      return {
+        games: Array.isArray(raw?.games) ? raw.games : [],
+        savedAccounts: rawAccounts.filter((p) => p && p.isCloudAccount),
+        activeProfileId: raw?.activeProfileId ?? null,
+        settings: {
+          ...DEFAULT_LAUNCHER_SETTINGS,
+          ...(raw?.settings || {}),
+          display: {
+            ...DEFAULT_LAUNCHER_SETTINGS.display,
+            ...(raw?.settings?.display || {}),
+          },
+          overlay: {
+            ...DEFAULT_LAUNCHER_SETTINGS.overlay,
+            ...(raw?.settings?.overlay || {}),
+          },
+        },
+        wishlist: Array.isArray(raw?.wishlist) ? raw.wishlist : [],
+        pinnedGameIds: Array.isArray(raw?.pinnedGameIds) ? raw.pinnedGameIds : [],
+        initialScanDone: Boolean(raw?.initialScanDone),
+        steamSync: raw?.steamSync ?? null,
+      };
+    } catch {
+      return emptyDefault;
+    }
+  }
+
+  try {
+    const raw = localStorage.getItem(BROWSER_STATE_KEY);
+    if (!raw) return emptyDefault;
+    const parsed = JSON.parse(raw) as Partial<PersistedLauncherState> & {
+      localProfiles?: UserProfile[];
+    };
+    const rawAccounts = Array.isArray(parsed?.savedAccounts)
+      ? parsed.savedAccounts
+      : Array.isArray(parsed?.localProfiles)
+        ? parsed.localProfiles
+        : [];
+    return {
+      games: Array.isArray(parsed?.games) ? parsed.games : [],
+      savedAccounts: rawAccounts.filter((p) => p && p.isCloudAccount),
+      activeProfileId: parsed?.activeProfileId ?? null,
+      settings: {
+        ...DEFAULT_LAUNCHER_SETTINGS,
+        ...(parsed?.settings || {}),
+        display: {
+          ...DEFAULT_LAUNCHER_SETTINGS.display,
+          ...(parsed?.settings?.display || {}),
+        },
+        overlay: {
+          ...DEFAULT_LAUNCHER_SETTINGS.overlay,
+          ...(parsed?.settings?.overlay || {}),
+        },
+      },
+      wishlist: Array.isArray(parsed?.wishlist) ? parsed.wishlist : [],
+      pinnedGameIds: Array.isArray(parsed?.pinnedGameIds) ? parsed.pinnedGameIds : [],
+      initialScanDone: Boolean(parsed?.initialScanDone),
+      steamSync: parsed?.steamSync ?? null,
+    };
+  } catch {
+    return emptyDefault;
+  }
+}
+
+export async function savePersistedState(
+  partial: Partial<PersistedLauncherState>,
+): Promise<void> {
+  if (window.electronAPI) {
+    await window.electronAPI.storeSet(partial);
+    return;
+  }
+
+  try {
+    const current = await loadPersistedState();
+    const merged = { ...current, ...partial };
+    localStorage.setItem(BROWSER_STATE_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota errors in web preview
+  }
+}
+
+export async function wipeAllLocalStorage(): Promise<void> {
+  if (window.electronAPI) {
+    await window.electronAPI.wipeAllData();
+    return;
+  }
+  localStorage.removeItem(BROWSER_STATE_KEY);
+}
+
+export async function saveEncryptedSecret(key: string, value: string): Promise<void> {
+  if (window.electronAPI) {
+    await window.electronAPI.secretSet(key, value);
+    return;
+  }
+  // In web preview without Electron safeStorage, secrets remain strictly in session memory
+  browserSessionSecrets[key] = value;
+}
+
+const browserSessionSecrets: Record<string, string> = {};
+
+export async function getEncryptedSecrets(): Promise<Record<string, string>> {
+  if (window.electronAPI) {
+    return window.electronAPI.secretGetAll();
+  }
+  return { ...browserSessionSecrets };
+}
+
+export function cleanExeDisplayName(fileName: string): string {
+  const base = fileName.replace(/\.[^.]+$/, '');
+  return (
+    base
+      .replace(/[_.-]+/g, ' ')
+      .replace(/\b(win64|x64|shipping|dx12|dx11|launcher)\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim() || base
+  );
+}
+
+export async function pickLocalMediaFile(
+  kind: 'audio' | 'image' | 'video' | 'avatar' | 'cover',
+  previousUrl?: string,
+): Promise<{ mediaUrl: string; fileName: string; isVideo: boolean } | null> {
+  if (window.electronAPI) {
+    return window.electronAPI.pickAndCopyMedia(kind, previousUrl);
+  }
+
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept =
+      kind === 'audio'
+        ? 'audio/*'
+        : kind === 'video'
+          ? 'video/mp4,video/webm'
+          : kind === 'avatar'
+            ? 'image/*,video/mp4,video/webm'
+            : 'image/*';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) {
+        resolve(null);
+        return;
+      }
+      const isVideo = file.type.startsWith('video/');
+      const url = URL.createObjectURL(file);
+      resolve({ mediaUrl: url, fileName: file.name, isVideo });
+    };
+    input.click();
+  });
+}
+
+export async function triggerNativeToast(
+  title: string,
+  body: string,
+  dnd: boolean,
+): Promise<void> {
+  if (dnd) return;
+  if (window.electronAPI) {
+    await window.electronAPI.notifyNative({ title, body });
+    return;
+  }
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      new Notification(title, { body, silent: true });
+    } catch {
+      // Ignore restricted frame notification errors
+    }
+  }
+}
+
+export async function captureScreenshotDataUrl(): Promise<{
+  mediaUrl: string;
+  dataUrl: string;
+  fileName: string;
+}> {
+  if (window.electronAPI) {
+    return window.electronAPI.captureScreenshot();
+  }
+
+  // Browser preview fallback: capture active WebGL/viewport frame cleanly to JPEG
+  const canvas = document.createElement('canvas');
+  canvas.width = 1280;
+  canvas.height = 720;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const webglCanvas = document.querySelector('canvas');
+    ctx.fillStyle = '#06080D';
+    ctx.fillRect(0, 0, 1280, 720);
+    if (webglCanvas) {
+      try {
+        ctx.drawImage(webglCanvas, 0, 0, 1280, 720);
+      } catch {
+        // Ignore tainted canvas
+      }
+    }
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
+    ctx.font = '600 22px "Outfit", sans-serif';
+    ctx.fillText('AetherPlay Overlay Capture', 36, 52);
+  }
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+  return {
+    mediaUrl: dataUrl,
+    dataUrl,
+    fileName: `capture-${Date.now()}.jpg`,
+  };
+}

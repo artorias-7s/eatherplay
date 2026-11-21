@@ -1,11 +1,17 @@
 {
-  "name": "react-example",
+  "name": "aetherplay",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "AetherPlay PS4/PS5-inspired 3D Windows Game Launcher",
+  "author": "AetherPlay",
   "type": "module",
+  "main": "electron/main.js",
   "scripts": {
+    "start": "vite --port=3000 --host=0.0.0.0",
     "dev": "vite --port=3000 --host=0.0.0.0",
+    "electron": "electron .",
     "build": "vite build",
+    "build:win": "vite build && electron-builder --win nsis --x64 --config electron-builder.json",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
@@ -13,6 +19,7 @@
   "dependencies": {
     "@google/genai": "^2.4.0",
     "@react-three/fiber": "^9.8.2",
+    "@supabase/supabase-js": "^2.119.2",
     "@tailwindcss/vite": "^4.3.3",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.1.1",
@@ -30,7 +37,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",

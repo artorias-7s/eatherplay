@@ -12,7 +12,8 @@ export type ControllerButtonName =
   | 'dpad'
   | 'rs'
   | 'start'
-  | 'select';
+  | 'select'
+  | 'guide';
 
 interface ControllerGlyphProps {
   button: ControllerButtonName;
@@ -46,11 +47,7 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
     return (
       <span
         aria-hidden="true"
-        className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 ${
-          isPS
-            ? 'border-rose-400/60 text-rose-300 bg-rose-500/15'
-            : 'border-rose-400/60 text-rose-300 bg-rose-500/15'
-        } ${className}`}
+        className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 border-rose-400/60 text-rose-300 bg-rose-500/15 ${className}`}
       >
         {isPS ? '○' : 'B'}
       </span>
@@ -87,13 +84,17 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
     );
   }
 
-  const labelMap: Record<Exclude<ControllerButtonName, 'confirm' | 'back' | 'x' | 'y'>, string> = {
+  const labelMap: Record<
+    Exclude<ControllerButtonName, 'confirm' | 'back' | 'x' | 'y'>,
+    string
+  > = {
     lb: isPS ? 'L1' : 'LB',
     rb: isPS ? 'R1' : 'RB',
     dpad: 'D-Pad',
     rs: isPS ? 'R3' : 'RS',
     start: isPS ? 'Options' : 'Menu',
     select: isPS ? 'Create' : 'View',
+    guide: isPS ? 'PS' : 'Guide',
   };
 
   return (

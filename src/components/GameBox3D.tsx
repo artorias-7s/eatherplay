@@ -2,42 +2,32 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { GamePlatform, LauncherGame } from '../types/launcher';
+import { ExeGame, ThemeId } from '../types/launcher';
+import { CONSOLE_THEMES } from '../utils/themes';
 
 export interface GameBox3DProps {
-  game: LauncherGame;
+  game: ExeGame;
+  themeId: ThemeId;
   index: number;
   selectedIndex: number;
   isSelected: boolean;
   isSoftwareGl?: boolean;
-  /** External rotation offset driven by mouse drag or Right Analog Stick */
   inspectRotation: { x: number; y: number };
   onInspectChange: (deltaX: number, deltaY: number) => void;
   onSelect: () => void;
   onResetInspect: () => void;
 }
 
-// Physical retail game case dimensions (proportional to 600x900 / 135x170mm Blu-ray case)
-const CASE_WIDTH = 1.22;
-const CASE_HEIGHT = 1.7;
-const CASE_DEPTH = 0.15;
+// Compact, sleek physical PlayStation game case proportions (leaves dynamic background open)
+const CASE_WIDTH = 0.94;
+const CASE_HEIGHT = 1.32;
+const CASE_DEPTH = 0.115;
 
-// Shared module-level caches so 3D textures render instantaneously when switching categories
 const coverTextureCache = new Map<string, THREE.Texture>();
 const spineTextureCache = new Map<string, THREE.CanvasTexture>();
-const backTextureCache = new Map<string, THREE.CanvasTexture>();
+const headerTextureCache = new Map<string, THREE.CanvasTexture>();
+const sourceBadgeCache = new Map<string, THREE.CanvasTexture>();
 let sharedShadowTexture: THREE.CanvasTexture | null = null;
-
-function getPlatformPalette(platform: GamePlatform) {
-  switch (platform) {
-    case 'steam':
-      return { label: 'STEAM', headerHex: '#1D4ED8', spineText: '#E2E8F0' };
-    case 'epic':
-      return { label: 'EPIC GAMES', headerHex: '#1F2937', spineText: '#F8FAFC' };
-    case 'emulator':
-      return { label: 'EMULATED', headerHex: '#047857', spineText: '#ECFDF5' };
-  }
-}
 
 function getContactShadowTexture(): THREE.CanvasTexture {
   if (sharedShadowTexture) return sharedShadowTexture;
@@ -46,8 +36,8 @@ function getContactShadowTexture(): THREE.CanvasTexture {
   canvas.height = 128;
   const ctx = canvas.getContext('2d')!;
   const grad = ctx.createRadialGradient(128, 64, 8, 128, 64, 120);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
-  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.28)');
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.7)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.25)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 128);
@@ -57,7 +47,7 @@ function getContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createProceduralCoverFallback(game: LauncherGame): THREE.CanvasTexture {
+function createProceduralCoverFallback(game: ExeGame, accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
   canvas.height = 768;
@@ -65,30 +55,30 @@ function createProceduralCoverFallback(game: LauncherGame): THREE.CanvasTexture 
 
   const grad = ctx.createLinearGradient(0, 0, 512, 768);
   grad.addColorStop(0, '#0F172A');
-  grad.addColorStop(0.55, game.caseColor || '#1E293B');
-  grad.addColorStop(1, '#020617');
+  grad.addColorStop(0.55, '#162033');
+  grad.addColorStop(1, '#04060B');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 512, 768);
 
-  const glow = ctx.createRadialGradient(256, 260, 20, 256, 260, 280);
-  glow.addColorStop(0, `${game.accentColor}55`);
+  const glow = ctx.createRadialGradient(256, 280, 18, 256, 280, 260);
+  glow.addColorStop(0, `${accentHex}50`);
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, 512, 768);
 
   ctx.strokeStyle = 'rgba(255,255,255,0.14)';
   ctx.lineWidth = 2;
-  ctx.strokeRect(28, 28, 456, 712);
+  ctx.strokeRect(26, 26, 460, 716);
 
   ctx.fillStyle = '#F8FAFC';
   ctx.font = '700 40px "Outfit", sans-serif';
   ctx.textAlign = 'center';
   const words = game.title.split(' ');
   let line = '';
-  let y = 520;
+  let y = 480;
   for (const w of words) {
     const test = line ? `${line} ${w}` : w;
-    if (ctx.measureText(test).width > 400) {
+    if (ctx.measureText(test).width > 390) {
       ctx.fillText(line, 256, y);
       line = w;
       y += 48;
@@ -98,9 +88,9 @@ function createProceduralCoverFallback(game: LauncherGame): THREE.CanvasTexture 
   }
   if (line) ctx.fillText(line, 256, y);
 
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
-  ctx.font = '500 20px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(game.genre.toUpperCase(), 256, y + 48);
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+  ctx.font = '500 18px "JetBrains Mono", monospace';
+  ctx.fillText('WINDOWS EXECUTABLE', 256, y + 54);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -108,33 +98,171 @@ function createProceduralCoverFallback(game: LauncherGame): THREE.CanvasTexture 
   return tex;
 }
 
-function getSpineTexture(game: LauncherGame, maxAnisotropy: number): THREE.CanvasTexture {
-  const cacheKey = `${game.id}:${game.title}:${game.platform}`;
+function getPlayStationHeaderTexture(themeId: ThemeId): THREE.CanvasTexture {
+  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const key = `${theme.caseHeaderStyle}:${theme.accentHex}`;
+  const cached = headerTextureCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  if (theme.caseHeaderStyle === 'ps5-white-blue') {
+    const g = ctx.createLinearGradient(0, 0, 512, 0);
+    g.addColorStop(0, '#F8FAFC');
+    g.addColorStop(0.82, '#E2E8F0');
+    g.addColorStop(1, '#3B82F6');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 64);
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '700 26px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PS5', 22, 34);
+
+    ctx.fillStyle = '#2563EB';
+    ctx.fillRect(0, 58, 512, 6);
+  } else if (theme.caseHeaderStyle === 'ps4-retro') {
+    ctx.fillStyle = '#4B5563';
+    ctx.fillRect(0, 0, 512, 64);
+    const colors = ['#DF0024', '#F3C300', '#00AC9F', '#2E6DB4'];
+    colors.forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(420 + i * 20, 0, 20, 64);
+    });
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '700 26px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PS4', 22, 34);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, 512, 0);
+    g.addColorStop(0, '#00439C');
+    g.addColorStop(1, '#0070D1');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 64);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 26px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PS4', 22, 34);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  headerTextureCache.set(key, tex);
+  return tex;
+}
+
+function getSourceBadgeTexture(source: 'steam' | 'epic' | 'pc'): THREE.CanvasTexture {
+  const cached = sourceBadgeCache.get(source);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 56;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, 160, 56);
+  ctx.fillStyle =
+    source === 'steam'
+      ? 'rgba(15, 29, 54, 0.92)'
+      : source === 'epic'
+        ? 'rgba(20, 20, 24, 0.92)'
+        : 'rgba(15, 23, 42, 0.9)';
+  ctx.beginPath();
+  ctx.roundRect(4, 4, 152, 48, 12);
+  ctx.fill();
+
+  ctx.strokeStyle =
+    source === 'steam'
+      ? 'rgba(96, 165, 250, 0.65)'
+      : source === 'epic'
+        ? 'rgba(226, 232, 240, 0.55)'
+        : 'rgba(148, 163, 184, 0.45)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  if (source === 'steam') {
+    // Clean stylized Steam wheel dot + label
+    ctx.fillStyle = '#60A5FA';
+    ctx.beginPath();
+    ctx.arc(28, 28, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0F1D36';
+    ctx.beginPath();
+    ctx.arc(28, 28, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '700 20px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('STEAM', 46, 29);
+  } else if (source === 'epic') {
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(19, 15, 16, 26);
+    ctx.fillStyle = '#141418';
+    ctx.font = '700 16px "Outfit", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('E', 27, 29);
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '700 20px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('EPIC', 46, 29);
+  } else {
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillRect(20, 19, 14, 11);
+    ctx.fillRect(24, 33, 6, 3);
+    ctx.fillStyle = '#E2E8F0';
+    ctx.font = '700 20px "Outfit", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('PC', 46, 29);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  sourceBadgeCache.set(source, tex);
+  return tex;
+}
+
+function getSpineTexture(
+  game: ExeGame,
+  themeId: ThemeId,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const cacheKey = `${game.id}:${game.title}:${themeId}`;
   const cached = spineTextureCache.get(cacheKey);
   if (cached) return cached;
 
-  const palette = getPlatformPalette(game.platform);
   const canvas = document.createElement('canvas');
   canvas.width = 128;
   canvas.height = 1024;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = game.caseColor || '#0D111A';
+  ctx.fillStyle = '#0D111A';
   ctx.fillRect(0, 0, 128, 1024);
 
-  ctx.fillStyle = palette.headerHex;
-  ctx.fillRect(0, 0, 128, 120);
+  ctx.fillStyle = theme.caseHeaderStyle === 'ps5-white-blue' ? '#F8FAFC' : '#00439C';
+  ctx.fillRect(0, 0, 128, 108);
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = '700 22px "Outfit", sans-serif';
+  ctx.fillStyle = theme.caseHeaderStyle === 'ps5-white-blue' ? '#0F172A' : '#FFFFFF';
+  ctx.font = '700 24px "Outfit", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(palette.label.slice(0, 5), 64, 62);
+  ctx.fillText(theme.generation, 64, 56);
 
   ctx.save();
   ctx.translate(64, 540);
   ctx.rotate(-Math.PI / 2);
-  ctx.fillStyle = palette.spineText;
+  ctx.fillStyle = '#F8FAFC';
   ctx.font = '600 34px "Outfit", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -142,11 +270,8 @@ function getSpineTexture(game: LauncherGame, maxAnisotropy: number): THREE.Canva
   ctx.fillText(truncated, 0, 0);
   ctx.restore();
 
-  ctx.fillStyle = game.accentColor;
-  ctx.fillRect(28, 920, 72, 6);
-  ctx.fillStyle = 'rgba(226,232,240,0.55)';
-  ctx.font = '500 18px "JetBrains Mono", monospace';
-  ctx.fillText(game.externalId.slice(0, 8).toUpperCase(), 64, 965);
+  ctx.fillStyle = theme.accentHex;
+  ctx.fillRect(28, 930, 72, 6);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -156,83 +281,20 @@ function getSpineTexture(game: LauncherGame, maxAnisotropy: number): THREE.Canva
   return tex;
 }
 
-function getBackCoverTexture(game: LauncherGame, maxAnisotropy: number): THREE.CanvasTexture {
-  const cacheKey = `${game.id}:back:${game.title}`;
-  const cached = backTextureCache.get(cacheKey);
-  if (cached) return cached;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 768;
-  const ctx = canvas.getContext('2d')!;
-
-  const grad = ctx.createLinearGradient(0, 0, 0, 768);
-  grad.addColorStop(0, '#0B0F17');
-  grad.addColorStop(1, '#06080E');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 768);
-
-  ctx.fillStyle = game.accentColor;
-  ctx.fillRect(36, 48, 440, 4);
-
-  ctx.fillStyle = '#F8FAFC';
-  ctx.font = '700 28px "Outfit", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(game.title, 36, 98);
-
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
-  ctx.font = '500 16px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`${game.developer}  ·  ${game.releaseYear}`, 36, 128);
-
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.78)';
-  ctx.font = '400 18px "Plus Jakarta Sans", sans-serif';
-  const words = game.synopsis.split(' ');
-  let line = '';
-  let y = 196;
-  for (const w of words) {
-    const test = line ? `${line} ${w}` : w;
-    if (ctx.measureText(test).width > 440) {
-      ctx.fillText(line, 36, y);
-      line = w;
-      y += 28;
-    } else {
-      line = test;
-    }
-  }
-  if (line) ctx.fillText(line, 36, y);
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(36, 560, 440, 148);
-
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.75)';
-  ctx.font = '500 14px "JetBrains Mono", monospace';
-  ctx.fillText(`PLATFORM   : ${game.platform.toUpperCase()}`, 54, 598);
-  ctx.fillText(`FOOTPRINT  : ${game.sizeLabel}`, 54, 628);
-  ctx.fillText(`PACKAGE ID : ${game.externalId}`, 54, 658);
-  ctx.fillText(`PLAYED     : ${game.playtimeHours.toFixed(1)} HRS`, 54, 688);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(8, maxAnisotropy);
-  tex.needsUpdate = true;
-  backTextureCache.set(cacheKey, tex);
-  return tex;
-}
-
 function computeTargetTransform(offset: number, hovered: boolean) {
   const isSelected = offset === 0;
   const absOffset = Math.abs(offset);
-  const x = offset * 1.44 + (isSelected ? 0 : Math.sign(offset) * 0.28);
-  const y = isSelected ? 0.05 : hovered ? 0.02 : -0.02;
-  const z = isSelected ? 1.12 : -0.35 - Math.min(absOffset, 4) * 0.14 + (hovered ? 0.16 : 0);
-  const scale = isSelected ? 1.03 : hovered ? 0.93 : 0.88;
-  const rotY = isSelected ? -0.14 : offset < 0 ? 0.36 : -0.36;
+  const x = offset * 1.18 + (isSelected ? 0 : Math.sign(offset) * 0.22);
+  const y = isSelected ? 0.08 : hovered ? 0.02 : -0.02;
+  const z = isSelected ? 1.05 : -0.45 - Math.min(absOffset, 4) * 0.14 + (hovered ? 0.14 : 0);
+  const scale = isSelected ? 1.04 : hovered ? 0.91 : 0.86;
+  const rotY = isSelected ? -0.08 : offset < 0 ? 0.4 : -0.4;
   return { x, y, z, scale, rotY };
 }
 
 export const GameBox3D: React.FC<GameBox3DProps> = ({
   game,
+  themeId,
   index,
   selectedIndex,
   isSelected,
@@ -244,21 +306,22 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
 }) => {
   const groupRef = useRef<THREE.Group>(null);
   const shadowRef = useRef<THREE.Mesh>(null);
+  const sheenRef = useRef<THREE.Mesh>(null);
   const draggingRef = useRef(false);
   const lastPointerRef = useRef({ x: 0, y: 0 });
-  const dragDistanceRef = useRef(0);
   const initializedRef = useRef(false);
   const scaleVelRef = useRef(0);
 
+  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
   const [hovered, setHovered] = useState(false);
   const [coverTexture, setCoverTexture] = useState<THREE.Texture>(() =>
-    coverTextureCache.get(game.coverUrl) ?? createProceduralCoverFallback(game),
+    coverTextureCache.get(game.coverUrl) ??
+    createProceduralCoverFallback(game, theme.accentHex),
   );
 
   const { gl } = useThree();
   const maxAnisotropy = useMemo(() => gl.capabilities.getMaxAnisotropy(), [gl]);
 
-  // Initialize transform once on mount so React re-renders never overwrite animated positions
   useLayoutEffect(() => {
     const group = groupRef.current;
     if (!group || initializedRef.current) return;
@@ -269,7 +332,6 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     initializedRef.current = true;
   }, [index, selectedIndex]);
 
-  // Load and cache front cover artwork with SRGB color space + anisotropy
   useEffect(() => {
     const cached = coverTextureCache.get(game.coverUrl);
     if (cached) {
@@ -279,7 +341,7 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
 
     let cancelled = false;
     if (!game.coverUrl) {
-      setCoverTexture(createProceduralCoverFallback(game));
+      setCoverTexture(createProceduralCoverFallback(game, theme.accentHex));
       return;
     }
 
@@ -300,7 +362,7 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
       undefined,
       () => {
         if (!cancelled) {
-          setCoverTexture(createProceduralCoverFallback(game));
+          setCoverTexture(createProceduralCoverFallback(game, theme.accentHex));
         }
       },
     );
@@ -308,44 +370,46 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [game, maxAnisotropy]);
+  }, [game, maxAnisotropy, theme.accentHex]);
 
   const geometries = useMemo(() => {
     const chassis = new RoundedBoxGeometry(
-      CASE_WIDTH - 0.03,
-      CASE_HEIGHT - 0.03,
-      CASE_DEPTH - 0.025,
+      CASE_WIDTH - 0.026,
+      CASE_HEIGHT - 0.026,
+      CASE_DEPTH - 0.02,
       4,
-      0.032,
+      0.028,
     );
     const outerSleeve = new RoundedBoxGeometry(
       CASE_WIDTH,
       CASE_HEIGHT,
       CASE_DEPTH,
       4,
-      0.038,
+      0.032,
     );
     const spineRib = new RoundedBoxGeometry(
-      0.046,
-      CASE_HEIGHT - 0.05,
-      CASE_DEPTH - 0.015,
+      0.038,
+      CASE_HEIGHT - 0.04,
+      CASE_DEPTH - 0.012,
       2,
-      0.014,
+      0.012,
     );
-    const frontArt = new THREE.PlaneGeometry(CASE_WIDTH - 0.055, CASE_HEIGHT - 0.12);
-    const backArt = new THREE.PlaneGeometry(CASE_WIDTH - 0.055, CASE_HEIGHT - 0.07);
-    const spineArt = new THREE.PlaneGeometry(CASE_DEPTH - 0.03, CASE_HEIGHT - 0.05);
-    const topBanner = new THREE.PlaneGeometry(CASE_WIDTH - 0.055, 0.076);
-    const shadowPlane = new THREE.PlaneGeometry(1.54, 0.6);
+    const frontArt = new THREE.PlaneGeometry(CASE_WIDTH - 0.046, CASE_HEIGHT - 0.11);
+    const topBanner = new THREE.PlaneGeometry(CASE_WIDTH - 0.046, 0.075);
+    const spineArt = new THREE.PlaneGeometry(CASE_DEPTH - 0.025, CASE_HEIGHT - 0.04);
+    const badgePlane = new THREE.PlaneGeometry(0.24, 0.084);
+    const sheenStrip = new THREE.PlaneGeometry(0.18, CASE_HEIGHT - 0.06);
+    const shadowPlane = new THREE.PlaneGeometry(1.22, 0.48);
 
     return {
       chassis,
       outerSleeve,
       spineRib,
       frontArt,
-      backArt,
-      spineArt,
       topBanner,
+      spineArt,
+      badgePlane,
+      sheenStrip,
       shadowPlane,
     };
   }, []);
@@ -356,19 +420,18 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     };
   }, [geometries]);
 
-  const spineTexture = useMemo(
-    () => getSpineTexture(game, maxAnisotropy),
-    [game, maxAnisotropy],
+  const headerTexture = useMemo(() => getPlayStationHeaderTexture(themeId), [themeId]);
+  const sourceBadgeTexture = useMemo(
+    () => getSourceBadgeTexture(game.source || 'pc'),
+    [game.source],
   );
-  const backTexture = useMemo(
-    () => getBackCoverTexture(game, maxAnisotropy),
-    [game, maxAnisotropy],
+  const spineTexture = useMemo(
+    () => getSpineTexture(game, themeId, maxAnisotropy),
+    [game, themeId, maxAnisotropy],
   );
   const shadowTexture = useMemo(() => getContactShadowTexture(), []);
-  const platformPalette = useMemo(() => getPlatformPalette(game.platform), [game.platform]);
 
-  // Smooth architectural Cover-Flow shelf transition (steady, zero wobble)
-  useFrame((_, delta) => {
+  useFrame((state, delta) => {
     const group = groupRef.current;
     if (!group) return;
 
@@ -376,20 +439,20 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     const offset = index - selectedIndex;
     const target = computeTargetTransform(offset, hovered);
 
-    group.position.x = THREE.MathUtils.damp(group.position.x, target.x, 6.2, dt);
+    group.position.x = THREE.MathUtils.damp(group.position.x, target.x, 6.0, dt);
     group.position.y = THREE.MathUtils.damp(group.position.y, target.y, 6.0, dt);
-    group.position.z = THREE.MathUtils.damp(group.position.z, target.z, 6.2, dt);
+    group.position.z = THREE.MathUtils.damp(group.position.z, target.z, 6.0, dt);
 
     const targetRotY = target.rotY + (isSelected ? inspectRotation.y : 0);
-    const targetRotX = isSelected ? 0.02 + inspectRotation.x : hovered ? -0.03 : 0;
+    const targetRotX = isSelected ? 0.02 + inspectRotation.x : hovered ? -0.02 : 0;
 
-    group.rotation.y = THREE.MathUtils.damp(group.rotation.y, targetRotY, 6.5, dt);
-    group.rotation.x = THREE.MathUtils.damp(group.rotation.x, targetRotX, 6.5, dt);
+    group.rotation.y = THREE.MathUtils.damp(group.rotation.y, targetRotY, 6.2, dt);
+    group.rotation.x = THREE.MathUtils.damp(group.rotation.x, targetRotX, 6.2, dt);
     group.rotation.z = 0;
 
-    // Gradual critically-damped spring for scale so non-active boxes never shrink abruptly
-    const springStiffness = 26;
-    const springDamping = 10.2;
+    // Smooth critically-damped scale spring
+    const springStiffness = 28;
+    const springDamping = 10.6;
     const scaleAccel =
       (target.scale - group.scale.x) * springStiffness -
       scaleVelRef.current * springDamping;
@@ -397,13 +460,26 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     const nextScale = THREE.MathUtils.clamp(
       group.scale.x + scaleVelRef.current * dt,
       0.8,
-      1.12,
+      1.1,
     );
     group.scale.setScalar(nextScale);
 
+    // Glossy specular light-sweep across front cover when focused
+    if (sheenRef.current) {
+      const mat = sheenRef.current.material as THREE.MeshBasicMaterial;
+      if (isSelected) {
+        const cycle = (state.clock.elapsedTime * 0.42) % 2.4;
+        const activeSweep = cycle < 1.0;
+        sheenRef.current.position.x = -0.58 + cycle * 1.16;
+        mat.opacity = activeSweep ? Math.sin(cycle * Math.PI) * 0.14 : 0;
+      } else {
+        mat.opacity = 0;
+      }
+    }
+
     if (shadowRef.current) {
       const mat = shadowRef.current.material as THREE.MeshBasicMaterial;
-      const targetOpacity = isSelected ? 0.48 : 0.25;
+      const targetOpacity = isSelected ? 0.45 : 0.22;
       mat.opacity = THREE.MathUtils.damp(mat.opacity, targetOpacity, 5.5, dt);
     }
   });
@@ -423,7 +499,6 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
-    dragDistanceRef.current = 0;
     if (isSelected) {
       draggingRef.current = true;
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
@@ -438,7 +513,6 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     const dx = e.clientX - lastPointerRef.current.x;
     const dy = e.clientY - lastPointerRef.current.y;
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
-    dragDistanceRef.current += Math.abs(dx) + Math.abs(dy);
     onInspectChange(dx * 0.0085, dy * 0.006);
   };
 
@@ -449,19 +523,6 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
     }
   };
 
-  const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    e.stopPropagation();
-    if (!isSelected) {
-      onSelect();
-    }
-  };
-
-  const handleDoubleClick = (e: ThreeEvent<MouseEvent>) => {
-    if (!isSelected) return;
-    e.stopPropagation();
-    onResetInspect();
-  };
-
   return (
     <group
       ref={groupRef}
@@ -470,113 +531,111 @@ export const GameBox3D: React.FC<GameBox3DProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onClick={handleClick}
-      onDoubleClick={handleDoubleClick}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!isSelected) onSelect();
+      }}
+      onDoubleClick={(e) => {
+        if (!isSelected) return;
+        e.stopPropagation();
+        onResetInspect();
+      }}
     >
-      {/* 1. Inner Molded Polymer Case Shell */}
+      {/* Inner Polymer Case Shell */}
       <mesh geometry={geometries.chassis} castShadow receiveShadow>
-        <meshStandardMaterial
-          color={game.caseColor || '#101520'}
-          roughness={0.48}
-          metalness={0.08}
-        />
+        <meshStandardMaterial color="#0D121D" roughness={0.44} metalness={0.08} />
       </mesh>
 
-      {/* 2. Printed Front Cover Artwork */}
+      {/* High-Res Vertical Cover Art */}
       <mesh
         geometry={geometries.frontArt}
-        position={[0.006, -0.035, CASE_DEPTH / 2 - 0.009]}
+        position={[0.005, -0.032, CASE_DEPTH / 2 - 0.007]}
       >
-        <meshStandardMaterial
-          map={coverTexture}
-          roughness={0.34}
-          metalness={0.04}
-        />
+        <meshStandardMaterial map={coverTexture} roughness={0.32} metalness={0.04} />
       </mesh>
 
-      {/* 3. Platform Header Strip on Front Cover */}
+      {/* PS5 White/Blue or PS4 Blue Top Header Bar */}
       <mesh
         geometry={geometries.topBanner}
-        position={[0.006, CASE_HEIGHT / 2 - 0.064, CASE_DEPTH / 2 - 0.0085]}
+        position={[0.005, CASE_HEIGHT / 2 - 0.054, CASE_DEPTH / 2 - 0.0065]}
       >
-        <meshStandardMaterial
-          color={platformPalette.headerHex}
-          roughness={0.3}
-          metalness={0.22}
-        />
+        <meshStandardMaterial map={headerTexture} roughness={0.28} metalness={0.18} />
       </mesh>
 
-      {/* 4. Printed Spine Insert (-X side) */}
+      {/* Subtle Corner Platform Source Badge (Steam / Epic / PC) */}
+      <mesh
+        geometry={geometries.badgePlane}
+        position={[CASE_WIDTH / 2 - 0.155, -CASE_HEIGHT / 2 + 0.085, CASE_DEPTH / 2 - 0.005]}
+        renderOrder={3}
+      >
+        <meshBasicMaterial map={sourceBadgeTexture} transparent />
+      </mesh>
+
+      {/* Glossy Light-Sweep Specular Reflection Strip (focused) */}
+      <mesh
+        ref={sheenRef}
+        geometry={geometries.sheenStrip}
+        position={[0, 0, CASE_DEPTH / 2 + 0.003]}
+        rotation={[0, 0, -0.22]}
+        renderOrder={4}
+      >
+        <meshBasicMaterial color="#FFFFFF" transparent opacity={0} depthWrite={false} />
+      </mesh>
+
+      {/* 3D Side Spine Showing Game Title */}
       <mesh
         geometry={geometries.spineArt}
-        position={[-(CASE_WIDTH / 2 - 0.011), 0, 0]}
+        position={[-(CASE_WIDTH / 2 - 0.009), 0, 0]}
         rotation={[0, -Math.PI / 2, 0]}
       >
-        <meshStandardMaterial
-          map={spineTexture}
-          roughness={0.36}
-          metalness={0.05}
-        />
+        <meshStandardMaterial map={spineTexture} roughness={0.35} metalness={0.06} />
       </mesh>
 
-      {/* 5. Printed Back Cover (-Z side) */}
-      <mesh
-        geometry={geometries.backArt}
-        position={[0, 0, -(CASE_DEPTH / 2 - 0.009)]}
-        rotation={[0, Math.PI, 0]}
-      >
-        <meshStandardMaterial
-          map={backTexture}
-          roughness={0.42}
-          metalness={0.04}
-        />
-      </mesh>
-
-      {/* 6. Translucent Polypropylene Outer Sleeve & Molded Spine */}
+      {/* Translucent PlayStation Polypropylene Outer Sleeve */}
       <mesh geometry={geometries.outerSleeve} renderOrder={2}>
         <meshPhysicalMaterial
-          color="#E2E8F0"
-          roughness={0.14}
+          color={theme.caseHeaderStyle === 'ps5-white-blue' ? '#E2E8F0' : '#93C5FD'}
+          roughness={0.13}
           metalness={0.0}
           clearcoat={1.0}
-          clearcoatRoughness={0.07}
-          reflectivity={0.9}
-          envMapIntensity={1.35}
+          clearcoatRoughness={0.06}
+          reflectivity={0.92}
+          envMapIntensity={1.4}
           transparent
-          opacity={isSoftwareGl ? 0.2 : 0.15}
+          opacity={isSoftwareGl ? 0.2 : 0.16}
           depthWrite={false}
         />
       </mesh>
 
-      {/* Translucent Spine Hinge Accent */}
+      {/* Spine Rim Accent */}
       <mesh
         geometry={geometries.spineRib}
-        position={[-(CASE_WIDTH / 2 - 0.018), 0, 0]}
+        position={[-(CASE_WIDTH / 2 - 0.015), 0, 0]}
         renderOrder={3}
       >
         <meshPhysicalMaterial
-          color={game.accentColor}
+          color={theme.accentHex}
           roughness={0.22}
           metalness={0.1}
           clearcoat={0.9}
           transparent
-          opacity={isSelected ? 0.22 : 0.12}
+          opacity={isSelected ? 0.28 : 0.12}
           depthWrite={false}
         />
       </mesh>
 
-      {/* 7. Soft Ground Contact Shadow Plane */}
+      {/* Ambient Contact Shadow */}
       <mesh
         ref={shadowRef}
         geometry={geometries.shadowPlane}
-        position={[0, -CASE_HEIGHT / 2 - 0.14, 0]}
+        position={[0, -CASE_HEIGHT / 2 - 0.12, 0]}
         rotation={[-Math.PI / 2, 0, 0]}
         renderOrder={1}
       >
         <meshBasicMaterial
           map={shadowTexture}
           transparent
-          opacity={0.32}
+          opacity={0.3}
           depthWrite={false}
         />
       </mesh>

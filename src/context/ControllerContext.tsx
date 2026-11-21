@@ -9,15 +9,17 @@ import React, {
 import { Check, X } from 'lucide-react';
 import { ControllerGlyph, GamepadLayout } from '../components/ControllerGlyph';
 import { ControllerKeyboardModal } from '../components/ControllerKeyboardModal';
-import { launcherAudio } from '../utils/soundEffects';
+import { useGamepadHaptics } from '../hooks/useGamepadHaptics';
+import { audioEngine } from '../utils/audioEngine';
 
 export type ControllerScopeName =
   | 'vk'
   | 'select-picker'
   | 'modal'
-  | 'splash'
-  | 'profile'
-  | 'platform'
+  | 'overlay'
+  | 'welcome'
+  | 'account'
+  | 'profile-page'
   | 'launcher';
 
 export interface ScopeHandlers {
@@ -32,6 +34,7 @@ export interface ScopeHandlers {
   onY?: () => void;
   onStart?: () => void;
   onSelect?: () => void;
+  onGuide?: () => void;
   onInspectStick?: (dx: number, dy: number) => void;
 }
 
@@ -49,7 +52,7 @@ interface VirtualKeyboardState {
   initialValue: string;
   isPassword: boolean;
   maxLength?: number;
-  targetEl: HTMLInputElement | null;
+  targetEl: HTMLInputElement | HTMLTextAreaElement | null;
 }
 
 interface ControllerContextValue {
@@ -58,15 +61,20 @@ interface ControllerContextValue {
   layout: GamepadLayout;
   inputMode: 'gamepad' | 'pointer';
   launcherZone: 'carousel' | 'header' | 'footer';
+  hapticsEnabled: boolean;
+  setHapticsEnabled: (enabled: boolean) => void;
   toggleLayout: () => void;
+  pulseNav: () => void;
+  pulseConfirm: () => void;
+  pulseTest: () => boolean;
   registerScopeHandlers: (scope: ControllerScopeName, handlers: ScopeHandlers) => () => void;
-  openKeyboardForInput: (input: HTMLInputElement) => void;
+  openKeyboardForInput: (input: HTMLInputElement | HTMLTextAreaElement) => void;
 }
 
 const ControllerContext = createContext<ControllerContextValue | null>(null);
 
 const FOCUSABLE_SELECTOR =
-  'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), [data-controller-focusable="true"]';
+  'button:not(:disabled), input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), select:not(:disabled), [data-focusable="true"]:not([aria-disabled="true"]), [data-controller-focusable="true"]';
 
 function isElementVisible(el: HTMLElement): boolean {
   if (el.closest('[data-controller-ignore="true"]')) return false;
@@ -92,9 +100,10 @@ function getActiveScopeElement(): {
     'vk',
     'select-picker',
     'modal',
-    'splash',
-    'profile',
-    'platform',
+    'overlay',
+    'welcome',
+    'account',
+    'profile-page',
     'launcher',
   ];
   for (const scope of priority) {
@@ -178,15 +187,24 @@ function getFieldLabel(el: HTMLElement): string {
   if (parentLabel?.textContent) return parentLabel.textContent.trim();
   const siblingLabel = el.parentElement?.querySelector('label');
   if (siblingLabel?.textContent) return siblingLabel.textContent.trim();
-  if (el instanceof HTMLInputElement && el.placeholder) return el.placeholder;
-  return 'Field';
+  if (
+    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) &&
+    el.placeholder
+  ) {
+    return el.placeholder;
+  }
+  return 'Text Input';
 }
 
-function setReactInputValue(input: HTMLInputElement, nextValue: string) {
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype,
-    'value',
-  )?.set;
+function setReactInputValue(
+  input: HTMLInputElement | HTMLTextAreaElement,
+  nextValue: string,
+) {
+  const proto =
+    input instanceof HTMLTextAreaElement
+      ? window.HTMLTextAreaElement.prototype
+      : window.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
   if (setter) {
     setter.call(input, nextValue);
   } else {
@@ -214,12 +232,14 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
 }) => {
   const [gamepadConnected, setGamepadConnected] = useState(false);
   const [gamepadName, setGamepadName] = useState<string | null>(null);
-  const [layout, setLayout] = useState<GamepadLayout>('xbox');
+  const [layout, setLayout] = useState<GamepadLayout>('playstation');
   const [layoutOverridden, setLayoutOverridden] = useState(false);
   const [inputMode, setInputMode] = useState<'gamepad' | 'pointer'>('pointer');
   const [launcherZone, setLauncherZone] = useState<'carousel' | 'header' | 'footer'>(
     'carousel',
   );
+  const [hapticsEnabled, setHapticsEnabled] = useState(true);
+  const { pulseNav, pulseConfirm, pulseTest } = useGamepadHaptics(hapticsEnabled);
 
   const [vkState, setVkState] = useState<VirtualKeyboardState>({
     isOpen: false,
@@ -238,6 +258,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   });
 
   const handlersRef = useRef<Partial<Record<ControllerScopeName, ScopeHandlers>>>({});
+  const guideHandlerRef = useRef<(() => void) | null>(null);
   const focusedElRef = useRef<HTMLElement | null>(null);
   const inputModeRef = useRef<'gamepad' | 'pointer'>('pointer');
   const launcherZoneRef = useRef<'carousel' | 'header' | 'footer'>('carousel');
@@ -302,6 +323,9 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const registerScopeHandlers = useCallback(
     (scope: ControllerScopeName, handlers: ScopeHandlers) => {
       handlersRef.current[scope] = handlers;
+      if (handlers.onGuide) {
+        guideHandlerRef.current = handlers.onGuide;
+      }
       return () => {
         if (handlersRef.current[scope] === handlers) {
           delete handlersRef.current[scope];
@@ -311,23 +335,28 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     [],
   );
 
-  const openKeyboardForInput = useCallback((input: HTMLInputElement) => {
-    launcherAudio.playModalToggle(true);
-    setVkState({
-      isOpen: true,
-      label: getFieldLabel(input),
-      initialValue: input.value,
-      isPassword: input.type === 'password',
-      maxLength: input.maxLength > 0 ? input.maxLength : undefined,
-      targetEl: input,
-    });
-  }, []);
+  const openKeyboardForInput = useCallback(
+    (input: HTMLInputElement | HTMLTextAreaElement) => {
+      audioEngine.playSelect();
+      pulseConfirm();
+      setVkState({
+        isOpen: true,
+        label: getFieldLabel(input),
+        initialValue: input.value,
+        isPassword: input instanceof HTMLInputElement && input.type === 'password',
+        maxLength: input.maxLength > 0 ? input.maxLength : undefined,
+        targetEl: input,
+      });
+    },
+    [pulseConfirm],
+  );
 
   const activateFocusedElement = useCallback(
     (el: HTMLElement) => {
       if (el instanceof HTMLInputElement) {
         if (el.type === 'checkbox' || el.type === 'radio' || el.type === 'file') {
-          launcherAudio.playNavigate();
+          audioEngine.playSelect();
+          pulseConfirm();
           el.click();
           return;
         }
@@ -335,8 +364,14 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
+      if (el instanceof HTMLTextAreaElement) {
+        openKeyboardForInput(el);
+        return;
+      }
+
       if (el instanceof HTMLSelectElement) {
-        launcherAudio.playModalToggle(true);
+        audioEngine.playSelect();
+        pulseConfirm();
         const options = Array.from(el.options).map((o) => ({
           value: o.value,
           label: o.textContent || o.value,
@@ -351,10 +386,11 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
-      launcherAudio.playNavigate();
+      audioEngine.playSelect();
+      pulseConfirm();
       el.click();
     },
-    [openKeyboardForInput],
+    [openKeyboardForInput, pulseConfirm],
   );
 
   const toggleLayout = useCallback(() => {
@@ -362,7 +398,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     setLayout((prev) => (prev === 'xbox' ? 'playstation' : 'xbox'));
   }, []);
 
-  // Return to pointer mode cleanly on mouse movement / click
   useEffect(() => {
     let lastX = -1;
     let lastY = -1;
@@ -397,7 +432,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [clearControllerFocus]);
 
-  // Auto-focus first item when Virtual Keyboard or Select Picker or Modal opens in gamepad mode
   useEffect(() => {
     if (inputMode !== 'gamepad') return;
     const id = window.setTimeout(() => {
@@ -412,7 +446,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => window.clearTimeout(id);
   }, [vkState.isOpen, selectState.isOpen, inputMode, ensureFocusInScope, clearControllerFocus]);
 
-  // Global Gamepad API loop
   useEffect(() => {
     let rafId = 0;
     let prevButtons: boolean[] = [];
@@ -429,8 +462,8 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       setGamepadName(active ? active.id.split('(')[0].trim() : null);
 
       if (active && !layoutOverriddenRef.current) {
-        const isPS = /playstation|dualsense|dualshock|sony|054c/i.test(active.id);
-        setLayout(isPS ? 'playstation' : 'xbox');
+        const isXbox = /xbox|xinput|045e/i.test(active.id);
+        setLayout(isXbox ? 'xbox' : 'playstation');
       }
     };
 
@@ -444,14 +477,15 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       const active = getActiveScopeElement();
       if (!active) return;
 
-      // In main launcher carousel mode
       if (active.scope === 'launcher' && launcherZoneRef.current === 'carousel') {
         const h = handlersRef.current.launcher;
         if (dir === 'left') {
+          pulseNav();
           h?.onPrev?.();
           return;
         }
         if (dir === 'right') {
+          pulseNav();
           h?.onNext?.();
           return;
         }
@@ -463,7 +497,8 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             const items = getFocusables(headerEl);
             if (items.length > 0) {
               setLauncherZone('header');
-              launcherAudio.playNavigate();
+              audioEngine.playNavigate();
+              pulseNav();
               setControllerFocus(items[0]);
             }
           }
@@ -477,7 +512,8 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             const items = getFocusables(footerEl);
             if (items.length > 0) {
               setLauncherZone('footer');
-              launcherAudio.playNavigate();
+              audioEngine.playNavigate();
+              pulseNav();
               setControllerFocus(items[0]);
             }
           }
@@ -485,7 +521,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      // Launcher header/footer spatial navigation with smooth return to carousel
       if (active.scope === 'launcher' && launcherZoneRef.current !== 'carousel') {
         const zoneName = launcherZoneRef.current;
         const zoneEl = active.el.querySelector<HTMLElement>(
@@ -497,7 +532,8 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           if (current) {
             const next = findNextSpatialTarget(current, items, dir);
             if (next) {
-              launcherAudio.playNavigate();
+              audioEngine.playNavigate();
+              pulseNav();
               setControllerFocus(next);
               return;
             }
@@ -508,14 +544,14 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           ) {
             setLauncherZone('carousel');
             clearControllerFocus();
-            launcherAudio.playNavigate();
+            audioEngine.playNavigate();
+            pulseNav();
             return;
           }
         }
         return;
       }
 
-      // General 2D spatial navigation for scenes, modals, select-picker, and VK
       const candidates = getFocusables(active.el);
       if (candidates.length === 0) return;
 
@@ -524,7 +560,8 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
 
       const next = findNextSpatialTarget(current, candidates, dir);
       if (next) {
-        launcherAudio.playNavigate();
+        audioEngine.playNavigate();
+        pulseNav();
         setControllerFocus(next);
       }
     };
@@ -554,34 +591,44 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         const rightX = pad.axes[2] ?? 0;
         const rightY = pad.axes[3] ?? 0;
 
-        const dpadUp = isPressed(12);
-        const dpadDown = isPressed(13);
-        const dpadLeft = isPressed(14);
-        const dpadRight = isPressed(15);
-
         let dir: Direction | null = null;
-        if (dpadUp || leftY < -0.52) dir = 'up';
-        else if (dpadDown || leftY > 0.52) dir = 'down';
-        else if (dpadLeft || leftX < -0.52) dir = 'left';
-        else if (dpadRight || leftX > 0.52) dir = 'right';
+        if (isPressed(12) || leftY < -0.52) dir = 'up';
+        else if (isPressed(13) || leftY > 0.52) dir = 'down';
+        else if (isPressed(14) || leftX < -0.52) dir = 'left';
+        else if (isPressed(15) || leftX > 0.52) dir = 'right';
 
         const anyButtonEdge = pad.buttons.some((b, i) => b.pressed && !prevButtons[i]);
         const anyStickActive =
           Boolean(dir) || Math.abs(rightX) > 0.2 || Math.abs(rightY) > 0.2;
 
         if (anyButtonEdge || anyStickActive) {
-          launcherAudio.unlockAndResume();
+          if (!document.hasFocus()) {
+            window.focus();
+          }
+          audioEngine.unlockAndStart();
           if (inputModeRef.current !== 'gamepad') {
             setInputMode('gamepad');
             inputModeRef.current = 'gamepad';
-            if (active && !(active.scope === 'launcher' && launcherZoneRef.current === 'carousel')) {
+            if (
+              active &&
+              !(active.scope === 'launcher' && launcherZoneRef.current === 'carousel')
+            ) {
               ensureFocusInScope(active.el);
             }
           }
         }
 
-        // Splash screen: any face/start button advances immediately
-        if (active?.scope === 'splash') {
+        // PS / Guide Button (index 16) toggles In-Game Overlay anywhere
+        if (justPressed(16)) {
+          audioEngine.playSelect();
+          pulseConfirm();
+          guideHandlerRef.current?.();
+          prevButtons = pad.buttons.map((b) => b.pressed);
+          rafId = requestAnimationFrame(poll);
+          return;
+        }
+
+        if (active?.scope === 'welcome') {
           if (
             justPressed(0) ||
             justPressed(1) ||
@@ -589,14 +636,15 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             justPressed(3) ||
             justPressed(9)
           ) {
-            handlersRef.current.splash?.onAnyButton?.();
+            audioEngine.playSelect();
+            pulseConfirm();
+            handlersRef.current.welcome?.onAnyButton?.();
           }
           prevButtons = pad.buttons.map((b) => b.pressed);
           rafId = requestAnimationFrame(poll);
           return;
         }
 
-        // Directional navigation with crisp initial step + hold repeat
         if (dir) {
           if (dir !== lastDir) {
             lastDir = dir;
@@ -626,30 +674,30 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           handlersRef.current.launcher?.onInspectStick?.(rightX * 0.048, rightY * 0.036);
         }
 
-        // Edge-triggered button actions per active scope
         if (active?.scope === 'vk') {
           if (justPressed(0)) {
             const cur = ensureFocusInScope(active.el);
             if (cur) activateFocusedElement(cur);
           }
           if (justPressed(1)) {
-            launcherAudio.playModalToggle(false);
+            audioEngine.playBack();
             setVkState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
           }
           if (justPressed(2)) {
-            launcherAudio.playNavigate();
+            audioEngine.playNavigate();
             dispatchVkAction('vk-backspace');
           }
           if (justPressed(3)) {
-            launcherAudio.playNavigate();
+            audioEngine.playNavigate();
             dispatchVkAction('vk-space');
           }
           if (justPressed(4)) {
-            launcherAudio.playNavigate();
+            audioEngine.playNavigate();
             dispatchVkAction('vk-shift');
           }
           if (justPressed(9)) {
-            launcherAudio.playModalToggle(false);
+            audioEngine.playSelect();
+            pulseConfirm();
             dispatchVkAction('vk-confirm');
           }
         } else if (active?.scope === 'select-picker') {
@@ -658,39 +706,48 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             if (cur) activateFocusedElement(cur);
           }
           if (justPressed(1)) {
-            launcherAudio.playModalToggle(false);
+            audioEngine.playBack();
             setSelectState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
           }
-        } else if (active?.scope === 'modal') {
+        } else if (active?.scope === 'modal' || active?.scope === 'overlay') {
+          const scopeH = handlersRef.current[active.scope];
           if (justPressed(0)) {
             const cur = ensureFocusInScope(active.el);
             if (cur) activateFocusedElement(cur);
           }
           if (justPressed(1)) {
-            launcherAudio.playModalToggle(false);
-            handlersRef.current.modal?.onBack?.();
+            audioEngine.playBack();
+            scopeH?.onBack?.();
           }
-          if ((justPressed(4) || justPressed(5)) && now - lastCatTime > 160) {
-            if (justPressed(4)) handlersRef.current.modal?.onLb?.();
-            if (justPressed(5)) handlersRef.current.modal?.onRb?.();
-            lastCatTime = now;
-          }
-        } else if (active?.scope === 'profile' || active?.scope === 'platform') {
-          const scopeHandlers = handlersRef.current[active.scope];
-          if (justPressed(0)) {
-            const cur = ensureFocusInScope(active.el);
-            if (cur) activateFocusedElement(cur);
-          }
-          if (justPressed(1)) {
-            scopeHandlers?.onBack?.();
+          if (justPressed(8)) {
+            scopeH?.onSelect?.();
           }
           if (justPressed(9)) {
-            scopeHandlers?.onStart?.();
+            scopeH?.onStart?.();
+          }
+          if ((justPressed(4) || justPressed(5)) && now - lastCatTime > 200) {
+            if (justPressed(4)) scopeH?.onLb?.();
+            if (justPressed(5)) scopeH?.onRb?.();
+            lastCatTime = now;
+          }
+        } else if (active?.scope === 'account' || active?.scope === 'profile-page') {
+          const scopeH = handlersRef.current[active.scope];
+          if (justPressed(0)) {
+            const cur = ensureFocusInScope(active.el);
+            if (cur) activateFocusedElement(cur);
+          }
+          if (justPressed(1)) {
+            audioEngine.playBack();
+            scopeH?.onBack?.();
+          }
+          if (justPressed(9)) {
+            scopeH?.onStart?.();
           }
         } else if (active?.scope === 'launcher') {
           const h = handlersRef.current.launcher;
           if (justPressed(0)) {
             if (launcherZoneRef.current === 'carousel') {
+              pulseConfirm();
               h?.onLaunch?.();
             } else {
               const zoneEl = active.el.querySelector<HTMLElement>(
@@ -704,18 +761,26 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             if (launcherZoneRef.current !== 'carousel') {
               setLauncherZone('carousel');
               clearControllerFocus();
-              launcherAudio.playNavigate();
+              audioEngine.playBack();
             } else {
+              audioEngine.playBack();
               h?.onBack?.();
             }
           }
           if (justPressed(2)) {
+            pulseConfirm();
             h?.onX?.();
           }
-          if (justPressed(3) || justPressed(9)) {
+          if (justPressed(3)) {
+            pulseConfirm();
             h?.onY?.();
           }
+          if (justPressed(9)) {
+            pulseConfirm();
+            h?.onStart?.();
+          }
           if (justPressed(8)) {
+            pulseConfirm();
             h?.onSelect?.();
           }
           if ((justPressed(4) || justPressed(5)) && now - lastCatTime > 160) {
@@ -745,20 +810,21 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     activateFocusedElement,
     clearControllerFocus,
     ensureFocusInScope,
+    pulseConfirm,
+    pulseNav,
     setControllerFocus,
   ]);
 
-  // Close virtual keyboard or select picker on Escape
   useEffect(() => {
     if (!vkState.isOpen && !selectState.isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
       if (vkState.isOpen) {
-        launcherAudio.playModalToggle(false);
+        audioEngine.playBack();
         setVkState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
       } else if (selectState.isOpen) {
-        launcherAudio.playModalToggle(false);
+        audioEngine.playBack();
         setSelectState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
       }
     };
@@ -794,7 +860,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       if (target) {
         setReactSelectValue(target, value);
       }
-      launcherAudio.playCategorySwitch();
+      audioEngine.playSelect();
       setSelectState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
       if (target && inputModeRef.current === 'gamepad') {
         setControllerFocus(target);
@@ -811,23 +877,27 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         layout,
         inputMode,
         launcherZone,
+        hapticsEnabled,
+        setHapticsEnabled,
         toggleLayout,
+        pulseNav,
+        pulseConfirm,
+        pulseTest,
         registerScopeHandlers,
         openKeyboardForInput,
       }}
     >
       {children}
 
-      {/* Controller Select Option Picker */}
       {selectState.isOpen && (
         <div
           data-controller-scope="select-picker"
-          className="fixed inset-0 z-[65] flex items-center justify-center bg-black/80 p-4"
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
           role="dialog"
           aria-modal="true"
           aria-label={selectState.label}
         >
-          <div className="w-full max-w-sm rounded-2xl bg-[#0B0F18] border border-white/15 shadow-2xl overflow-hidden">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0B0F18]/95 border border-white/15 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
               <h3 className="font-display text-sm font-semibold text-white">
                 {selectState.label}
@@ -878,7 +948,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         </div>
       )}
 
-      {/* Controller On-Screen Virtual Keyboard */}
       <ControllerKeyboardModal
         isOpen={vkState.isOpen}
         label={vkState.label}
@@ -924,6 +993,7 @@ export function useControllerScopeActions(
       onY: () => latestRef.current.onY?.(),
       onStart: () => latestRef.current.onStart?.(),
       onSelect: () => latestRef.current.onSelect?.(),
+      onGuide: () => latestRef.current.onGuide?.(),
       onInspectStick: (dx, dy) => latestRef.current.onInspectStick?.(dx, dy),
     });
   }, [enabled, registerScopeHandlers, scope]);

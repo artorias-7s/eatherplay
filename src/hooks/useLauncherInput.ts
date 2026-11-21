@@ -6,10 +6,9 @@ interface UseLauncherInputOptions {
   onPrev: () => void;
   onNext: () => void;
   onLaunch: () => void;
-  onPrevCategory: () => void;
-  onNextCategory: () => void;
   onResetInspect: () => void;
   onCloseTopModal: () => void;
+  onToggleOverlay: () => void;
 }
 
 export function useLauncherInput({
@@ -17,10 +16,9 @@ export function useLauncherInput({
   onPrev,
   onNext,
   onLaunch,
-  onPrevCategory,
-  onNextCategory,
   onResetInspect,
   onCloseTopModal,
+  onToggleOverlay,
 }: UseLauncherInputOptions) {
   const { gamepadConnected, gamepadName } = useController();
 
@@ -29,10 +27,9 @@ export function useLauncherInput({
     onPrev,
     onNext,
     onLaunch,
-    onPrevCategory,
-    onNextCategory,
     onResetInspect,
     onCloseTopModal,
+    onToggleOverlay,
   });
 
   callbacksRef.current = {
@@ -40,13 +37,11 @@ export function useLauncherInput({
     onPrev,
     onNext,
     onLaunch,
-    onPrevCategory,
-    onNextCategory,
     onResetInspect,
     onCloseTopModal,
+    onToggleOverlay,
   };
 
-  // Keyboard bindings (controller polling is handled globally by ControllerProvider)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const cb = callbacksRef.current;
@@ -56,6 +51,12 @@ export function useLauncherInput({
         target?.tagName === 'TEXTAREA' ||
         target?.tagName === 'SELECT' ||
         target?.isContentEditable;
+
+      if (e.shiftKey && e.key === 'Tab') {
+        e.preventDefault();
+        cb.onToggleOverlay();
+        return;
+      }
 
       if (e.key === 'Escape' && cb.disabled) {
         cb.onCloseTopModal();
@@ -80,16 +81,6 @@ export function useLauncherInput({
         case 'Enter':
           e.preventDefault();
           cb.onLaunch();
-          break;
-        case 'q':
-        case 'Q':
-          e.preventDefault();
-          cb.onPrevCategory();
-          break;
-        case 'e':
-        case 'E':
-          e.preventDefault();
-          cb.onNextCategory();
           break;
         case 'r':
         case 'R':

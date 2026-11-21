@@ -1,278 +1,792 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Gamepad2,
-  Music,
+  ImagePlus,
+  LayoutGrid,
   Play,
+  Plus,
+  RefreshCw,
   RotateCcw,
+  ScanSearch,
   Settings,
-  Volume2,
-  VolumeX,
-  X,
+  Trash2,
+  Users,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { AddGameModal } from './components/AddGameModal';
 import { ControllerGlyph } from './components/ControllerGlyph';
 import { ControllerGuideModal } from './components/ControllerGuideModal';
+import { ControllerPromptBar } from './components/ControllerPromptBar';
+import { FriendsSidebar } from './components/FriendsSidebar';
 import { LauncherStage } from './components/LauncherStage';
-import { MusicPickerModal } from './components/MusicPickerModal';
-import { ProfileSwitchModal } from './components/ProfileSwitchModal';
-import { buildRomLauncherGame, SettingsModal } from './components/SettingsModal';
-import {
-  ProfileAvatar,
-  StartupFlow,
-  StartupStep,
-} from './components/StartupFlow';
+import { NotificationHost } from './components/NotificationHost';
+import { OverlayWindow } from './components/OverlayWindow';
+import { ProfilePage } from './components/ProfilePage';
+import { SettingsSidebar, SettingsTab } from './components/SettingsSidebar';
+import { SteamStatusBadge } from './components/SteamStatusBadge';
+import { ThemeBackdrop } from './components/ThemeBackdrop';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { useController, useControllerScopeActions } from './context/ControllerContext';
-import { DEFAULT_SETTINGS, INITIAL_GAMES } from './data/mockLibrary';
 import { useLauncherInput } from './hooks/useLauncherInput';
 import {
-  CategoryFilter,
-  EmulatorConfig,
-  GamePlatform,
-  LauncherGame,
+  DEFAULT_LAUNCHER_SETTINGS,
+  ExeGame,
+  LauncherNotification,
   LauncherSettings,
-  MusicTrackPreset,
+  SteamSyncData,
   UserProfile,
+  WishlistItem,
 } from './types/launcher';
-import { launcherAudio, MUSIC_PRESET_LABELS } from './utils/soundEffects';
+import { audioEngine } from './utils/audioEngine';
+import {
+  cleanExeDisplayName,
+  getEncryptedSecrets,
+  isElectronRuntime,
+  loadPersistedState,
+  pickLocalMediaFile,
+  saveEncryptedSecret,
+  savePersistedState,
+  triggerNativeToast,
+  wipeAllLocalStorage,
+} from './utils/platformBridge';
+import {
+  deleteOwnCloudAccount,
+  fetchFriendsAndInvites,
+  fetchUserProfileById,
+  initAutoSupabaseConnection,
+  restoreCloudSession,
+  subscribeToChatMessages,
+  updateCloudProfile,
+} from './utils/supabaseClient';
+import { CONSOLE_THEMES } from './utils/themes';
 
-const CATEGORY_TABS: { id: CategoryFilter; label: string }[] = [
-  { id: 'all', label: 'All Games' },
-  { id: 'steam', label: 'Steam' },
-  { id: 'epic', label: 'Epic Games' },
-  { id: 'emulator', label: 'Emulators' },
-];
-
-const SETTINGS_STORAGE_KEY = 'aetherplay_settings_v1';
-const PROFILES_STORAGE_KEY = 'aetherplay_profiles_v1';
-const MUSIC_PRESET_STORAGE_KEY = 'aetherplay_music_preset_v1';
-
-function loadSavedSettings(): LauncherSettings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-  } catch {
-    return DEFAULT_SETTINGS;
-  }
-}
-
-function loadSavedProfiles(): UserProfile[] {
-  try {
-    const raw = localStorage.getItem(PROFILES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.map((p) => ({
-      ...p,
-      tag: p.tag || '#0001',
-      totalPlaytime: typeof p.totalPlaytime === 'number' ? p.totalPlaytime : 0,
-      favoriteGenre: p.favoriteGenre || 'Action RPG',
-    }));
-  } catch {
-    return [];
-  }
-}
-
-function loadSavedMusicPreset(): MusicTrackPreset {
-  try {
-    const raw = localStorage.getItem(MUSIC_PRESET_STORAGE_KEY);
-    if (
-      raw === 'ambient' ||
-      raw === 'synthwave' ||
-      raw === 'lofi' ||
-      raw === 'orchestral'
-    ) {
-      return raw;
-    }
-    return 'ambient';
-  } catch {
-    return 'ambient';
-  }
-}
-
-function formatPlatformLabel(platform: GamePlatform, emulatorName?: string): string {
-  if (platform === 'steam') return 'Steam';
-  if (platform === 'epic') return 'Epic Games';
-  return emulatorName || 'Emulator';
+function upsertAccountList(list: UserProfile[], next: UserProfile): UserProfile[] {
+  const filtered = list.filter((p) => p.id !== next.id && p.isCloudAccount);
+  return [next, ...filtered];
 }
 
 export default function App() {
-  const [games, setGames] = useState<LauncherGame[]>(INITIAL_GAMES);
-  const [profiles, setProfiles] = useState<UserProfile[]>(loadSavedProfiles);
+  const isStandaloneOverlay =
+    typeof window !== 'undefined' && window.location.hash === '#/overlay';
+
+  const [booted, setBooted] = useState(false);
+  const [games, setGames] = useState<ExeGame[]>([]);
+  const [savedAccounts, setSavedAccounts] = useState<UserProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<UserProfile | null>(null);
-  const [startupStep, setStartupStep] = useState<StartupStep>('splash');
+  const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
+  const [settings, setSettings] = useState<LauncherSettings>(DEFAULT_LAUNCHER_SETTINGS);
 
-  const [activeCategory, setActiveCategory] = useState<CategoryFilter>('all');
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_GAMES[0].id);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [inspectRotation, setInspectRotation] = useState({ x: 0, y: 0 });
-  const [settings, setSettings] = useState<LauncherSettings>(loadSavedSettings);
+  const [gameRunning, setGameRunning] = useState(false);
+  const [activeGameTitle, setActiveGameTitle] = useState<string | null>(null);
 
+  // Modals / Drawers
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [profileModalOpen, setProfileModalOpen] = useState(false);
-  const [musicModalOpen, setMusicModalOpen] = useState(false);
-  const [controllerGuideOpen, setControllerGuideOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] =
+    useState<SettingsTab>('appearance');
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [addGameOpen, setAddGameOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [overlayOpen, setOverlayOpen] = useState(isStandaloneOverlay);
+  const [notifications, setNotifications] = useState<LauncherNotification[]>([]);
+  const [scanningGames, setScanningGames] = useState(false);
+  const [refreshingArt, setRefreshingArt] = useState(false);
+  const [steamSync, setSteamSync] = useState<SteamSyncData | null>(null);
+  const [syncingSteam, setSyncingSteam] = useState(false);
+  const [connectingSteam, setConnectingSteam] = useState(false);
+  const [unreadByFriend, setUnreadByFriend] = useState<Record<string, number>>({});
 
-  const [musicPreset, setMusicPreset] = useState<MusicTrackPreset>(loadSavedMusicPreset);
-  const [customTrackName, setCustomTrackName] = useState<string | null>(null);
-  const [customTrackUrl, setCustomTrackUrl] = useState<string | null>(null);
-  const [launchedGame, setLaunchedGame] = useState<LauncherGame | null>(null);
+  const exeFallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const friendsOpenRef = useRef(friendsOpen);
+  friendsOpenRef.current = friendsOpen;
+  const overlayOpenRef = useRef(overlayOpen);
+  overlayOpenRef.current = overlayOpen;
+  const activeLauncherChatFriendIdRef = useRef<string | null>(null);
+  const activeOverlayChatFriendIdRef = useRef<string | null>(null);
+  const friendProfilesCacheRef = useRef<Map<string, UserProfile>>(new Map());
+  const {
+    gamepadConnected,
+    gamepadName,
+    layout,
+    toggleLayout,
+    setHapticsEnabled,
+  } = useController();
 
-  const { gamepadConnected, gamepadName, layout, toggleLayout } = useController();
-
+  // Load persisted clean-slate state + auto-connect Supabase + optional first-boot scan
   useEffect(() => {
-    launcherAudio.setEnabled(settings.soundEnabled);
-  }, [settings.soundEnabled]);
+    let mounted = true;
+    let disposeSupabase: (() => void) | null = null;
 
-  useEffect(() => {
-    launcherAudio.setMusicPreset(musicPreset, customTrackUrl);
-    if (musicPreset !== 'custom') {
-      try {
-        localStorage.setItem(MUSIC_PRESET_STORAGE_KEY, musicPreset);
-      } catch {
-        // Ignore storage error
-      }
-    }
-  }, [musicPreset, customTrackUrl]);
+    Promise.all([loadPersistedState(), getEncryptedSecrets()]).then(
+      async ([loaded, secrets]) => {
+        if (!mounted) return;
+        setGames(loaded.games);
+        setSavedAccounts(loaded.savedAccounts);
+        setWishlist(loaded.wishlist);
+        setSettings({
+          ...loaded.settings,
+          hasSteamGridKey:
+            loaded.settings.hasSteamGridKey || Boolean(secrets.steamGridDbApiKey?.trim()),
+          hasSteamWebKey:
+            loaded.settings.hasSteamWebKey || Boolean(secrets.steamWebApiKey?.trim()),
+        });
+        if (loaded.steamSync) {
+          setSteamSync(loaded.steamSync);
+        }
+        setHapticsEnabled(loaded.settings.hapticsEnabled);
+        if (loaded.games.length > 0) {
+          setSelectedId(loaded.games[0].id);
+        }
+        if (isStandaloneOverlay && loaded.activeProfileId) {
+          const match =
+            loaded.savedAccounts.find((p) => p.id === loaded.activeProfileId) ?? null;
+          setActiveProfile(match);
+        }
+        setBooted(true);
 
-  useEffect(() => {
-    if (startupStep === 'splash') {
-      launcherAudio.setMusicScene('splash');
-    } else if (startupStep === 'profile') {
-      launcherAudio.setMusicScene('profile');
-    } else {
-      launcherAudio.setMusicScene('menu');
-    }
-  }, [startupStep]);
+        // Automatic zero-setup Supabase initialization & session restore
+        disposeSupabase = await initAutoSupabaseConnection({
+          savedRefreshToken: secrets.supabaseRefreshToken,
+          onRefreshTokenChanged: (nextToken, userId) => {
+            saveEncryptedSecret('supabaseRefreshToken', nextToken).catch(() => undefined);
+            if (userId) {
+              saveEncryptedSecret(`supabaseRefreshToken:${userId}`, nextToken).catch(
+                () => undefined,
+              );
+            }
+          },
+          onSessionRestored: (restoredProfile, nextRefresh) => {
+            if (!mounted) return;
+            if (nextRefresh) {
+              saveEncryptedSecret('supabaseRefreshToken', nextRefresh).catch(
+                () => undefined,
+              );
+              saveEncryptedSecret(
+                `supabaseRefreshToken:${restoredProfile.id}`,
+                nextRefresh,
+              ).catch(() => undefined);
+            }
+            setSavedAccounts((prev) => {
+              const next = upsertAccountList(prev, restoredProfile);
+              savePersistedState({ savedAccounts: next }).catch(() => undefined);
+              return next;
+            });
+            if (isStandaloneOverlay) {
+              setActiveProfile((prev) => prev ?? restoredProfile);
+            }
+          },
+        });
 
-  useEffect(() => {
+        // Optional first-launch auto-scan for Steam & Epic Games on Windows
+        if (
+          isElectronRuntime() &&
+          window.electronAPI &&
+          loaded.games.length === 0 &&
+          !loaded.initialScanDone
+        ) {
+          try {
+            const scanned = await window.electronAPI.scanInstalledGames();
+            if (!mounted) return;
+            if (scanned.length > 0) {
+              setGames(scanned);
+              setSelectedId(scanned[0].id);
+              await savePersistedState({ games: scanned, initialScanDone: true });
+              // Fetch SteamGridDB artwork asynchronously in background when API key exists
+              for (const g of scanned) {
+                if (!mounted) break;
+                const art = await window.electronAPI
+                  .fetchSteamGridArtwork({
+                    title: g.title,
+                    steamAppId: g.steamAppId,
+                  })
+                  .catch(() => null);
+                if (art?.ok && (art.coverUrl || art.heroUrl)) {
+                  setGames((prev) => {
+                    const updated = prev.map((item) =>
+                      item.id === g.id
+                        ? {
+                            ...item,
+                            coverUrl: art.coverUrl || item.coverUrl,
+                            heroUrl: art.heroUrl || item.heroUrl,
+                          }
+                        : item,
+                    );
+                    savePersistedState({ games: updated }).catch(() => undefined);
+                    return updated;
+                  });
+                }
+              }
+            } else {
+              await savePersistedState({ initialScanDone: true });
+            }
+          } catch {
+            // Ignore first-boot scan errors
+          }
+        }
+      },
+    );
+
     return () => {
-      if (customTrackUrl) {
-        URL.revokeObjectURL(customTrackUrl);
-      }
+      mounted = false;
+      disposeSupabase?.();
     };
-  }, [customTrackUrl]);
+  }, [isStandaloneOverlay, setHapticsEnabled]);
 
-  const persistProfiles = useCallback((next: UserProfile[]) => {
-    setProfiles(next);
-    try {
-      localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
+  // Keep Web Audio engine synchronized with settings, theme & active scene
+  useEffect(() => {
+    audioEngine.setTheme(settings.themeId);
+    audioEngine.setMasterVolume(settings.masterVolume);
+    audioEngine.setEnabled(settings.soundEnabled);
+    audioEngine.setCustomAudio(settings.customAudioUrl);
+    audioEngine.setWelcomeCustomAudio(settings.welcomeAudioUrl);
+    audioEngine.setMusicScene(activeProfile ? 'dashboard' : 'welcome');
+  }, [
+    activeProfile,
+    settings.themeId,
+    settings.masterVolume,
+    settings.soundEnabled,
+    settings.customAudioUrl,
+    settings.welcomeAudioUrl,
+  ]);
+
+  useEffect(() => {
+    setHapticsEnabled(settings.hapticsEnabled);
+  }, [settings.hapticsEnabled, setHapticsEnabled]);
+
+  const pushNotification = useCallback(
+    (title: string, body: string, kind: LauncherNotification['kind']) => {
+      const note: LauncherNotification = {
+        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        body,
+        kind,
+        createdAt: Date.now(),
+      };
+      if (!settings.doNotDisturb) {
+        audioEngine.playNotification();
+        setNotifications((prev) => [note, ...prev].slice(0, 4));
+        triggerNativeToast(title, body, settings.doNotDisturb);
+        window.setTimeout(() => {
+          setNotifications((prev) => prev.filter((n) => n.id !== note.id));
+        }, 4200);
+      }
+    },
+    [settings.doNotDisturb],
+  );
+
+  const pushNotificationRef = useRef(pushNotification);
+  pushNotificationRef.current = pushNotification;
+
+  const handleClearUnread = useCallback((friendId: string) => {
+    setUnreadByFriend((prev) => {
+      if (!prev[friendId]) return prev;
+      const next = { ...prev };
+      delete next[friendId];
+      return next;
+    });
+  }, []);
+
+  const handleLauncherActiveFriendChange = useCallback((friendId: string | null) => {
+    activeLauncherChatFriendIdRef.current = friendId;
+  }, []);
+
+  const handleOverlayActiveFriendChange = useCallback((friendId: string | null) => {
+    activeOverlayChatFriendIdRef.current = friendId;
+  }, []);
+
+  // Global Supabase Realtime listener while logged in (increments unread badges + PS5/Windows notifications + chime)
+  useEffect(() => {
+    if (!booted || !activeProfile?.isCloudAccount) {
+      setUnreadByFriend({});
+      friendProfilesCacheRef.current.clear();
+      return;
     }
-  }, []);
 
-  const handleFinishSplash = useCallback(() => {
-    setStartupStep((prev) => (prev === 'splash' ? 'profile' : prev));
-  }, []);
+    let cancelled = false;
+    fetchFriendsAndInvites(activeProfile.id)
+      .then((records) => {
+        if (cancelled) return;
+        for (const rec of records) {
+          friendProfilesCacheRef.current.set(rec.profile.id, rec.profile);
+        }
+      })
+      .catch(() => undefined);
 
-  const handleCreateProfile = useCallback(
-    (profile: UserProfile) => {
-      launcherAudio.unlockAndResume();
-      launcherAudio.playCategorySwitch();
-      persistProfiles([profile, ...profiles]);
-      setActiveProfile(profile);
-      setStartupStep('platform');
-    },
-    [persistProfiles, profiles],
-  );
+    const unsubscribe = subscribeToChatMessages(activeProfile.id, 'chat-global-live', {
+      onInsert: async (msg) => {
+        if (cancelled) return;
+        if (msg.recipientId !== activeProfile.id || msg.senderId === activeProfile.id) {
+          return;
+        }
 
-  const handleSelectProfileAndContinue = useCallback((profile: UserProfile) => {
-    launcherAudio.unlockAndResume();
-    launcherAudio.playCategorySwitch();
-    setActiveProfile(profile);
-    setStartupStep('platform');
-  }, []);
+        const openInLauncher =
+          friendsOpenRef.current &&
+          activeLauncherChatFriendIdRef.current === msg.senderId;
+        const openInOverlay =
+          (isStandaloneOverlay || overlayOpenRef.current) &&
+          activeOverlayChatFriendIdRef.current === msg.senderId;
 
-  const handleSwitchProfileInModal = useCallback((profile: UserProfile) => {
-    launcherAudio.playCategorySwitch();
-    setActiveProfile(profile);
-    setProfileModalOpen(false);
-  }, []);
+        if (openInLauncher || openInOverlay) {
+          return;
+        }
 
-  const handleDeleteProfile = useCallback(
-    (profileId: string) => {
-      const remaining = profiles.filter((p) => p.id !== profileId);
-      persistProfiles(remaining);
-      if (activeProfile?.id === profileId) {
-        setActiveProfile(remaining[0] ?? null);
+        setUnreadByFriend((prev) => ({
+          ...prev,
+          [msg.senderId]: (prev[msg.senderId] || 0) + 1,
+        }));
+
+        let sender = friendProfilesCacheRef.current.get(msg.senderId) || null;
+        if (!sender) {
+          sender = await fetchUserProfileById(msg.senderId).catch(() => null);
+          if (sender && !cancelled) {
+            friendProfilesCacheRef.current.set(sender.id, sender);
+          }
+        }
+        if (cancelled) return;
+
+        const senderLabel = sender
+          ? `${sender.username} (${sender.tagCode})`
+          : 'Aether Friend';
+        const preview =
+          msg.messageType === 'screenshot'
+            ? 'Shared an in-game screenshot'
+            : msg.messageType === 'gif'
+              ? msg.body
+                ? `Sent a GIF: ${msg.body}`
+                : 'Sent a GIF'
+              : msg.body || 'New message received';
+
+        pushNotificationRef.current(
+          `${senderLabel} sent a message`,
+          preview,
+          'message',
+        );
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, isStandaloneOverlay]);
+
+  // Subscribe to Electron game lifecycle & overlay toggle events
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api) return;
+
+    const unsubGame = api.onGameStateChange((data) => {
+      setGameRunning(data.running);
+      if (data.running) {
+        audioEngine.suspendForGame();
+      } else {
+        setActiveGameTitle(null);
+        audioEngine.resumeFromGame();
+        if (data.gameId && data.elapsedHours && data.elapsedHours > 0) {
+          setGames((prev) => {
+            const next = prev.map((g) =>
+              g.id === data.gameId
+                ? {
+                    ...g,
+                    playtimeHours: Number((g.playtimeHours + data.elapsedHours!).toFixed(2)),
+                  }
+                : g,
+            );
+            savePersistedState({ games: next });
+            return next;
+          });
+        }
+        if (activeProfile?.isCloudAccount) {
+          updateCloudProfile(activeProfile.id, {
+            status: 'online',
+            current_game: null,
+          }).catch(() => undefined);
+        }
       }
-    },
-    [activeProfile, persistProfiles, profiles],
-  );
+    });
 
-  const handleChoosePlatform = useCallback(
-    (platform: CategoryFilter) => {
-      launcherAudio.unlockAndResume();
-      launcherAudio.playLaunch();
-      setActiveCategory(platform);
-      setInspectRotation({ x: 0, y: 0 });
-      const pool =
-        platform === 'all' ? games : games.filter((g) => g.platform === platform);
-      if (pool.length > 0) {
-        setSelectedId(pool[0].id);
+    const unsubOverlay = api.onOverlayToggled((open) => {
+      if (!isStandaloneOverlay) {
+        setOverlayOpen((prev) => (open ? prev : false));
       }
-      setStartupStep('launcher');
+    });
+
+    return () => {
+      unsubGame();
+      unsubOverlay();
+    };
+  }, [activeProfile, isStandaloneOverlay]);
+
+  const persistUpdate = useCallback(
+    (partial: Parameters<typeof savePersistedState>[0]) => {
+      savePersistedState(partial).catch(() => undefined);
     },
-    [games],
+    [],
   );
 
-  const filteredGames = useMemo(() => {
-    if (activeCategory === 'all') return games;
-    return games.filter((g) => g.platform === activeCategory);
-  }, [games, activeCategory]);
+  const handleUpdateSettings = useCallback(
+    (partial: Partial<LauncherSettings>) => {
+      setSettings((prev) => {
+        const next: LauncherSettings = {
+          ...prev,
+          ...partial,
+          display: { ...prev.display, ...(partial.display || {}) },
+          overlay: { ...prev.overlay, ...(partial.overlay || {}) },
+        };
+        persistUpdate({ settings: next });
+        return next;
+      });
+    },
+    [persistUpdate],
+  );
+
+  // Sort pinned games first
+  const sortedGames = useMemo(() => {
+    return [...games].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
+  }, [games]);
 
   const selectedIndex = useMemo(() => {
-    const idx = filteredGames.findIndex((g) => g.id === selectedId);
+    if (sortedGames.length === 0) return 0;
+    const idx = sortedGames.findIndex((g) => g.id === selectedId);
     return idx >= 0 ? idx : 0;
-  }, [filteredGames, selectedId]);
+  }, [sortedGames, selectedId]);
 
-  const selectedGame = filteredGames[selectedIndex] ?? filteredGames[0] ?? null;
+  const selectedGame = sortedGames[selectedIndex] ?? sortedGames[0] ?? null;
 
   const selectByIndex = useCallback(
     (nextIndex: number) => {
-      if (filteredGames.length === 0) return;
-      const clamped = Math.max(0, Math.min(filteredGames.length - 1, nextIndex));
-      const target = filteredGames[clamped];
+      if (sortedGames.length === 0) return;
+      const clamped = Math.max(0, Math.min(sortedGames.length - 1, nextIndex));
+      const target = sortedGames[clamped];
       if (target && target.id !== selectedId) {
         setSelectedId(target.id);
         setInspectRotation({ x: 0, y: 0 });
-        launcherAudio.playNavigate();
+        audioEngine.playNavigate();
       }
     },
-    [filteredGames, selectedId],
+    [sortedGames, selectedId],
   );
 
-  const handlePrev = useCallback(() => {
-    selectByIndex(selectedIndex - 1);
-  }, [selectByIndex, selectedIndex]);
+  const handleScanInstalledGames = useCallback(async () => {
+    if (!window.electronAPI) {
+      pushNotification(
+        'Desktop App Required',
+        'Automatic Steam & Epic scanning reads your Windows Registry and local manifests inside the Windows Electron app.',
+        'safety',
+      );
+      return;
+    }
 
-  const handleNext = useCallback(() => {
-    selectByIndex(selectedIndex + 1);
-  }, [selectByIndex, selectedIndex]);
+    setScanningGames(true);
+    try {
+      const scanned = await window.electronAPI.scanInstalledGames();
+      if (scanned.length === 0) {
+        pushNotification(
+          'Scan Complete',
+          'No Steam or Epic Games installations were detected on this PC.',
+          'trophy',
+        );
+        return;
+      }
 
-  const handleCategoryChange = useCallback(
-    (cat: CategoryFilter) => {
-      if (cat === activeCategory) return;
-      setActiveCategory(cat);
+      const newlyAdded: ExeGame[] = [];
+      setGames((prev) => {
+        const existingKeys = new Set(
+          prev.flatMap((g) => [
+            g.steamAppId ? `steam:${g.steamAppId}` : '',
+            g.epicAppName ? `epic:${g.epicAppName}` : '',
+            g.exePath ? `exe:${g.exePath.toLowerCase()}` : '',
+          ]),
+        );
+
+        for (const candidate of scanned) {
+          const kSteam = candidate.steamAppId ? `steam:${candidate.steamAppId}` : '';
+          const kEpic = candidate.epicAppName ? `epic:${candidate.epicAppName}` : '';
+          const kExe = candidate.exePath ? `exe:${candidate.exePath.toLowerCase()}` : '';
+          if (
+            (kSteam && existingKeys.has(kSteam)) ||
+            (kEpic && existingKeys.has(kEpic)) ||
+            (kExe && existingKeys.has(kExe))
+          ) {
+            continue;
+          }
+          newlyAdded.push(candidate);
+        }
+
+        const next = [...newlyAdded, ...prev];
+        persistUpdate({ games: next, initialScanDone: true });
+        return next;
+      });
+
+      if (newlyAdded.length > 0) {
+        setSelectedId(newlyAdded[0].id);
+        audioEngine.playSelect();
+        pushNotification(
+          'Games Detected',
+          `Added ${newlyAdded.length} Steam / Epic ${newlyAdded.length === 1 ? 'title' : 'titles'}.`,
+          'trophy',
+        );
+
+        let missingKeyNotified = false;
+        for (const item of newlyAdded) {
+          const art = await window.electronAPI
+            .fetchSteamGridArtwork({
+              title: item.title,
+              steamAppId: item.steamAppId,
+            })
+            .catch(() => null);
+          if (art?.ok && (art.coverUrl || art.heroUrl)) {
+            setGames((prev) => {
+              const updated = prev.map((g) =>
+                g.id === item.id
+                  ? {
+                      ...g,
+                      coverUrl: art.coverUrl || g.coverUrl,
+                      heroUrl: art.heroUrl || g.heroUrl,
+                    }
+                  : g,
+              );
+              persistUpdate({ games: updated });
+              return updated;
+            });
+          } else if (
+            !missingKeyNotified &&
+            (art?.reason === 'MISSING_API_KEY' || art?.reason === 'INVALID_API_KEY')
+          ) {
+            missingKeyNotified = true;
+            pushNotification(
+              'Artwork Needs SteamGridDB Key',
+              art.message || 'Check your SteamGridDB key in Settings -> API Vault.',
+              'safety',
+            );
+          }
+        }
+      } else {
+        pushNotification(
+          'Library Up to Date',
+          'All detected Steam & Epic Games are already in your showcase.',
+          'trophy',
+        );
+      }
+    } catch (err) {
+      pushNotification(
+        'Scan Failed',
+        err instanceof Error ? err.message : 'Unable to scan local game manifests.',
+        'safety',
+      );
+    } finally {
+      setScanningGames(false);
+    }
+  }, [persistUpdate, pushNotification]);
+
+  const handleRefreshSelectedArtwork = useCallback(async () => {
+    if (!selectedGame) return;
+    if (!window.electronAPI) {
+      pushNotification(
+        'Desktop App Required',
+        'SteamGridDB cover downloading runs natively inside the Electron Main Process.',
+        'safety',
+      );
+      return;
+    }
+
+    setRefreshingArt(true);
+    try {
+      const art = await window.electronAPI.fetchSteamGridArtwork({
+        title: selectedGame.title,
+        steamAppId: selectedGame.steamAppId,
+      });
+
+      if (!art.ok) {
+        pushNotification(
+          'Artwork Fetch Issue',
+          art.message || 'Unable to download cover art from SteamGridDB.',
+          'safety',
+        );
+        return;
+      }
+
+      setGames((prev) => {
+        const next = prev.map((g) =>
+          g.id === selectedGame.id
+            ? {
+                ...g,
+                coverUrl: art.coverUrl || g.coverUrl,
+                heroUrl: art.heroUrl || g.heroUrl,
+              }
+            : g,
+        );
+        persistUpdate({ games: next });
+        return next;
+      });
+      audioEngine.playSelect();
+      pushNotification(
+        'Artwork Refreshed',
+        `Downloaded SteamGridDB artwork for ${selectedGame.title}.`,
+        'trophy',
+      );
+    } catch (err) {
+      pushNotification(
+        'Artwork Error',
+        err instanceof Error ? err.message : 'Failed to fetch cover artwork.',
+        'safety',
+      );
+    } finally {
+      setRefreshingArt(false);
+    }
+  }, [persistUpdate, pushNotification, selectedGame]);
+
+  const handleAddGameExe = useCallback(async () => {
+    if (window.electronAPI) {
+      const picked = await window.electronAPI.pickExeFile();
+      if (!picked) return;
+      const art = await window.electronAPI
+        .fetchSteamGridArtwork({ title: picked.title })
+        .catch(() => null);
+      const newGame: ExeGame = {
+        id: `exe-${Date.now().toString(36)}`,
+        title: picked.title,
+        exePath: picked.exePath,
+        directory: picked.directory,
+        coverUrl: art?.coverUrl || '',
+        heroUrl: art?.heroUrl || '',
+        source: picked.source || 'pc',
+        playtimeHours: 0,
+        pinned: false,
+        addedAt: Date.now(),
+      };
+      setGames((prev) => {
+        const next = [newGame, ...prev];
+        persistUpdate({ games: next });
+        return next;
+      });
+      setSelectedId(newGame.id);
       setInspectRotation({ x: 0, y: 0 });
-      launcherAudio.playCategorySwitch();
-
-      const nextPool = cat === 'all' ? games : games.filter((g) => g.platform === cat);
-      if (nextPool.length > 0 && !nextPool.some((g) => g.id === selectedId)) {
-        setSelectedId(nextPool[0].id);
+      audioEngine.playSelect();
+      pushNotification('Game Added', `${newGame.title} added to library.`, 'trophy');
+      if (art && !art.ok && art.message) {
+        pushNotification('Cover Art Notice', art.message, 'safety');
       }
+      return;
+    }
+
+    // Browser preview fallback: native file picker for .exe
+    exeFallbackInputRef.current?.click();
+  }, [persistUpdate, pushNotification]);
+
+  const handleBrowserExePicked = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const title = cleanExeDisplayName(file.name);
+      const newGame: ExeGame = {
+        id: `exe-${Date.now().toString(36)}`,
+        title,
+        exePath: file.name,
+        directory: 'Local Executable',
+        coverUrl: '',
+        heroUrl: '',
+        playtimeHours: 0,
+        pinned: false,
+        addedAt: Date.now(),
+      };
+      setGames((prev) => {
+        const next = [newGame, ...prev];
+        persistUpdate({ games: next });
+        return next;
+      });
+      setSelectedId(newGame.id);
+      setInspectRotation({ x: 0, y: 0 });
+      audioEngine.playSelect();
+      pushNotification('Game Added', `${title} added to library.`, 'trophy');
     },
-    [activeCategory, games, selectedId],
+    [persistUpdate, pushNotification],
   );
 
-  const handleCycleCategory = useCallback(
-    (dir: -1 | 1) => {
-      const idx = CATEGORY_TABS.findIndex((t) => t.id === activeCategory);
-      const nextIdx = (idx + dir + CATEGORY_TABS.length) % CATEGORY_TABS.length;
-      handleCategoryChange(CATEGORY_TABS[nextIdx].id);
-    },
-    [activeCategory, handleCategoryChange],
-  );
+  const handleRemoveSelectedGame = useCallback(async () => {
+    if (!selectedGame) return;
+    audioEngine.playBack();
+    if (window.electronAPI && selectedGame.coverUrl.startsWith('media://')) {
+      await window.electronAPI.deleteMediaUrl(selectedGame.coverUrl).catch(() => undefined);
+    }
+    const remaining = games.filter((g) => g.id !== selectedGame.id);
+    setGames(remaining);
+    persistUpdate({ games: remaining });
+    setSelectedId(remaining[0]?.id ?? null);
+    setInspectRotation({ x: 0, y: 0 });
+  }, [games, persistUpdate, selectedGame]);
+
+  const handleSetManualCover = useCallback(async () => {
+    if (!selectedGame) return;
+    const picked = await pickLocalMediaFile('cover', selectedGame.coverUrl);
+    if (!picked) return;
+    setGames((prev) => {
+      const next = prev.map((g) =>
+        g.id === selectedGame.id ? { ...g, coverUrl: picked.mediaUrl } : g,
+      );
+      persistUpdate({ games: next });
+      return next;
+    });
+    audioEngine.playSelect();
+  }, [persistUpdate, selectedGame]);
+
+  const handleLaunchGame = useCallback(async () => {
+    if (!selectedGame) return;
+    audioEngine.playLaunch();
+    setActiveGameTitle(selectedGame.title);
+
+    if (activeProfile?.isCloudAccount) {
+      updateCloudProfile(activeProfile.id, {
+        status: 'in_game',
+        current_game: selectedGame.title,
+      }).catch(() => undefined);
+    }
+
+    if (window.electronAPI) {
+      try {
+        setGameRunning(true);
+        audioEngine.suspendForGame();
+        await window.electronAPI.launchExeGame(selectedGame);
+        setGames((prev) => {
+          const next = prev.map((g) =>
+            g.id === selectedGame.id ? { ...g, lastPlayedAt: Date.now() } : g,
+          );
+          persistUpdate({ games: next });
+          return next;
+        });
+      } catch (err) {
+        setGameRunning(false);
+        setActiveGameTitle(null);
+        audioEngine.resumeFromGame();
+        pushNotification(
+          'Launch Failed',
+          err instanceof Error ? err.message : 'Unable to start executable.',
+          'safety',
+        );
+      }
+    } else {
+      pushNotification(
+        `Starting ${selectedGame.title}`,
+        `Spawns "${selectedGame.exePath}" with parent directory as cwd inside Electron.`,
+        'trophy',
+      );
+    }
+  }, [activeProfile, persistUpdate, pushNotification, selectedGame]);
+
+  const handleToggleOverlay = useCallback(() => {
+    if (!gameRunning) {
+      return;
+    }
+    audioEngine.playSelect();
+    if (window.electronAPI) {
+      window.electronAPI.toggleOverlay();
+    } else {
+      setOverlayOpen((o) => !o);
+    }
+  }, [gameRunning]);
 
   const handleInspectChange = useCallback((dx: number, dy: number) => {
     setInspectRotation((prev) => ({
@@ -285,347 +799,578 @@ export default function App() {
     setInspectRotation({ x: 0, y: 0 });
   }, []);
 
-  const handleLaunchGame = useCallback(() => {
-    if (!selectedGame) return;
-    launcherAudio.playLaunch();
-    setLaunchedGame(selectedGame);
+  const handleTogglePinGame = useCallback(
+    (gameId: string) => {
+      setGames((prev) => {
+        const next = prev.map((g) =>
+          g.id === gameId ? { ...g, pinned: !g.pinned } : g,
+        );
+        persistUpdate({ games: next });
+        return next;
+      });
+    },
+    [persistUpdate],
+  );
 
-    setGames((prev) =>
-      prev.map((g) =>
-        g.id === selectedGame.id
-          ? { ...g, playtimeHours: Number((g.playtimeHours + 0.5).toFixed(1)) }
-          : g,
-      ),
-    );
-    if (activeProfile) {
-      const updatedProfile: UserProfile = {
-        ...activeProfile,
-        totalPlaytime: Number((activeProfile.totalPlaytime + 0.5).toFixed(1)),
-      };
-      setActiveProfile(updatedProfile);
-      persistProfiles(
-        profiles.map((p) => (p.id === updatedProfile.id ? updatedProfile : p)),
-      );
+  const handleUpdateProfile = useCallback(
+    (nextProf: UserProfile) => {
+      setActiveProfile(nextProf);
+      setSavedAccounts((prev) => {
+        const next = upsertAccountList(prev, nextProf);
+        persistUpdate({ savedAccounts: next });
+        return next;
+      });
+    },
+    [persistUpdate],
+  );
+
+  const handleDeleteAccount = useCallback(async () => {
+    if (activeProfile?.isCloudAccount) {
+      await deleteOwnCloudAccount().catch(() => undefined);
     }
-  }, [activeProfile, persistProfiles, profiles, selectedGame]);
+    await wipeAllLocalStorage();
+    setGames([]);
+    setSavedAccounts([]);
+    setWishlist([]);
+    setSteamSync(null);
+    setSettings(DEFAULT_LAUNCHER_SETTINGS);
+    setActiveProfile(null);
+    setUnreadByFriend({});
+    setSettingsOpen(false);
+    setProfileOpen(false);
+    setFriendsOpen(false);
+    setAddGameOpen(false);
+    setOverlayOpen(false);
+    audioEngine.setMusicScene('welcome');
+  }, [activeProfile]);
 
-  const handleToggleSettings = useCallback(() => {
-    setSettingsOpen((prev) => {
-      launcherAudio.playModalToggle(!prev);
-      return !prev;
-    });
+  const handleOpenSettingsAtTab = useCallback((nextTab: SettingsTab) => {
+    setProfileOpen(false);
+    setFriendsOpen(false);
+    setAddGameOpen(false);
+    setSettingsInitialTab(nextTab);
+    setSettingsOpen(true);
   }, []);
 
-  const handleSaveSettings = useCallback((next: LauncherSettings) => {
-    setSettings(next);
-    try {
-      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, []);
+  const handleSyncSteamProfile = useCallback(
+    async (override?: { apiKey?: string; steamId?: string }) => {
+      if (!window.electronAPI) {
+        throw new Error(
+          'Steam Web API syncing requires the Windows 11 Electron desktop app.',
+        );
+      }
 
-  const handleAddEmulatorRom = useCallback(
-    (emulator: EmulatorConfig, romFilename: string) => {
-      const newGame = buildRomLauncherGame(emulator, romFilename);
-      setGames((prev) => [newGame, ...prev]);
-      setActiveCategory('all');
-      setSelectedId(newGame.id);
-      setInspectRotation({ x: 0, y: 0 });
-    },
-    [],
-  );
+      setSyncingSteam(true);
+      try {
+        const secrets = await getEncryptedSecrets().catch(
+          () => ({} as Record<string, string>),
+        );
+        const apiKey = String(
+          override?.apiKey ?? secrets.steamWebApiKey ?? '',
+        ).trim();
+        const steamId = String(
+          override?.steamId ?? settings.steamId64 ?? activeProfile?.steamId64 ?? '',
+        ).trim();
 
-  const handleToggleSound = useCallback(() => {
-    launcherAudio.unlockAndResume();
-    const next = { ...settings, soundEnabled: !settings.soundEnabled };
-    handleSaveSettings(next);
-  }, [handleSaveSettings, settings]);
+        const synced = await window.electronAPI.syncSteamProfile({ apiKey, steamId });
+        setSteamSync(synced);
 
-  const handleSelectMusicPreset = useCallback(
-    (preset: Exclude<MusicTrackPreset, 'custom'>) => {
-      launcherAudio.unlockAndResume();
-      setMusicPreset(preset);
-      if (!settings.soundEnabled) {
-        handleSaveSettings({ ...settings, soundEnabled: true });
+        if (synced.wishlist.length > 0) {
+          setWishlist((prev) => {
+            const merged = [
+              ...prev.filter((w) => w.source !== 'steam'),
+              ...synced.wishlist,
+            ];
+            persistUpdate({ wishlist: merged, steamSync: synced });
+            return merged;
+          });
+        } else {
+          persistUpdate({ steamSync: synced });
+        }
+
+        if (synced.isPrivate) {
+          setNotifications((prev) => [
+            {
+              id: `note-${Date.now().toString(36)}`,
+              title: 'Steam Profile Privacy Notice',
+              body: `Linked ${synced.personaName}, but Game Details are set to Private on Steam.`,
+              kind: 'trophy',
+              createdAt: Date.now(),
+            },
+            ...prev.slice(0, 4),
+          ]);
+        } else {
+          setNotifications((prev) => [
+            {
+              id: `note-${Date.now().toString(36)}`,
+              title: `Steam Linked • ${synced.personaName}`,
+              body: `${synced.ownedGames.length} games & ${synced.trophyTotals.unlockedCount} trophies synced.`,
+              kind: 'trophy',
+              createdAt: Date.now(),
+            },
+            ...prev.slice(0, 4),
+          ]);
+        }
+
+        return synced;
+      } finally {
+        setSyncingSteam(false);
       }
     },
-    [handleSaveSettings, settings],
+    [activeProfile?.steamId64, persistUpdate, settings.steamId64],
   );
 
-  const handleUploadCustomTrack = useCallback(
-    (file: File) => {
-      launcherAudio.unlockAndResume();
-      if (customTrackUrl) {
-        URL.revokeObjectURL(customTrackUrl);
+  const handleConnectSteamGuided = useCallback(
+    async (preferredSteamId?: string) => {
+      if (!window.electronAPI) {
+        handleOpenSettingsAtTab('integrations');
+        return {
+          connected: false,
+          cancelled: false,
+          steamId64: '',
+          personaName: null,
+          detectedSource: null as 'registry' | 'loginusers' | null,
+        };
       }
-      const nextUrl = URL.createObjectURL(file);
-      setCustomTrackName(file.name);
-      setCustomTrackUrl(nextUrl);
-      setMusicPreset('custom');
-      if (!settings.soundEnabled) {
-        handleSaveSettings({ ...settings, soundEnabled: true });
+
+      setConnectingSteam(true);
+      try {
+        // 1. Auto-detect 17-digit SteamID64 from Windows Registry / loginusers.vdf
+        const detected = await window.electronAPI
+          .autoDetectSteamId()
+          .catch(() => ({ steamId64: null, personaName: null, source: null }));
+        const candidateId =
+          detected.steamId64 ||
+          (preferredSteamId && /^\d{17}$/.test(preferredSteamId.trim())
+            ? preferredSteamId.trim()
+            : '') ||
+          settings.steamId64 ||
+          activeProfile?.steamId64 ||
+          '';
+
+        if (candidateId && candidateId !== settings.steamId64) {
+          handleUpdateSettings({ steamId64: candidateId });
+        }
+
+        // 2. Open guided modal Steam Auth window & auto-capture key
+        const res = await window.electronAPI.connectSteamGuided({
+          steamId: candidateId || undefined,
+        });
+
+        const finalSteamId = res.steamId64 || candidateId;
+        if (finalSteamId) {
+          handleUpdateSettings({
+            steamId64: finalSteamId,
+            hasSteamWebKey: res.connected ? true : settings.hasSteamWebKey,
+          });
+          if (activeProfile && activeProfile.steamId64 !== finalSteamId) {
+            handleUpdateProfile({ ...activeProfile, steamId64: finalSteamId });
+          }
+        } else if (res.connected) {
+          handleUpdateSettings({ hasSteamWebKey: true });
+        }
+
+        // 3. Immediately trigger Steam profile, trophy & wishlist sync when connected
+        if (res.connected && finalSteamId) {
+          await handleSyncSteamProfile({ steamId: finalSteamId }).catch((err) => {
+            pushNotification(
+              'Steam Sync Warning',
+              err instanceof Error ? err.message : 'Unable to sync Steam trophies yet.',
+              'trophy',
+            );
+          });
+        } else if (res.connected && !finalSteamId) {
+          pushNotification(
+            'Steam Key Captured',
+            'API key saved! Enter your 17-digit SteamID64 in Settings → API Vault to sync.',
+            'trophy',
+          );
+        }
+
+        return res;
+      } finally {
+        setConnectingSteam(false);
       }
     },
-    [customTrackUrl, handleSaveSettings, settings],
+    [
+      activeProfile,
+      handleOpenSettingsAtTab,
+      handleSyncSteamProfile,
+      handleUpdateProfile,
+      handleUpdateSettings,
+      pushNotification,
+      settings.hasSteamWebKey,
+      settings.steamId64,
+    ],
   );
-
-  useEffect(() => {
-    if (!launchedGame) return;
-    const timer = window.setTimeout(() => setLaunchedGame(null), 5000);
-    return () => window.clearTimeout(timer);
-  }, [launchedGame]);
 
   const anyModalOpen =
-    settingsOpen || profileModalOpen || musicModalOpen || controllerGuideOpen;
+    settingsOpen ||
+    profileOpen ||
+    friendsOpen ||
+    addGameOpen ||
+    guideOpen ||
+    overlayOpen;
 
   const handleCloseTopModal = useCallback(() => {
-    if (controllerGuideOpen) {
-      launcherAudio.playModalToggle(false);
-      setControllerGuideOpen(false);
-    } else if (musicModalOpen) {
-      launcherAudio.playModalToggle(false);
-      setMusicModalOpen(false);
-    } else if (profileModalOpen) {
-      launcherAudio.playModalToggle(false);
-      setProfileModalOpen(false);
-    } else if (settingsOpen) {
-      launcherAudio.playModalToggle(false);
-      setSettingsOpen(false);
-    }
-  }, [controllerGuideOpen, musicModalOpen, profileModalOpen, settingsOpen]);
+    if (addGameOpen) setAddGameOpen(false);
+    else if (guideOpen) setGuideOpen(false);
+    else if (overlayOpen) setOverlayOpen(false);
+    else if (friendsOpen) setFriendsOpen(false);
+    else if (profileOpen) setProfileOpen(false);
+    else if (settingsOpen) setSettingsOpen(false);
+  }, [addGameOpen, friendsOpen, guideOpen, overlayOpen, profileOpen, settingsOpen]);
 
   useControllerScopeActions(
     'launcher',
     {
-      onPrev: handlePrev,
-      onNext: handleNext,
+      onPrev: () => selectByIndex(selectedIndex - 1),
+      onNext: () => selectByIndex(selectedIndex + 1),
       onLaunch: handleLaunchGame,
-      onLb: () => handleCycleCategory(-1),
-      onRb: () => handleCycleCategory(1),
-      onX: () => {
-        launcherAudio.playModalToggle(true);
-        setMusicModalOpen(true);
-      },
-      onY: handleToggleSettings,
-      onSelect: () => {
-        launcherAudio.playModalToggle(true);
-        setProfileModalOpen(true);
-      },
-      onBack: () => {
-        if (launchedGame) {
-          setLaunchedGame(null);
-        } else {
-          handleResetInspect();
+      onX: () => setAddGameOpen(true),
+      onY: () => setProfileOpen(true),
+      onStart: () => setSettingsOpen((s) => !s),
+      onSelect: () => setFriendsOpen((s) => !s),
+      onGuide: () => {
+        if (gameRunning) {
+          handleToggleOverlay();
         }
       },
+      onBack: handleResetInspect,
       onInspectStick: handleInspectChange,
     },
-    startupStep === 'launcher' && !anyModalOpen,
+    booted && Boolean(activeProfile) && !anyModalOpen && !isStandaloneOverlay,
   );
 
   useLauncherInput({
-    disabled: anyModalOpen || startupStep !== 'launcher',
-    onPrev: handlePrev,
-    onNext: handleNext,
+    disabled: !booted || !activeProfile || anyModalOpen || isStandaloneOverlay,
+    onPrev: () => selectByIndex(selectedIndex - 1),
+    onNext: () => selectByIndex(selectedIndex + 1),
     onLaunch: handleLaunchGame,
-    onPrevCategory: () => handleCycleCategory(-1),
-    onNextCategory: () => handleCycleCategory(1),
     onResetInspect: handleResetInspect,
     onCloseTopModal: handleCloseTopModal,
+    onToggleOverlay: handleToggleOverlay,
   });
 
-  const isRotated =
-    Math.abs(inspectRotation.x) > 0.02 || Math.abs(inspectRotation.y) > 0.02;
+  if (!booted) {
+    return <div className="w-screen h-screen bg-[#06080D]" />;
+  }
 
-  const currentMusicLabel =
-    musicPreset === 'custom'
-      ? customTrackName || 'Custom Track'
-      : MUSIC_PRESET_LABELS[musicPreset].title;
-
-  // Render dedicated full-screen 3D onboarding scenes instead of overlaying the launcher
-  if (startupStep !== 'launcher') {
+  // Dedicated standalone transparent Electron #/overlay window
+  if (isStandaloneOverlay) {
     return (
-      <StartupFlow
-        step={startupStep}
-        profiles={profiles}
-        activeProfile={activeProfile}
-        games={games}
-        soundEnabled={settings.soundEnabled}
-        onToggleSound={handleToggleSound}
-        onFinishSplash={handleFinishSplash}
-        onCreateProfile={handleCreateProfile}
-        onSelectProfileAndContinue={handleSelectProfileAndContinue}
-        onDeleteProfile={handleDeleteProfile}
-        onBackToProfiles={() => setStartupStep('profile')}
-        onChoosePlatform={handleChoosePlatform}
+      <div className="w-screen h-screen bg-transparent select-none">
+        <OverlayWindow
+          isOpen={true}
+          currentUser={activeProfile}
+          activeGameTitle={activeGameTitle}
+          settings={settings}
+          unreadByFriend={unreadByFriend}
+          onClearUnread={handleClearUnread}
+          onActiveFriendChange={handleOverlayActiveFriendChange}
+          onUpdateSettings={handleUpdateSettings}
+          onClose={() => window.electronAPI?.closeOverlay()}
+          onNotify={pushNotification}
+        />
+        <NotificationHost
+          notifications={notifications}
+          onDismiss={(id) =>
+            setNotifications((prev) => prev.filter((n) => n.id !== id))
+          }
+        />
+      </div>
+    );
+  }
+
+  // Daily PS5-style Welcome Screen & Circular Aether Account Switcher
+  if (!activeProfile) {
+    return (
+      <WelcomeScreen
+        themeId={settings.themeId}
+        savedAccounts={savedAccounts}
+        welcomeAudioUrl={settings.welcomeAudioUrl}
+        welcomeAudioName={settings.welcomeAudioName}
+        onChangeWelcomeAudio={(url, name) =>
+          handleUpdateSettings({ welcomeAudioUrl: url, welcomeAudioName: name })
+        }
+        onSelectSavedAccount={async (prof) => {
+          const secrets = await getEncryptedSecrets().catch(
+            () => ({} as Record<string, string>),
+          );
+          const candidateTokens = [
+            secrets[`supabaseRefreshToken:${prof.id}`],
+            secrets.supabaseRefreshToken,
+          ].filter(Boolean);
+          const restored = await restoreCloudSession(candidateTokens, prof.id).catch(
+            () => null,
+          );
+          if (!restored) return false;
+
+          const nextProf: UserProfile = {
+            ...restored.profile,
+            email: restored.profile.email || prof.email,
+          };
+          if (restored.refreshToken) {
+            await saveEncryptedSecret('supabaseRefreshToken', restored.refreshToken);
+            await saveEncryptedSecret(
+              `supabaseRefreshToken:${nextProf.id}`,
+              restored.refreshToken,
+            );
+          }
+          const nextSaved = upsertAccountList(savedAccounts, nextProf);
+          setSavedAccounts(nextSaved);
+          setActiveProfile(nextProf);
+          persistUpdate({ savedAccounts: nextSaved, activeProfileId: nextProf.id });
+          audioEngine.setMusicScene('dashboard');
+          return true;
+        }}
+        onRemoveSavedAccount={(id) => {
+          const next = savedAccounts.filter((p) => p.id !== id);
+          setSavedAccounts(next);
+          persistUpdate({ savedAccounts: next });
+          saveEncryptedSecret(`supabaseRefreshToken:${id}`, '').catch(() => undefined);
+        }}
+        onAuthenticated={async (prof, refreshToken) => {
+          if (refreshToken) {
+            await saveEncryptedSecret('supabaseRefreshToken', refreshToken);
+            await saveEncryptedSecret(
+              `supabaseRefreshToken:${prof.id}`,
+              refreshToken,
+            );
+          }
+          const nextSaved = upsertAccountList(savedAccounts, prof);
+          setSavedAccounts(nextSaved);
+          setActiveProfile(prof);
+          persistUpdate({ savedAccounts: nextSaved, activeProfileId: prof.id });
+          audioEngine.setMusicScene('dashboard');
+        }}
       />
     );
   }
 
+  const theme = CONSOLE_THEMES[settings.themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const isRotated =
+    Math.abs(inspectRotation.x) > 0.02 || Math.abs(inspectRotation.y) > 0.02;
+  const totalUnreadMessages = Object.values(unreadByFriend).reduce(
+    (sum, count) => sum + count,
+    0,
+  );
+
   return (
     <div
       data-controller-scope="launcher"
+      onPointerDown={() => audioEngine.unlockAndStart()}
       className="relative w-screen h-screen overflow-hidden bg-[#06080D] select-none"
     >
-      {/* Layer 0: Ambient Dynamic Background Artwork */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        {games.map((game) => {
-          const active = selectedGame?.id === game.id;
-          return (
-            <div
-              key={game.id}
-              className={`absolute inset-0 transition-opacity duration-700 ease-out ${
-                active ? 'opacity-100' : 'opacity-0'
-              }`}
-            >
-              {game.coverUrl ? (
-                <img
-                  src={game.coverUrl}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover scale-110 blur-3xl opacity-35"
-                />
-              ) : (
-                <div
-                  className="w-full h-full opacity-40"
-                  style={{
-                    background: `radial-gradient(circle at 50% 35%, ${game.accentColor}40, #06080D 70%)`,
-                  }}
-                />
-              )}
-            </div>
-          );
-        })}
+      {/* Hidden browser preview .exe picker */}
+      <input
+        ref={exeFallbackInputRef}
+        type="file"
+        accept=".exe"
+        onChange={handleBrowserExePicked}
+        className="hidden"
+      />
 
-        {/* Color-matched radial ambient light & editorial contrast scrim */}
-        <div
-          className="absolute inset-0 transition-colors duration-700"
-          style={{
-            background: selectedGame
-              ? `radial-gradient(circle at 52% 36%, ${selectedGame.accentColor}2A 0%, transparent 56%)`
-              : undefined,
-          }}
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#06080D] via-[#06080D]/45 to-[#06080D]/80" />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#06080D]/85 via-transparent to-[#06080D]/55" />
-      </div>
+      {/* Layer 0: Dynamic PS4/PS5 Theme Backdrop (pauses during active game) */}
+      <ThemeBackdrop
+        themeId={settings.themeId}
+        backgroundMode={settings.backgroundMode}
+        dynamicHeroUrl={selectedGame?.heroUrl || selectedGame?.coverUrl}
+        customImageUrl={settings.customBgImageUrl}
+        customVideoUrl={settings.customBgVideoUrl}
+        paused={gameRunning}
+      />
 
-      {/* Layer 1: Full-Viewport 3D Game Box Carousel Stage */}
+      {/* Layer 1: 3D Compact Game Case Carousel or Clean Empty State */}
       <main className="absolute inset-0 z-10">
-        {filteredGames.length > 0 ? (
+        {sortedGames.length > 0 ? (
           <LauncherStage
-            games={filteredGames}
+            games={sortedGames}
+            themeId={settings.themeId}
             selectedIndex={selectedIndex}
             inspectRotation={inspectRotation}
+            paused={gameRunning}
             onInspectChange={handleInspectChange}
             onSelectIndex={selectByIndex}
             onResetInspect={handleResetInspect}
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center">
-            <p className="text-sm text-slate-400">
-              No titles detected in this category yet.
-            </p>
+          <div className="w-full h-full flex items-center justify-center px-6">
+            <div
+              className="max-w-md w-full p-8 rounded-3xl border border-white/15 backdrop-blur-2xl text-center space-y-5 shadow-2xl"
+              style={{ backgroundColor: theme.glassTint }}
+            >
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-white/10 flex items-center justify-center">
+                <Plus className="w-7 h-7 text-white" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="font-display text-2xl font-semibold text-white">
+                  Your Showcase Is Ready
+                </h2>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Add any Windows <code className="font-mono">.exe</code> game directly
+                  to display its physical 3D case and fetch artwork automatically.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  data-controller-default="true"
+                  onClick={handleAddGameExe}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-lg transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Add Game (.exe)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={scanningGames}
+                  onClick={handleScanInstalledGames}
+                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white transition-colors"
+                >
+                  <ScanSearch className={`w-4 h-4 ${scanningGames ? 'animate-pulse' : ''}`} />
+                  <span>{scanningGames ? 'Scanning...' : 'Scan Installed Games'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </main>
 
-      {/* Layer 2: Modern Top Navigation Bar */}
+      {/* Layer 2: Modern Top PS5 Control Bar */}
       <header
         data-controller-zone="header"
-        className="relative z-20 flex items-center justify-between gap-8 px-6 md:px-10 py-5"
+        className="relative z-20 flex items-center justify-between gap-4 px-[clamp(16px,2.8vw,48px)] pt-[clamp(14px,2.2vh,26px)]"
       >
-        {/* Zone 1: Single-line Brand Wordmark */}
-        <span className="font-display text-xl font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
-          AetherPlay
-        </span>
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="font-display text-[clamp(1.1rem,1.4vw,1.45rem)] font-semibold tracking-tight text-white whitespace-nowrap">
+            AetherPlay
+          </span>
+          <span className="hidden sm:inline-block text-xs text-slate-400 tabular-nums">
+            {sortedGames.length} {sortedGames.length === 1 ? 'Title' : 'Titles'}
+          </span>
+        </div>
 
-        {/* Zone 2: Segmented Category Switcher with Sliding Active Indicator */}
-        <nav
-          aria-label="Library Categories"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#0B0F18]/80 border border-white/10 overflow-x-auto"
-        >
-          {CATEGORY_TABS.map((tab) => {
-            const active = activeCategory === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => handleCategoryChange(tab.id)}
-                className={`relative px-4 py-1.5 text-xs md:text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
-                  active ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="active-category-bg"
-                    transition={{ type: 'spring', stiffness: 380, damping: 32 }}
-                    className="absolute inset-0 rounded-lg bg-white/12 border border-white/10"
-                  />
-                )}
-                <span className="relative z-10">{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Zone 3: Active Profile Avatar & Settings */}
-        <div className="flex items-center gap-2.5 shrink-0">
-          {activeProfile && (
-            <button
-              type="button"
-              onClick={() => {
-                launcherAudio.playModalToggle(true);
-                setProfileModalOpen(true);
-              }}
-              title="View Profile Stats or Switch Profile"
-              className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-[#0B0F18]/85 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-            >
-              <ProfileAvatar profile={activeProfile} size="sm" />
-              <span className="max-w-24 truncate">{activeProfile.name}</span>
-              <span className="font-mono text-slate-400 hidden sm:inline">
-                {activeProfile.tag}
-              </span>
-            </button>
-          )}
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={scanningGames}
+            onClick={handleScanInstalledGames}
+            title="Scan Steam & Epic Games installed on Windows"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+          >
+            <ScanSearch className={`w-3.5 h-3.5 text-emerald-300 ${scanningGames ? 'animate-pulse' : ''}`} />
+            <span className="hidden lg:inline">
+              {scanningGames ? 'Scanning...' : 'Scan Installed Games'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleAddGameExe}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-md transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Game</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFriendsOpen((s) => !s)}
+            className="relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+          >
+            <Users className="w-3.5 h-3.5 text-blue-300" />
+            <span className="hidden md:inline">Friends</span>
+            {totalUnreadMessages > 0 && (
+              <span className="min-w-4 h-4 px-1 rounded-full bg-sky-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
+              </span>
+            )}
+          </button>
+
+          <SteamStatusBadge
+            linked={Boolean(
+              steamSync?.linked ||
+                (settings.hasSteamWebKey &&
+                  /^\d{17}$/.test(
+                    (settings.steamId64 || activeProfile.steamId64 || '').trim(),
+                  )),
+            )}
+            personaName={steamSync?.personaName}
+            compact={true}
+            syncing={syncingSteam}
             onClick={() => {
-              launcherAudio.playModalToggle(true);
-              setControllerGuideOpen(true);
+              if (
+                steamSync?.linked ||
+                (settings.hasSteamWebKey &&
+                  /^\d{17}$/.test(
+                    (settings.steamId64 || activeProfile.steamId64 || '').trim(),
+                  ))
+              ) {
+                setProfileOpen(true);
+              } else {
+                handleOpenSettingsAtTab('integrations');
+              }
             }}
-            title={
-              gamepadConnected
-                ? `Controller Active: ${gamepadName || 'Gamepad'}`
-                : 'Controller Controls'
-            }
-            aria-label="Controller controls and status"
-            className="p-2 rounded-xl bg-[#0B0F18]/85 hover:bg-white/15 border border-white/10 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+          />
+
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+          >
+            {activeProfile.avatarUrl && !activeProfile.avatarIsVideo ? (
+              <img
+                src={activeProfile.avatarUrl}
+                alt={activeProfile.username}
+                referrerPolicy="no-referrer"
+                className="w-6 h-6 rounded-lg object-cover"
+              />
+            ) : (
+              <span
+                className="w-6 h-6 rounded-lg flex items-center justify-center text-[11px] font-bold text-white"
+                style={{ backgroundColor: `${activeProfile.accentColor}55` }}
+              >
+                {activeProfile.username.slice(0, 1).toUpperCase()}
+              </span>
+            )}
+            <span className="max-w-24 truncate">{activeProfile.username}</span>
+            <span className="hidden sm:inline font-mono text-slate-300">
+              {activeProfile.tagCode}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            aria-label="Controller Guide"
+            className="p-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-slate-200 transition-colors"
           >
             <Gamepad2
               className={`w-4 h-4 ${
-                gamepadConnected ? 'text-emerald-400' : 'text-slate-400'
+                gamepadConnected ? 'text-emerald-400' : 'text-slate-300'
               }`}
             />
           </button>
+
           <button
             type="button"
-            onClick={handleToggleSettings}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0B0F18]/85 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+            onClick={() => handleOpenSettingsAtTab('appearance')}
+            aria-label="Open Settings"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
           >
-            <Settings className="w-3.5 h-3.5 text-slate-300" />
-            <span>Settings</span>
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Settings</span>
           </button>
         </div>
       </header>
 
-      {/* Bottom Hero Metadata & Actions (Bottom-Right kept completely open) */}
+      {/* Layer 3: Selected Game Hero Metadata & 1-Click Actions (Bottom-Left) */}
       {selectedGame && (
         <footer
           data-controller-zone="footer"
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 px-6 md:px-10 pb-7 pt-12 flex items-end justify-start"
+          className="pointer-events-none absolute inset-x-0 bottom-12 z-20 px-[clamp(16px,2.8vw,48px)] flex items-end justify-start"
         >
           <div className="pointer-events-auto max-w-xl">
             <AnimatePresence mode="wait">
@@ -634,60 +1379,82 @@ export default function App() {
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-                className="space-y-2.5"
+                transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+                className="space-y-1.5"
               >
-                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-300 tabular-nums">
-                  <span className="text-blue-400 font-semibold">
-                    {formatPlatformLabel(selectedGame.platform, selectedGame.emulatorName)}
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 tabular-nums">
+                  <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-semibold uppercase text-[10px] tracking-wider text-white">
+                    {selectedGame.source === 'steam'
+                      ? 'Steam'
+                      : selectedGame.source === 'epic'
+                        ? 'Epic Games'
+                        : 'PC'}
                   </span>
-                  <span aria-hidden="true" className="text-slate-600">
+                  <span className="font-mono text-slate-200">
+                    {selectedGame.playtimeHours.toFixed(1)} hrs played
+                  </span>
+                  <span aria-hidden="true" className="text-slate-500">
                     ·
                   </span>
-                  <span>{selectedGame.genre}</span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
+                  <span className="truncate max-w-xs text-slate-400">
+                    {selectedGame.directory}
                   </span>
-                  <span>{selectedGame.developer}</span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span>{selectedGame.sizeLabel}</span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span>{selectedGame.playtimeHours.toFixed(1)} hrs</span>
                 </div>
 
-                <h1 className="font-display text-3xl md:text-5xl font-semibold tracking-tight text-white [text-wrap:balance]">
+                <h1 className="font-display text-[clamp(1.75rem,3.4vw,3.1rem)] font-semibold tracking-tight text-white [text-wrap:balance]">
                   {selectedGame.title}
                 </h1>
-
-                <p className="text-sm text-slate-300/90 leading-relaxed line-clamp-2 max-w-lg">
-                  {selectedGame.synopsis}
-                </p>
               </motion.div>
             </AnimatePresence>
 
-            {/* Primary Action Row */}
             <div className="flex flex-wrap items-center gap-2.5 pt-4">
               <button
                 type="button"
                 onClick={handleLaunchGame}
-                className="inline-flex items-center gap-2.5 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-sm font-semibold text-[#06080D] shadow-lg shadow-black/40 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
+                className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-colors"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Launch Game</span>
+                <span>Play</span>
                 {gamepadConnected && (
-                  <ControllerGlyph button="confirm" layout={layout} className="ml-0.5" />
+                  <ControllerGlyph button="confirm" layout={layout} />
                 )}
               </button>
+
+              <button
+                type="button"
+                disabled={refreshingArt}
+                onClick={handleRefreshSelectedArtwork}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingArt ? 'animate-spin' : ''}`} />
+                <span>{refreshingArt ? 'Fetching...' : 'Refresh Artwork'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSetManualCover}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>Set Cover</span>
+              </button>
+
+              {gameRunning && (
+                <button
+                  type="button"
+                  onClick={handleToggleOverlay}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>Overlay</span>
+                </button>
+              )}
 
               {isRotated && (
                 <button
                   type="button"
                   onClick={handleResetInspect}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0B0F18]/90 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset Angle</span>
@@ -696,118 +1463,137 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => {
-                  launcherAudio.playModalToggle(true);
-                  setMusicModalOpen(true);
-                }}
-                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0B0F18]/90 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 transition-colors whitespace-nowrap shrink-0"
+                onClick={handleRemoveSelectedGame}
+                aria-label={`Remove ${selectedGame.title}`}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors"
               >
-                <Music className="w-3.5 h-3.5 text-blue-400" />
-                <span className="max-w-36 truncate">{currentMusicLabel}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleToggleSound}
-                aria-label={settings.soundEnabled ? 'Mute menu music and SFX' : 'Enable menu music and SFX'}
-                className="p-2.5 rounded-xl bg-[#0B0F18]/90 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white transition-colors shrink-0"
-              >
-                {settings.soundEnabled ? (
-                  <Volume2 className="w-4 h-4" />
-                ) : (
-                  <VolumeX className="w-4 h-4" />
-                )}
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Remove</span>
               </button>
             </div>
           </div>
         </footer>
       )}
 
-      {/* Launch Dispatch Notice */}
-      <AnimatePresence>
-        {launchedGame && (
-          <motion.div
-            initial={{ opacity: 0, y: -12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-            role="status"
-            className="fixed top-20 right-6 md:right-10 z-40 w-full max-w-md rounded-xl bg-[#0B0F18]/95 border border-white/15 p-4 shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="space-y-1 min-w-0">
-                <p className="text-xs font-semibold text-blue-400">
-                  Launching {launchedGame.title}
-                </p>
-                <p className="text-xs text-slate-300">
-                  {launchedGame.platform === 'emulator'
-                    ? 'Spawning emulator process via child_process.spawn:'
-                    : 'Opening desktop protocol URI via shell.openExternal:'}
-                </p>
-                <p className="mt-1.5 p-2 rounded-lg bg-[#06080D] border border-white/10 font-mono text-[11px] text-slate-200 break-all">
-                  {launchedGame.launchCommand}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLaunchedGame(null)}
-                className="p-1 text-slate-400 hover:text-white shrink-0"
-                aria-label="Dismiss launch notice"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Profile Switch & Stats Modal */}
-      <ProfileSwitchModal
-        isOpen={profileModalOpen}
-        profiles={profiles}
-        activeProfile={activeProfile}
-        onClose={() => setProfileModalOpen(false)}
-        onSwitchProfile={handleSwitchProfileInModal}
-        onDeleteProfile={handleDeleteProfile}
-        onCreateNewProfile={() => {
-          setProfileModalOpen(false);
-          setStartupStep('profile');
-        }}
-        onSwitchPlatform={() => {
-          setProfileModalOpen(false);
-          setStartupStep('platform');
-        }}
+      {/* Dynamic Bottom Controller Prompt Bar */}
+      <ControllerPromptBar
+        hints={[
+          { button: 'confirm', label: selectedGame ? 'Play' : 'Select' },
+          { button: 'x', label: 'Add / Scan' },
+          { button: 'y', label: 'Profile' },
+          { button: 'select', label: 'Friends' },
+          { button: 'start', label: 'Settings' },
+          ...(gameRunning ? [{ button: 'guide' as const, label: 'Overlay' }] : []),
+        ]}
       />
 
-      {/* Background Music Selector Modal */}
-      <MusicPickerModal
-        isOpen={musicModalOpen}
-        activePreset={musicPreset}
-        customTrackName={customTrackName}
-        soundEnabled={settings.soundEnabled}
-        onClose={() => setMusicModalOpen(false)}
-        onSelectPreset={handleSelectMusicPreset}
-        onUploadCustomTrack={handleUploadCustomTrack}
-        onToggleSound={handleToggleSound}
-      />
-
-      {/* Settings & Emulator / ROM Manager Modal */}
-      <SettingsModal
-        isOpen={settingsOpen}
+      {/* Modals & Overlay */}
+      <ProfilePage
+        isOpen={profileOpen}
+        profile={activeProfile}
         settings={settings}
-        onClose={() => setSettingsOpen(false)}
-        onSaveSettings={handleSaveSettings}
-        onAddEmulatorRom={handleAddEmulatorRom}
+        steamSync={steamSync}
+        syncingSteam={syncingSteam}
+        connectingSteam={connectingSteam}
+        games={sortedGames}
+        wishlist={wishlist}
+        gameRunning={gameRunning}
+        onClose={() => setProfileOpen(false)}
+        onOpenSteamSettings={() => handleOpenSettingsAtTab('integrations')}
+        onConnectSteam={() => handleConnectSteamGuided()}
+        onSyncSteamProfile={handleSyncSteamProfile}
+        onUpdateProfile={handleUpdateProfile}
+        onTogglePinGame={handleTogglePinGame}
+        onAddWishlistItem={(item) => {
+          const next = [item, ...wishlist];
+          setWishlist(next);
+          persistUpdate({ wishlist: next });
+        }}
+        onRemoveWishlistItem={(id) => {
+          const next = wishlist.filter((w) => w.id !== id);
+          setWishlist(next);
+          persistUpdate({ wishlist: next });
+        }}
+        onSyncSteamWishlist={(items) => {
+          const merged = [
+            ...wishlist.filter((w) => w.source !== 'steam'),
+            ...items,
+          ];
+          setWishlist(merged);
+          persistUpdate({ wishlist: merged });
+          pushNotification('Steam Wishlist Synced', `${items.length} items imported.`, 'trophy');
+        }}
+        onNotify={pushNotification}
       />
 
-      {/* Controller Status & Controls Guide Modal */}
+      <SettingsSidebar
+        isOpen={settingsOpen}
+        initialTab={settingsInitialTab}
+        profile={activeProfile}
+        settings={settings}
+        steamSync={steamSync}
+        scanningGames={scanningGames}
+        syncingSteam={syncingSteam}
+        connectingSteam={connectingSteam}
+        onScanInstalledGames={handleScanInstalledGames}
+        onConnectSteam={handleConnectSteamGuided}
+        onSyncSteamProfile={handleSyncSteamProfile}
+        onClose={() => setSettingsOpen(false)}
+        onUpdateSettings={handleUpdateSettings}
+        onSwitchAccount={() => {
+          setSettingsOpen(false);
+          setUnreadByFriend({});
+          setActiveProfile(null);
+          audioEngine.setMusicScene('welcome');
+        }}
+        onDeleteAccount={handleDeleteAccount}
+      />
+
+      <FriendsSidebar
+        isOpen={friendsOpen}
+        currentUser={activeProfile}
+        unreadByFriend={unreadByFriend}
+        onClearUnread={handleClearUnread}
+        onActiveFriendChange={handleLauncherActiveFriendChange}
+        onClose={() => setFriendsOpen(false)}
+        onNotify={(title, body, kind) => pushNotification(title, body, kind)}
+      />
+
+      <AddGameModal
+        isOpen={addGameOpen}
+        scanningGames={scanningGames}
+        onClose={() => setAddGameOpen(false)}
+        onPickExe={handleAddGameExe}
+        onScanInstalled={handleScanInstalledGames}
+      />
+
+      <OverlayWindow
+        isOpen={overlayOpen && gameRunning}
+        currentUser={activeProfile}
+        activeGameTitle={activeGameTitle}
+        settings={settings}
+        unreadByFriend={unreadByFriend}
+        onClearUnread={handleClearUnread}
+        onActiveFriendChange={handleOverlayActiveFriendChange}
+        onUpdateSettings={handleUpdateSettings}
+        onClose={() => setOverlayOpen(false)}
+        onNotify={pushNotification}
+      />
+
       <ControllerGuideModal
-        isOpen={controllerGuideOpen}
+        isOpen={guideOpen}
         connected={gamepadConnected}
         gamepadName={gamepadName}
         layout={layout}
         onToggleLayout={toggleLayout}
-        onClose={() => setControllerGuideOpen(false)}
+        onClose={() => setGuideOpen(false)}
+      />
+
+      <NotificationHost
+        notifications={notifications}
+        onDismiss={(id) =>
+          setNotifications((prev) => prev.filter((n) => n.id !== id))
+        }
       />
     </div>
   );

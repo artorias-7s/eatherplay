@@ -1,0 +1,249 @@
+Role & Objective:
+Act as a Senior Electron & Full-Stack Desktop Engineer. Refactor and build my Windows 11 Electron game launcher inspired by the PlayStation 4 and PlayStation 5 UI. Build 100% of every feature listed below completely and thoroughly—never cut corners or leave half-built stubs—with lush, full-quality console visuals and animations paired with clean, sensible resource management so it runs smoothly and lightly on Windows 11 without ever looking cheap or stripped down.
+
+0. FULL FEATURE COMPLETENESS, LUSH CONSOLE POLISH & SENSIBLE EFFICIENCY (MANDATORY)
+
+• Build Every Feature in Full (No Cut Corners): Deliver complete, working implementations of every single module below—no TODO comments, no placeholder screens, and no fake/display-only buttons.
+• Full-Quality Console Visuals & Silky Animations (Never Cheap or Stripped Down):
+	• Deliver the full, authentic PlayStation 4 & PlayStation 5 visual experience: rich frosted-glass blur (backdrop-filter), soft ambient drop shadows, glowing focus rings, smooth spring-physics card transitions (cubic-bezier(0.22, 1, 0.36, 1)), 3D game box tilt with glossy light-sweep reflections, flowing PS4 wave ribbons, and floating PS5 golden light particles.
+	• Keep it naturally light and smooth by using hardware-accelerated CSS/Canvas transitions and practicing sensible background hygiene: pause background videos/wave animations while a game is actively running in the foreground, destroy the overlay's <webview> browser when closed, and avoid writing to disk on timers (save only when settings/games change).
+• Keep Setup & Files Simple: Keep project structure and configuration dead-simple and plug-and-play—use a single clean config.js file for Supabase credentials, and handle everything else directly inside the launcher's clean UI without manual JSON editing.
+• True Console-First Experience (100% Controller-Navigable):
+	• Operate every single screen using only a controller—without ever needing a mouse or keyboard.
+	• Include a Global Spatial Focus Engine, a Built-In Console On-Screen Virtual Keyboard (auto-opening on any text field), and Dynamic PS4/PS5 (✕, ○, △, □) / Xbox (A, B, Y, X) Button Prompts along the bottom bar.
+
+1. Compact High-Detail 3D Game Boxes & PS4/PS5 Theme Collection
+
+• Compact, High-Quality 3D Game Boxes (Smaller & Sleeker Carousel):
+	• Make the game library cards noticeably smaller and more compact than oversized full-screen tiles so more of the dynamic background shines through and the UI feels crisp, tidy, and spacious.
+	• Render each game as a high-quality 3D physical PlayStation game case (transform-style: preserve-3d, perspective: 1200px) featuring:
+		1. A realistic translucent PS5 White/Blue or PS4 Blue top header bar & 3D side spine showing the game's title.
+		2. Crisp, high-resolution vertical cover art (object-fit: cover) with a smooth glossy specular sheen/light reflection sweep when focused.
+		3. Fluid 3D perspective rotation (rotateY) and spring elevation that turns smoothly toward the camera with a soft ambient glow when highlighted by the controller, and rests at a sleek angled shelf perspective when unselected.
+• Rich PS4 & PS5 Theme Collection + 4 Background Modes:
+	• Include a Theme Selector in the settings sidebar with a curated library of iconic PS4 & PS5 themes (persisted to disk), each changing accent colors, wave/particle animations, frosted-glass tint, and matching ambient soundscapes:
+		1. PS5 DualSense White & Gold (floating golden light dust + crisp frosted glass).
+		2. PS5 Midnight Black (deep OLED obsidian + subtle silver-blue rim light).
+		3. PS4 Classic Flow Blue (iconic silky flowing blue ribbon waves).
+		4. PS4 20th Anniversary Retro (classic PlayStation 1/4 warm grey + original four-color PS logo accents).
+		5. PS5 Cosmic Red (deep crimson nebula waves).
+		6. PS5 Galactic Purple (vibrant violet-indigo ambient aurora).
+	• Also allow choosing between 4 Background Modes: PS4/PS5 Theme Waves, Dynamic Game Art (smooth crossfade to the highlighted game's hero banner), Static Custom Image, or Looping Custom Video (.mp4/.webm, paused while a game is running).
+
+2. Daily Welcome Screen & Soothing PS4/PS5 Sound Design (Ear-Friendly)
+
+• Daily Console Welcome Boot Flow:
+	• Every time the app launches, open onto a sleek, soothing PS5-style Welcome Screen (displaying the time of day, subtle floating light particles, and a gentle "Press PS / ✕ / A to Start" prompt that smoothly transitions into the "Who's using this controller?" account switcher).
+	• Play a special, warm Welcome / Startup Chime upon boot that gently swells in and crossfades seamlessly into the relaxing dashboard ambient music.
+• Built-In Soothing PS4/PS5 Procedural Audio Engine + Custom Audio Support:
+	• Build a dedicated audio engine (audioEngine.js) using the Web Audio API that works out-of-the-box with zero external files needed, while also letting users upload their own custom .mp3/.wav/.ogg tracks in settings.
+	• Ear-Comfort Acoustic Tuning (Never Harsh or Loud): All built-in sounds—the Welcome Boot Chord, Looping Dashboard Ambient Music, and UI Navigation/Select/Pop-up Chimes—must be engineered in the style of PlayStation 4 and PlayStation 5 soundtracks: warm, spacious stereo reverb, soft sine/triangle harmonic pads, gentle low-pass filtering (< 2.5kHz cutoff to eliminate sharp, ear-piercing frequencies), smooth fade-in/fade-out envelopes, and a comfortable default master volume (40%) so listening feels deeply relaxing and pleasant every day.
+	• Automatically fade out and suspend all audio when a game launches, and smoothly fade back in when returning to the launcher.
+
+3. Encrypted Disk Persistence & Clean Slate (CRITICAL)
+
+• Windows Native Encryption (safeStorage): Encrypt all sensitive user session tokens, Steam Web API keys, SteamGridDB keys, and Supabase session credentials at rest using Electron's built-in safeStorage.encryptString() (backed by Windows DPAPI) before saving them to disk. Never store sensitive tokens or keys in plain text.
+• True Windows Persistence: Implement a dedicated storage manager in the Electron Main Process (fs + JSON files inside app.getPath('userData'), i.e., %APPDATA%\<AppName>\). Save every local change (cached encrypted session, added .exe games, selected PS4/PS5 theme, display/overlay settings, custom music/SFX) cleanly to disk via IPC (ipcMain.handle('store:set', ...)) and load it before rendering on boot.
+• Copy & Cache Local Media: Copy user-selected audio files, static/animated avatars, and background images/videos into %APPDATA%\<AppName>\media\ (cleaning up old replaced files automatically) and serve them via a custom media:// protocol.
+• Zero Mock Data: Delete all hardcoded/fake games, fake trophies, fake friends, and pre-made user profiles. On first launch, the app must start 100% empty.
+
+4. Deep PS5-Style Profile Customization, Sequential #00001 IDs & Stealth Dev Account
+
+• Sequential 5-Digit Tag (#00001, #00002, ...): Use a PostgreSQL sequence in Supabase so every newly created account is automatically assigned a permanent, formatted 5-digit tag starting at #00001 (e.g., Gamertag#00001, Friend#00002).
+• Stealth / Unsearchable Dev Account: Add an is_dev (or is_searchable = false) column on profiles enforced directly in Supabase Row-Level Security (RLS) so the developer/admin account never appears in user search queries—only regular user accounts (is_dev = false) can be searched or discovered by other users.
+• Full Profile Customization (Controller-Friendly): Allow users to fully customize their PS5-style profile page:
+	• Static or Moving Avatar: Support both static images (.png, .jpg, .webp) and animated/moving avatars (.gif, .webm, .mp4 — paused while in-game).
+	• Profile Banner & Bio: Custom profile cover banner, accent theme color, bio/status text (filtered through the safety moderation system), and linked Discord username.
+	• Owned Games Showcase: Automatically display the user's added .exe games (and synced Steam owned games if linked) with pinned favorite games at the top.
+	• Unified Wishlist (Manual Add + Real Steam Wishlist Sync): Allow users to manually search and add games to their profile Wishlist (pulling box art via SteamGridDB) and automatically sync their real Steam Wishlist if SteamID64 is linked.
+
+5. Responsive UI Scaling & Fullscreen Controls
+
+• Dynamic Responsive Scaling (Windowed <-> Fullscreen): Build the entire UI (welcome screen, startup profile screen, compact 3D game carousel, profile showcase, slide-out sidebar, chat panel, virtual keyboard, and in-game overlay) using fluid CSS (clamp(), vw/vh, CSS Grid/Flexbox, and dynamic root font scaling) so switching between Fullscreen, Borderless Windowed, and Windowed modes (1280x720, 1920x1080, 2560x1440, 3840x2160) smoothly scales every element without clipping or overlapping.
+• Display Settings: Start in Borderless Fullscreen by default, and allow switching display modes, resolutions, and V-Sync/Hardware Acceleration from the settings sidebar (persisted to disk).
+
+6. Serverless Cloud Backend (Supabase Only), Terms of Use & Account Lifecycle
+
+• Use Supabase Exclusively: Use Supabase (Auth + Postgres Realtime + Private Storage) as the sole cloud backend—do not mix Firebase and Supabase. Provide a single clean config file for the Supabase URL & Anon Key.
+• Mandatory Terms of Use Agreement on Sign-Up: Display a clean, controller-scrollable Terms of Use & Community Safety Policy modal covering zero-tolerance rules against child exploitation, harassment, illegal content, and privacy/ephemeral messaging terms. Disable "Create Account" until the user checks "I have read and agree to the Terms of Use & Safety Rules", saving terms_accepted_at.
+• 24-Hour Ephemeral Auto-Deletion (Messages & Screenshots): Configure all chat messages and uploaded overlay screenshots to automatically expire and permanently delete after 24 hours (expires_at = created_at + interval '24 hours'), enforced via Supabase RLS/queries and a pg_cron cleanup job that purges expired rows and storage files hourly.
+• Permanent "Delete Account" Option: Provide a "Delete My Account" button in Account Settings that executes a secure Supabase RPC (delete_own_account) permanently deleting the user's auth.users record, profile, wishlist, friends, messages, and storage files (ON DELETE CASCADE), while wiping local encrypted session/media files from %APPDATA% and returning to the welcome screen.
+
+7. Privacy-First Dev/Admin Dashboard (Zero Personal Data)
+
+• Strict Privacy Compliance: Never collect, log, or display IP addresses, hardware IDs, browsing history, local file lists, or private chat contents in the admin panel.
+• Role-Based Dev/Admin Panel (Visible Only to Dev Account): Secured via Supabase RLS (is_admin / is_dev). When logged into the Dev account, show an Admin Stats & Safety tab displaying only:
+	1. Aggregate User Counts: Total registered accounts (COUNT(*)) and currently online/active user count.
+	2. Account Moderation: Search user by Gamertag or sequential #00001 ID to Ban / Unban abusive accounts (enforced via Supabase RLS so banned accounts are immediately disconnected and blocked).
+
+8. Zero-Tolerance Child Safety, Friends & Rich PS5 Chat
+
+• Non-Bypassable Child Safety & Content Moderation (Client + Supabase SQL Trigger/RLS):
+	1. Zero-Tolerance CSAM / Grooming / Sexual Content Targeting Minors Block: Immediately reject and block any message, username, bio, or search query containing sexualized references to minors, grooming patterns, or CSAM/exploitation terminology—blocking transmission at both the client and database trigger level and auto-flagging/banning offending accounts.
+	2. Adult/NSFW & Illegal Content Blocker: Block sexually explicit content, violence, self-harm, illegal drugs/weapons, and phishing/malware links.
+	3. Profanity Censorship: Mask general curse words, slurs, and leetspeak bypasses (f*ck, sh1t) with asterisks (****).
+• Strict Media Lockdown: Block arbitrary file uploads and external image URLs in chat. Only G/PG-rated strictly filtered GIFs (via GIPHY/Tenor rating=g/pg) and live in-game screenshots captured directly via the overlay's Screenshot button are allowed.
+• Real Accounts, Friend Invites & Rich Chat: Search non-dev users by Gamertag or #00001 code, send/accept/decline friend invites, view friends' profiles/wishlists, see live Online/In-Game status, and chat with moderated text, Emoji Picker + reactions, safe filtered GIFs, and Overlay-Only Screenshots (captured via desktopCapturer, compressed to JPEG/WebP, and uploaded to private Supabase Storage).
+
+9. Windows 11 Native & PS5-Style Dual Notification System
+
+• Dual Notifications: Trigger both Native Windows 11 Toast Notifications (Notification API with app.setAppUserModelId(...) for Windows Action Center) and PS5-style slide-in corner popups (with soft, pleasant PS5-style notification chimes) for friend invites, incoming messages/screenshots, friend online alerts, download completions, screenshot captures, and trophy unlocks—plus a Do Not Disturb toggle in settings.
+
+10. Customizable PS5 In-Game Overlay, Real Web Navigator & Download Manager
+
+• True On-Game Rendering & PS/Guide Button Toggle: Detect controller PlayStation / Guide button (Gamepad API button index 16, plus configurable keyboard shortcut like Shift+Tab via globalShortcut) while a game is running, rendering a sleek, frosted-glass alwaysOnTop overlay window (setAlwaysOnTop(true, 'screen-saver'), focusable: true) directly on top of the active game without minimizing it.
+• Clean & Customizable Overlay UI: Allow users to customize Background Blur/Opacity, Accent Color theme, and Dock Layout Position (PS5 Bottom Control Center bar, Top Bar, or Side Drawer), saved to disk.
+• Overlay Modules (100% Controller & Mouse Usable):
+	1. Friends List & Rich Chat: Live friend list showing Online/In-Game status, pending invites, and full 1-on-1 moderated chat (text, virtual keyboard, emojis, safe GIFs, and overlay screenshots).
+	2. Take Screenshot Button: One-click capture of the active game with instant "Send to Friend" option and PS-style notification toast.
+	3. Real Built-In Chromium Web Navigator (Not Fake): Genuine sandboxed Electron <webview> (loaded when opened and destroyed when closed) defaulting to Google (https://google.com), with URL/Search bar (virtual keyboard supported), Back, Forward, Reload, Home, quick bookmarks, SafeSearch enforcement, pop-up blocking, and executable download blocking (.exe, .bat, .cmd, .msi, .scr, .vbs, .ps1).
+	4. Real Integrated Download Manager: Hooks into Electron's will-download event for safe files (mods, patches, archives, PDFs, images), displaying live progress bars, speed (MB/s), Pause / Resume / Cancel, and Open Folder (shell.showItemInFolder) with completion notifications.
+	5. Quick Game Controls & Trophies: Resume game, view current game's real Steam trophies, or force-quit the active game.
+
+11. Ultra-Fast .exe Game Library, Auto Box Art, Real Steam Trophies & XInput Haptics
+
+• Fast, Effortless .exe Game Management (No Emulators Needed):
+	• Do not build any emulator managers, ROM scanners, or complicated launch-flag configs—focus exclusively on fast, frictionless PC .exe games.
+	• 1-Click Add Game: Clicking "+" Add Game opens a native Windows .exe file picker (dialog.showOpenDialog). Once selected, immediately add the game to the compact 3D carousel, extract its clean title, and launch it directly via child_process.spawn (with its parent directory set as cwd).
+	• 1-Click Fast Remove: Pressing Options / Triangle (Y) or clicking the remove icon on any 3D game box immediately removes the game and deletes its cached cover art from disk.
+• Auto Box Art & Hero Banners (SteamGridDB): Automatically download and cache vertical covers (600x900) and hero banners (1920x620) from SteamGridDB into userData/artwork/ for offline use (with manual image override support).
+• Real Steam Web API Trophies (100% Official & Legal): Connect strictly to ://steampowered.com using the user's own Steam Web API Key and SteamID64 to fetch real owned games, real Steam Wishlist, and unlocked achievements (GetPlayerAchievements + GetSchemaForGame), mapping completion into PlayStation-style Bronze, Silver, Gold, and Platinum trophies.
+• XInput Controller Navigation & Haptics (useGamepadHaptics): Full D-pad/stick/bumper navigation across every screen and overlay with navigator.getGamepads() dual-rumble pulses on navigation (40ms) and selection/launch (120ms).
+
+Code Quality & Delivery Requirements
+
+• Structure cleanly into Main Process (main.js, preload.js, storage.js, notifications.js, overlay.js, downloadManager.js, screenshot.js, steamApi.js) and Renderer modules (config.js, supabaseClient.js, audioEngine.js, themes.js, safetyModeration.js, WelcomeScreen.jsx, GameBox3D.jsx, VirtualKeyboard.jsx, ControllerFocusProvider.jsx, ProfilePage.jsx, OverlayBrowser.jsx, DownloadPanel.jsx, TermsModal.jsx, AdminPanel.jsx, ChatPanel.jsx, UI components).
+• Include the complete Supabase SQL schema, including sequential #00001 ID generator, is_dev / is_admin flags with RLS hiding the dev account from search queries, terms_accepted_at, 24-hour auto-expiration (expires_at) + pg_cron cleanup job, delete_own_account() SQL function, aggregate user counter RPC, and server-side trigger/RLS safety policies.
+Your complete master prompt is ready! Paste it into your coding AI, and if you need help setting up Supabase or building the .exe installer, let me know.
+
+ok for supa base do have to set it up now
+
+No, you do not have to set up Supabase right now.
+You can paste your prompt into your coding AI first and build/test the entire launcher on your PC (the 3D game boxes, controller haptics, PS4/PS5 themes, music, .exe launching, and overlay browser will all work locally right away).
+
+When You Should Set Up Supabase:
+
+1. Step 1 (Now): Paste the prompt into your coding AI and let it generate all the code—including the Supabase SQL script it will write for you.
+2. Step 2 (Later, takes ~3 minutes): Once you have that SQL script from your AI and you're ready to test creating accounts, adding friends, and chatting, go to supabase.com, create a free project, paste that SQL script into their SQL Editor, and copy your Project URL and Anon Key into your app's config.js file.
+Are you ready to paste the prompt into your coding AI now, or would you like me to walk you through what to expect when your AI generates the files?
+
+one last thing i want him to remove the platform choosing thing that he added in the last build
+
+I updated Section 11 to explicitly instruct your AI to remove any platform/console selector dropdowns or tags (like PC/PS4/PS5/Xbox platform pickers) when adding games—so picking an .exe file immediately adds and launches the game with zero extra steps.
+Here is your complete, final prompt ready to copy and paste:
+Role & Objective:
+Act as a Senior Electron & Full-Stack Desktop Engineer. Refactor and build my Windows 11 Electron game launcher inspired by the PlayStation 4 and PlayStation 5 UI. Build 100% of every feature listed below completely and thoroughly—never cut corners or leave half-built stubs—with lush, full-quality console visuals and animations paired with clean, sensible resource management so it runs smoothly and lightly on Windows 11 without ever looking cheap or stripped down.
+
+0. FULL FEATURE COMPLETENESS, LUSH CONSOLE POLISH & SENSIBLE EFFICIENCY (MANDATORY)
+
+• Build Every Feature in Full (No Cut Corners): Deliver complete, working implementations of every single module below—no TODO comments, no placeholder screens, and no fake/display-only buttons.
+• Full-Quality Console Visuals & Silky Animations (Never Cheap or Stripped Down):
+	• Deliver the full, authentic PlayStation 4 & PlayStation 5 visual experience: rich frosted-glass blur (backdrop-filter), soft ambient drop shadows, glowing focus rings, smooth spring-physics card transitions (cubic-bezier(0.22, 1, 0.36, 1)), 3D game box tilt with glossy light-sweep reflections, flowing PS4 wave ribbons, and floating PS5 golden light particles.
+	• Keep it naturally light and smooth by using hardware-accelerated CSS/Canvas transitions and practicing sensible background hygiene: pause background videos/wave animations while a game is actively running in the foreground, destroy the overlay's <webview> browser when closed, and avoid writing to disk on timers (save only when settings/games change).
+• Keep Setup & Files Simple: Keep project structure and configuration dead-simple and plug-and-play—use a single clean config.js file for Supabase credentials, and handle everything else directly inside the launcher's clean UI without manual JSON editing.
+• True Console-First Experience (100% Controller-Navigable):
+	• Operate every single screen using only a controller—without ever needing a mouse or keyboard.
+	• Include a Global Spatial Focus Engine, a Built-In Console On-Screen Virtual Keyboard (auto-opening on any text field), and Dynamic PS4/PS5 (✕, ○, △, □) / Xbox (A, B, Y, X) Button Prompts along the bottom bar.
+
+1. Compact High-Detail 3D Game Boxes & PS4/PS5 Theme Collection
+
+• Compact, High-Quality 3D Game Boxes (Smaller & Sleeker Carousel):
+	• Make the game library cards noticeably smaller and more compact than oversized full-screen tiles so more of the dynamic background shines through and the UI feels crisp, tidy, and spacious.
+	• Render each game as a high-quality 3D physical PlayStation game case (transform-style: preserve-3d, perspective: 1200px) featuring:
+		1. A realistic translucent PS5 White/Blue or PS4 Blue top header bar & 3D side spine showing the game's title.
+		2. Crisp, high-resolution vertical cover art (object-fit: cover) with a smooth glossy specular sheen/light reflection sweep when focused.
+		3. Fluid 3D perspective rotation (rotateY) and spring elevation that turns smoothly toward the camera with a soft ambient glow when highlighted by the controller, and rests at a sleek angled shelf perspective when unselected.
+• Rich PS4 & PS5 Theme Collection + 4 Background Modes:
+	• Include a Theme Selector in the settings sidebar with a curated library of iconic PS4 & PS5 themes (persisted to disk), each changing accent colors, wave/particle animations, frosted-glass tint, and matching ambient soundscapes:
+		1. PS5 DualSense White & Gold (floating golden light dust + crisp frosted glass).
+		2. PS5 Midnight Black (deep OLED obsidian + subtle silver-blue rim light).
+		3. PS4 Classic Flow Blue (iconic silky flowing blue ribbon waves).
+		4. PS4 20th Anniversary Retro (classic PlayStation 1/4 warm grey + original four-color PS logo accents).
+		5. PS5 Cosmic Red (deep crimson nebula waves).
+		6. PS5 Galactic Purple (vibrant violet-indigo ambient aurora).
+	• Also allow choosing between 4 Background Modes: PS4/PS5 Theme Waves, Dynamic Game Art (smooth crossfade to the highlighted game's hero banner), Static Custom Image, or Looping Custom Video (.mp4/.webm, paused while a game is running).
+
+2. Daily Welcome Screen & Soothing PS4/PS5 Sound Design (Ear-Friendly)
+
+• Daily Console Welcome Boot Flow:
+	• Every time the app launches, open onto a sleek, soothing PS5-style Welcome Screen (displaying the time of day, subtle floating light particles, and a gentle "Press PS / ✕ / A to Start" prompt that smoothly transitions into the "Who's using this controller?" account switcher).
+	• Play a special, warm Welcome / Startup Chime upon boot that gently swells in and crossfades seamlessly into the relaxing dashboard ambient music.
+• Built-In Soothing PS4/PS5 Procedural Audio Engine + Custom Audio Support:
+	• Build a dedicated audio engine (audioEngine.js) using the Web Audio API that works out-of-the-box with zero external files needed, while also letting users upload their own custom .mp3/.wav/.ogg tracks in settings.
+	• Ear-Comfort Acoustic Tuning (Never Harsh or Loud): All built-in sounds—the Welcome Boot Chord, Looping Dashboard Ambient Music, and UI Navigation/Select/Pop-up Chimes—must be engineered in the style of PlayStation 4 and PlayStation 5 soundtracks: warm, spacious stereo reverb, soft sine/triangle harmonic pads, gentle low-pass filtering (< 2.5kHz cutoff to eliminate sharp, ear-piercing frequencies), smooth fade-in/fade-out envelopes, and a comfortable default master volume (40%) so listening feels deeply relaxing and pleasant every day.
+	• Automatically fade out and suspend all audio when a game launches, and smoothly fade back in when returning to the launcher.
+
+3. Encrypted Disk Persistence & Clean Slate (CRITICAL)
+
+• Windows Native Encryption (safeStorage): Encrypt all sensitive user session tokens, Steam Web API keys, SteamGridDB keys, and Supabase session credentials at rest using Electron's built-in safeStorage.encryptString() (backed by Windows DPAPI) before saving them to disk. Never store sensitive tokens or keys in plain text.
+• True Windows Persistence: Implement a dedicated storage manager in the Electron Main Process (fs + JSON files inside app.getPath('userData'), i.e., %APPDATA%\<AppName>\). Save every local change (cached encrypted session, added .exe games, selected PS4/PS5 theme, display/overlay settings, custom music/SFX) cleanly to disk via IPC (ipcMain.handle('store:set', ...)) and load it before rendering on boot.
+• Copy & Cache Local Media: Copy user-selected audio files, static/animated avatars, and background images/videos into %APPDATA%\<AppName>\media\ (cleaning up old replaced files automatically) and serve them via a custom media:// protocol.
+• Zero Mock Data: Delete all hardcoded/fake games, fake trophies, fake friends, and pre-made user profiles. On first launch, the app must start 100% empty.
+
+4. Deep PS5-Style Profile Customization, Sequential #00001 IDs & Stealth Dev Account
+
+• Sequential 5-Digit Tag (#00001, #00002, ...): Use a PostgreSQL sequence in Supabase so every newly created account is automatically assigned a permanent, formatted 5-digit tag starting at #00001 (e.g., Gamertag#00001, Friend#00002).
+• Stealth / Unsearchable Dev Account: Add an is_dev (or is_searchable = false) column on profiles enforced directly in Supabase Row-Level Security (RLS) so the developer/admin account never appears in user search queries—only regular user accounts (is_dev = false) can be searched or discovered by other users.
+• Full Profile Customization (Controller-Friendly): Allow users to fully customize their PS5-style profile page:
+	• Static or Moving Avatar: Support both static images (.png, .jpg, .webp) and animated/moving avatars (.gif, .webm, .mp4 — paused while in-game).
+	• Profile Banner & Bio: Custom profile cover banner, accent theme color, bio/status text (filtered through the safety moderation system), and linked Discord username.
+	• Owned Games Showcase: Automatically display the user's added .exe games (and synced Steam owned games if linked) with pinned favorite games at the top.
+	• Unified Wishlist (Manual Add + Real Steam Wishlist Sync): Allow users to manually search and add games to their profile Wishlist (pulling box art via SteamGridDB) and automatically sync their real Steam Wishlist if SteamID64 is linked.
+
+5. Responsive UI Scaling & Fullscreen Controls
+
+• Dynamic Responsive Scaling (Windowed <-> Fullscreen): Build the entire UI (welcome screen, startup profile screen, compact 3D game carousel, profile showcase, slide-out sidebar, chat panel, virtual keyboard, and in-game overlay) using fluid CSS (clamp(), vw/vh, CSS Grid/Flexbox, and dynamic root font scaling) so switching between Fullscreen, Borderless Windowed, and Windowed modes (1280x720, 1920x1080, 2560x1440, 3840x2160) smoothly scales every element without clipping or overlapping.
+• Display Settings: Start in Borderless Fullscreen by default, and allow switching display modes, resolutions, and V-Sync/Hardware Acceleration from the settings sidebar (persisted to disk).
+
+6. Serverless Cloud Backend (Supabase Only), Terms of Use & Account Lifecycle
+
+• Use Supabase Exclusively: Use Supabase (Auth + Postgres Realtime + Private Storage) as the sole cloud backend—do not mix Firebase and Supabase. Provide a single clean config file for the Supabase URL & Anon Key.
+• Mandatory Terms of Use Agreement on Sign-Up: Display a clean, controller-scrollable Terms of Use & Community Safety Policy modal covering zero-tolerance rules against child exploitation, harassment, illegal content, and privacy/ephemeral messaging terms. Disable "Create Account" until the user checks "I have read and agree to the Terms of Use & Safety Rules", saving terms_accepted_at.
+• 24-Hour Ephemeral Auto-Deletion (Messages & Screenshots): Configure all chat messages and uploaded overlay screenshots to automatically expire and permanently delete after 24 hours (expires_at = created_at + interval '24 hours'), enforced via Supabase RLS/queries and a pg_cron cleanup job that purges expired rows and storage files hourly.
+• Permanent "Delete Account" Option: Provide a "Delete My Account" button in Account Settings that executes a secure Supabase RPC (delete_own_account) permanently deleting the user's auth.users record, profile, wishlist, friends, messages, and storage files (ON DELETE CASCADE), while wiping local encrypted session/media files from %APPDATA% and returning to the welcome screen.
+
+7. Privacy-First Dev/Admin Dashboard (Zero Personal Data)
+
+• Strict Privacy Compliance: Never collect, log, or display IP addresses, hardware IDs, browsing history, local file lists, or private chat contents in the admin panel.
+• Role-Based Dev/Admin Panel (Visible Only to Dev Account): Secured via Supabase RLS (is_admin / is_dev). When logged into the Dev account, show an Admin Stats & Safety tab displaying only:
+	1. Aggregate User Counts: Total registered accounts (COUNT(*)) and currently online/active user count.
+	2. Account Moderation: Search user by Gamertag or sequential #00001 ID to Ban / Unban abusive accounts (enforced via Supabase RLS so banned accounts are immediately disconnected and blocked).
+
+8. Zero-Tolerance Child Safety, Friends & Rich PS5 Chat
+
+• Non-Bypassable Child Safety & Content Moderation (Client + Supabase SQL Trigger/RLS):
+	1. Zero-Tolerance CSAM / Grooming / Sexual Content Targeting Minors Block: Immediately reject and block any message, username, bio, or search query containing sexualized references to minors, grooming patterns, or CSAM/exploitation terminology—blocking transmission at both the client and database trigger level and auto-flagging/banning offending accounts.
+	2. Adult/NSFW & Illegal Content Blocker: Block sexually explicit content, violence, self-harm, illegal drugs/weapons, and phishing/malware links.
+	3. Profanity Censorship: Mask general curse words, slurs, and leetspeak bypasses (f*ck, sh1t) with asterisks (****).
+• Strict Media Lockdown: Block arbitrary file uploads and external image URLs in chat. Only G/PG-rated strictly filtered GIFs (via GIPHY/Tenor rating=g/pg) and live in-game screenshots captured directly via the overlay's Screenshot button are allowed.
+• Real Accounts, Friend Invites & Rich Chat: Search non-dev users by Gamertag or #00001 code, send/accept/decline friend invites, view friends' profiles/wishlists, see live Online/In-Game status, and chat with moderated text, Emoji Picker + reactions, safe filtered GIFs, and Overlay-Only Screenshots (captured via desktopCapturer, compressed to JPEG/WebP, and uploaded to private Supabase Storage).
+
+9. Windows 11 Native & PS5-Style Dual Notification System
+
+• Dual Notifications: Trigger both Native Windows 11 Toast Notifications (Notification API with app.setAppUserModelId(...) for Windows Action Center) and PS5-style slide-in corner popups (with soft, pleasant PS5-style notification chimes) for friend invites, incoming messages/screenshots, friend online alerts, download completions, screenshot captures, and trophy unlocks—plus a Do Not Disturb toggle in settings.
+
+10. Customizable PS5 In-Game Overlay, Real Web Navigator & Download Manager
+
+• True On-Game Rendering & PS/Guide Button Toggle: Detect controller PlayStation / Guide button (Gamepad API button index 16, plus configurable keyboard shortcut like Shift+Tab via globalShortcut) while a game is running, rendering a sleek, frosted-glass alwaysOnTop overlay window (setAlwaysOnTop(true, 'screen-saver'), focusable: true) directly on top of the active game without minimizing it.
+• Clean & Customizable Overlay UI: Allow users to customize Background Blur/Opacity, Accent Color theme, and Dock Layout Position (PS5 Bottom Control Center bar, Top Bar, or Side Drawer), saved to disk.
+• Overlay Modules (100% Controller & Mouse Usable):
+	1. Friends List & Rich Chat: Live friend list showing Online/In-Game status, pending invites, and full 1-on-1 moderated chat (text, virtual keyboard, emojis, safe GIFs, and overlay screenshots).
+	2. Take Screenshot Button: One-click capture of the active game with instant "Send to Friend" option and PS-style notification toast.
+	3. Real Built-In Chromium Web Navigator (Not Fake): Genuine sandboxed Electron <webview> (loaded when opened and destroyed when closed) defaulting to Google (https://google.com), with URL/Search bar (virtual keyboard supported), Back, Forward, Reload, Home, quick bookmarks, SafeSearch enforcement, pop-up blocking, and executable download blocking (.exe, .bat, .cmd, .msi, .scr, .vbs, .ps1).
+	4. Real Integrated Download Manager: Hooks into Electron's will-download event for safe files (mods, patches, archives, PDFs, images), displaying live progress bars, speed (MB/s), Pause / Resume / Cancel, and Open Folder (shell.showItemInFolder) with completion notifications.
+	5. Quick Game Controls & Trophies: Resume game, view current game's real Steam trophies, or force-quit the active game.
+
+11. Ultra-Fast .exe Game Library (No Platform Picker), Auto Box Art, Real Steam Trophies & XInput Haptics
+
+• Fast, Effortless .exe Game Management (No Platform Selection & No Emulators):
+	• Remove Any Platform Selection UI: Completely remove any platform-choosing dropdowns, console-type pickers, or emulator/ROM menus from the codebase and game-adding workflow. Every added game is simply a direct Windows .exe executable.
+	• 1-Click Add Game: Clicking "+" Add Game opens a native Windows .exe file picker (dialog.showOpenDialog). Once selected, immediately add the game to the compact 3D carousel, extract its clean title, and launch it directly via child_process.spawn (with its parent directory set as cwd).
+	• 1-Click Fast Remove: Pressing Options / Triangle (Y) or clicking the remove icon on any 3D game box immediately removes the game and deletes its cached cover art from disk.
+• Auto Box Art & Hero Banners (SteamGridDB): Automatically download and cache vertical covers (600x900) and hero banners (1920x620) from SteamGridDB into userData/artwork/ for offline use (with manual image override support).
+• Real Steam Web API Trophies (100% Official & Legal): Connect strictly to ://steampowered.com using the user's own Steam Web API Key and SteamID64 to fetch real owned games, real Steam Wishlist, and unlocked achievements (GetPlayerAchievements + GetSchemaForGame), mapping completion into PlayStation-style Bronze, Silver, Gold, and Platinum trophies.
+• XInput Controller Navigation & Haptics (useGamepadHaptics): Full D-pad/stick/bumper navigation across every screen and overlay with navigator.getGamepads() dual-rumble pulses on navigation (40ms) and selection/launch (120ms).
+
+Code Quality & Delivery Requirements
+
+• Structure cleanly into Main Process (main.js, preload.js, storage.js, notifications.js, overlay.js, downloadManager.js, screenshot.js, steamApi.js) and Renderer modules (config.js, supabaseClient.js, audioEngine.js, themes.js, safetyModeration.js, WelcomeScreen.jsx, GameBox3D.jsx, VirtualKeyboard.jsx, ControllerFocusProvider.jsx, ProfilePage.jsx, OverlayBrowser.jsx, DownloadPanel.jsx, TermsModal.jsx, AdminPanel.jsx, ChatPanel.jsx, UI components).
+• Include the complete Supabase SQL schema, including sequential #00001 ID generator, is_dev / is_admin flags with RLS hiding the dev account from search queries, terms_accepted_at, 24-hour auto-expiration (expires_at) + pg_cron cleanup job, delete_own_account() SQL function, aggregate user counter RPC, and server-side trigger/RLS safety policies.
