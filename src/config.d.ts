@@ -3,6 +3,8 @@ export declare const APP_CONFIG: {
   appUserModelId: string;
   supabaseUrl: string;
   supabaseAnonKey: string;
+  giphyApiKey: string;
+  tenorApiKey: string;
 };
 
 export declare function isSupabaseConfigured(): boolean;

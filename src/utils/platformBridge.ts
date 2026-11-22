@@ -7,6 +7,7 @@ import {
   LauncherSettings,
   SteamSyncData,
   SteamTrophyReport,
+  SystemUpdaterState,
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
@@ -22,6 +23,16 @@ export interface PersistedLauncherState {
   steamSync?: SteamSyncData | null;
 }
 
+export interface EmailConfirmedSignalPayload {
+  access_token?: string;
+  refresh_token?: string;
+  code?: string;
+  token_hash?: string;
+  type?: string;
+  error?: string;
+  error_description?: string;
+}
+
 interface ElectronBridge {
   isElectron?: boolean;
   storeGet: () => Promise<Partial<PersistedLauncherState>>;
@@ -30,6 +41,12 @@ interface ElectronBridge {
   secretSet: (key: string, value: string) => Promise<boolean>;
   wipeAllData: () => Promise<boolean>;
   focusWindow: () => Promise<boolean>;
+  startEmailCallbackServer?: () => Promise<{
+    ok: boolean;
+    redirectUrl?: string;
+    error?: string;
+  }>;
+  stopEmailCallbackServer?: () => Promise<boolean>;
   pickAndCopyMedia: (
     kind: 'audio' | 'image' | 'video' | 'avatar' | 'cover',
     previousUrl?: string,
@@ -42,11 +59,15 @@ interface ElectronBridge {
     source: GameSource;
   } | null>;
   scanInstalledGames: () => Promise<ExeGame[]>;
-  launchExeGame: (game: ExeGame) => Promise<{ launched: boolean }>;
+  launchExeGame: (game: ExeGame) => Promise<{
+    launched: boolean;
+    blocked?: boolean;
+    activeGame?: { id: string; title: string; startedAt?: number } | null;
+  }>;
   forceQuitActiveGame: () => Promise<boolean>;
   getActiveGameState: () => Promise<{ running: boolean; game: { id: string; title: string } | null }>;
   fetchSteamGridArtwork: (
-    payload: string | { title: string; steamAppId?: string },
+    payload: string | { gameId?: string; title: string; steamAppId?: string },
   ) => Promise<ArtworkFetchResult>;
   fetchSteamOwnedGames: (
     steamId64: string,
@@ -70,7 +91,22 @@ interface ElectronBridge {
   }>;
   applyDisplaySettings: (display: LauncherSettings['display']) => Promise<boolean>;
   quitApp: () => Promise<void>;
+  notify?: (payload: { title: string; body: string }) => Promise<boolean>;
   notifyNative: (payload: { title: string; body: string }) => Promise<boolean>;
+  searchGifs?: (
+    payload:
+      | string
+      | { query: string; giphyApiKey?: string; tenorApiKey?: string },
+  ) => Promise<
+    Array<{
+      id: string;
+      title: string;
+      url: string;
+      previewUrl?: string;
+      mp4Url?: string;
+      keywords: string[];
+    }>
+  >;
   captureScreenshot: () => Promise<{
     mediaUrl: string;
     dataUrl: string;
@@ -85,12 +121,35 @@ interface ElectronBridge {
   resumeDownload: (id: string) => Promise<boolean>;
   cancelDownload: (id: string) => Promise<boolean>;
   revealDownload: (id: string) => Promise<boolean>;
+  getUpdaterState: () => Promise<SystemUpdaterState>;
+  checkForSystemUpdate: () => Promise<SystemUpdaterState>;
+  restartAndInstallUpdate: () => Promise<boolean>;
   onGameStateChange: (
-    cb: (data: { running: boolean; elapsedHours?: number; gameId?: string }) => void,
+    cb: (data: {
+      running: boolean;
+      elapsedHours?: number;
+      gameId?: string;
+      game?: { id: string; title: string; startedAt?: number } | null;
+    }) => void,
+  ) => () => void;
+  onGameArtworkUpdated: (
+    cb: (data: {
+      gameId?: string | null;
+      title?: string;
+      steamAppId?: string;
+      coverUrl: string;
+      cover: string;
+      boxArt: string;
+      heroUrl: string;
+    }) => void,
   ) => () => void;
   onDownloadsUpdate: (cb: (list: DownloadItem[]) => void) => () => void;
   onDownloadBlocked: (cb: (info: { filename: string; reason: string }) => void) => () => void;
   onOverlayToggled: (cb: (open: boolean) => void) => () => void;
+  onUpdaterState: (cb: (state: SystemUpdaterState) => void) => () => void;
+  onAuthConfirmedSignal?: (
+    cb: (payload: EmailConfirmedSignalPayload) => void,
+  ) => () => void;
 }
 
 declare global {
@@ -100,9 +159,54 @@ declare global {
 }
 
 const BROWSER_STATE_KEY = 'aetherplay_state_v2';
+const inFlightIpcCalls = new Map<string, Promise<unknown>>();
+
+export function runDeduplicatedIpc<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const existing = inFlightIpcCalls.get(key);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  const promise = task().finally(() => {
+    if (inFlightIpcCalls.get(key) === promise) {
+      inFlightIpcCalls.delete(key);
+    }
+  });
+  inFlightIpcCalls.set(key, promise);
+  return promise;
+}
 
 export function isElectronRuntime(): boolean {
   return Boolean(window.electronAPI?.isElectron);
+}
+
+export async function startEmailCallbackServer(): Promise<{
+  ok: boolean;
+  redirectUrl?: string;
+  error?: string;
+}> {
+  if (window.electronAPI?.startEmailCallbackServer) {
+    return window.electronAPI.startEmailCallbackServer();
+  }
+  const webRedirect =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'http://127.0.0.1:54321';
+  return { ok: true, redirectUrl: webRedirect };
+}
+
+export async function stopEmailCallbackServer(): Promise<void> {
+  if (window.electronAPI?.stopEmailCallbackServer) {
+    await window.electronAPI.stopEmailCallbackServer().catch(() => undefined);
+  }
+}
+
+export function subscribeToAuthConfirmedSignal(
+  cb: (payload: EmailConfirmedSignalPayload) => void,
+): () => void {
+  if (window.electronAPI?.onAuthConfirmedSignal) {
+    return window.electronAPI.onAuthConfirmedSignal(cb);
+  }
+  return () => {};
 }
 
 export async function loadPersistedState(): Promise<PersistedLauncherState> {
@@ -117,7 +221,10 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
 
   if (window.electronAPI) {
     try {
-      const raw = (await window.electronAPI.storeGet()) as Partial<PersistedLauncherState> & {
+      const api = window.electronAPI;
+      const raw = (await runDeduplicatedIpc('store:get', () =>
+        api.storeGet(),
+      )) as Partial<PersistedLauncherState> & {
         localProfiles?: UserProfile[];
       };
       const rawAccounts = Array.isArray(raw?.savedAccounts)
@@ -132,6 +239,10 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
         settings: {
           ...DEFAULT_LAUNCHER_SETTINGS,
           ...(raw?.settings || {}),
+          customAudioUrl:
+            raw?.settings?.customAudioUrl || raw?.settings?.customBgmUrl || '',
+          customBgmUrl:
+            raw?.settings?.customBgmUrl || raw?.settings?.customAudioUrl || '',
           display: {
             ...DEFAULT_LAUNCHER_SETTINGS.display,
             ...(raw?.settings?.display || {}),
@@ -169,6 +280,10 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
       settings: {
         ...DEFAULT_LAUNCHER_SETTINGS,
         ...(parsed?.settings || {}),
+        customAudioUrl:
+          parsed?.settings?.customAudioUrl || parsed?.settings?.customBgmUrl || '',
+        customBgmUrl:
+          parsed?.settings?.customBgmUrl || parsed?.settings?.customAudioUrl || '',
         display: {
           ...DEFAULT_LAUNCHER_SETTINGS.display,
           ...(parsed?.settings?.display || {}),
@@ -206,6 +321,9 @@ export async function savePersistedState(
 }
 
 export async function wipeAllLocalStorage(): Promise<void> {
+  for (const key of Object.keys(browserSessionSecrets)) {
+    delete browserSessionSecrets[key];
+  }
   if (window.electronAPI) {
     await window.electronAPI.wipeAllData();
     return;
@@ -219,14 +337,19 @@ export async function saveEncryptedSecret(key: string, value: string): Promise<v
     return;
   }
   // In web preview without Electron safeStorage, secrets remain strictly in session memory
-  browserSessionSecrets[key] = value;
+  if (!value) {
+    delete browserSessionSecrets[key];
+  } else {
+    browserSessionSecrets[key] = value;
+  }
 }
 
 const browserSessionSecrets: Record<string, string> = {};
 
 export async function getEncryptedSecrets(): Promise<Record<string, string>> {
   if (window.electronAPI) {
-    return window.electronAPI.secretGetAll();
+    const api = window.electronAPI;
+    return runDeduplicatedIpc('secrets:getAll', () => api.secretGetAll());
   }
   return { ...browserSessionSecrets };
 }
@@ -282,7 +405,8 @@ export async function triggerNativeToast(
 ): Promise<void> {
   if (dnd) return;
   if (window.electronAPI) {
-    await window.electronAPI.notifyNative({ title, body });
+    const fn = window.electronAPI.notify || window.electronAPI.notifyNative;
+    await fn({ title, body });
     return;
   }
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {

@@ -34,6 +34,13 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   bio TEXT NOT NULL DEFAULT '',
   discord_username TEXT NOT NULL DEFAULT '',
   steam_id64 TEXT NOT NULL DEFAULT '',
+  steam_persona TEXT NOT NULL DEFAULT '',
+  steam_trophy_bronze INT NOT NULL DEFAULT 0,
+  steam_trophy_silver INT NOT NULL DEFAULT 0,
+  steam_trophy_gold INT NOT NULL DEFAULT 0,
+  steam_trophy_platinum INT NOT NULL DEFAULT 0,
+  steam_unlocked_count INT NOT NULL DEFAULT 0,
+  steam_total_count INT NOT NULL DEFAULT 0,
   is_dev BOOLEAN NOT NULL DEFAULT FALSE,
   is_admin BOOLEAN NOT NULL DEFAULT FALSE,
   is_banned BOOLEAN NOT NULL DEFAULT FALSE,
@@ -45,7 +52,30 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_profiles_username_lower ON public.profiles (lower(username));
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_persona TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_bronze INT NOT NULL DEFAULT 0;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_silver INT NOT NULL DEFAULT 0;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_gold INT NOT NULL DEFAULT 0;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_platinum INT NOT NULL DEFAULT 0;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_unlocked_count INT NOT NULL DEFAULT 0;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_total_count INT NOT NULL DEFAULT 0;
+
+ALTER TABLE public.profiles REPLICA IDENTITY FULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime'
+      AND schemaname = 'public'
+      AND tablename = 'profiles'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+  END IF;
+END $$;
+
+DROP INDEX IF EXISTS public.idx_profiles_username_lower;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_profiles_username_lower ON public.profiles (lower(btrim(username)));
 CREATE INDEX IF NOT EXISTS idx_profiles_tag_code ON public.profiles (tag_code);
 CREATE INDEX IF NOT EXISTS idx_profiles_last_seen ON public.profiles (last_seen_at DESC);
 
@@ -71,6 +101,47 @@ CREATE TRIGGER trg_assign_player_tag
 BEFORE INSERT ON public.profiles
 FOR EACH ROW
 EXECUTE FUNCTION public.assign_player_tag();
+
+CREATE OR REPLACE FUNCTION public.is_username_available(candidate_username TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT NOT EXISTS (
+    SELECT 1
+    FROM public.profiles
+    WHERE lower(btrim(username)) = lower(btrim(COALESCE(candidate_username, '')))
+  );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.is_username_available(TEXT) TO anon, authenticated;
+
+CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  raw_username TEXT := btrim(COALESCE(NEW.raw_user_meta_data->>'username', ''));
+  accepted_ts TIMESTAMPTZ := COALESCE((NEW.raw_user_meta_data->>'terms_accepted_at')::TIMESTAMPTZ, now());
+BEGIN
+  IF char_length(raw_username) >= 2 THEN
+    INSERT INTO public.profiles (id, username, terms_accepted_at, status)
+    VALUES (NEW.id, raw_username, accepted_ts, 'online')
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_handle_new_auth_user ON auth.users;
+CREATE TRIGGER trg_handle_new_auth_user
+AFTER INSERT ON auth.users
+FOR EACH ROW
+EXECUTE FUNCTION public.handle_new_auth_user();
 
 -- -----------------------------------------------------------------------------
 -- 3. Wishlist & Pinned Games
@@ -124,9 +195,12 @@ CREATE TABLE IF NOT EXISTS public.chat_messages (
   media_url TEXT DEFAULT NULL,
   storage_path TEXT DEFAULT NULL,
   reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_retracted BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '24 hours')
 );
+
+ALTER TABLE public.chat_messages ADD COLUMN IF NOT EXISTS is_retracted BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_pair ON public.chat_messages (sender_id, recipient_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_expires ON public.chat_messages (expires_at);
@@ -143,6 +217,65 @@ BEGIN
       AND tablename = 'chat_messages'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.chat_messages;
+  END IF;
+END $$;
+
+-- -----------------------------------------------------------------------------
+-- 5B. Party Group Chats (24-Hour Ephemeral Group Messaging & Group Voice)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.party_groups (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL CHECK (char_length(name) BETWEEN 2 AND 40),
+  creator_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.party_group_members (
+  group_id UUID NOT NULL REFERENCES public.party_groups(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.party_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  group_id UUID NOT NULL REFERENCES public.party_groups(id) ON DELETE CASCADE,
+  sender_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  body TEXT NOT NULL DEFAULT '' CHECK (char_length(body) <= 1500),
+  message_type TEXT NOT NULL DEFAULT 'text' CHECK (message_type IN ('text', 'gif', 'screenshot')),
+  media_url TEXT DEFAULT NULL,
+  storage_path TEXT DEFAULT NULL,
+  reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_retracted BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '24 hours')
+);
+
+CREATE INDEX IF NOT EXISTS idx_party_messages_group ON public.party_messages (group_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_party_messages_expires ON public.party_messages (expires_at);
+
+ALTER TABLE public.party_groups REPLICA IDENTITY FULL;
+ALTER TABLE public.party_group_members REPLICA IDENTITY FULL;
+ALTER TABLE public.party_messages REPLICA IDENTITY FULL;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'party_groups'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.party_groups;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'party_group_members'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.party_group_members;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'party_messages'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.party_messages;
   END IF;
 END $$;
 
@@ -281,6 +414,36 @@ BEFORE INSERT ON public.chat_messages
 FOR EACH ROW
 EXECUTE FUNCTION public.enforce_chat_safety();
 
+DROP TRIGGER IF EXISTS trg_enforce_party_chat_safety ON public.party_messages;
+CREATE TRIGGER trg_enforce_party_chat_safety
+BEFORE INSERT ON public.party_messages
+FOR EACH ROW
+EXECUTE FUNCTION public.enforce_chat_safety();
+
+CREATE OR REPLACE FUNCTION public.enforce_party_group_safety()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  g_check RECORD;
+BEGIN
+  SELECT * INTO g_check FROM public.check_text_safety(NEW.name);
+  IF g_check.blocked THEN
+    RAISE EXCEPTION 'Party name rejected by community safety policy (%)', g_check.severity;
+  END IF;
+  NEW.name := g_check.sanitized;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_enforce_party_group_safety ON public.party_groups;
+CREATE TRIGGER trg_enforce_party_group_safety
+BEFORE INSERT OR UPDATE OF name ON public.party_groups
+FOR EACH ROW
+EXECUTE FUNCTION public.enforce_party_group_safety();
+
 -- -----------------------------------------------------------------------------
 -- 8. Helper Functions & Row-Level Security (RLS)
 -- -----------------------------------------------------------------------------
@@ -310,11 +473,27 @@ AS $$
   );
 $$;
 
+CREATE OR REPLACE FUNCTION public.is_party_member(target_group_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.party_group_members
+    WHERE group_id = target_group_id AND user_id = auth.uid()
+  );
+$$;
+
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.wishlist_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pinned_games ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.friendships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.party_groups ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.party_group_members ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.party_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.safety_incidents ENABLE ROW LEVEL SECURITY;
 
 -- Profiles RLS: Stealth Dev Account hidden from other users' searches
@@ -440,6 +619,82 @@ USING (
   AND (sender_id = auth.uid() OR recipient_id = auth.uid())
 );
 
+-- Party Groups & Ephemeral Party Messages RLS
+DROP POLICY IF EXISTS "party_groups_select" ON public.party_groups;
+CREATE POLICY "party_groups_select" ON public.party_groups
+FOR SELECT TO authenticated
+USING (
+  creator_id = auth.uid()
+  OR public.is_party_member(id)
+);
+
+DROP POLICY IF EXISTS "party_groups_insert" ON public.party_groups;
+CREATE POLICY "party_groups_insert" ON public.party_groups
+FOR INSERT TO authenticated
+WITH CHECK (creator_id = auth.uid() AND public.is_caller_active());
+
+DROP POLICY IF EXISTS "party_groups_delete" ON public.party_groups;
+CREATE POLICY "party_groups_delete" ON public.party_groups
+FOR DELETE TO authenticated
+USING (creator_id = auth.uid() AND public.is_caller_active());
+
+DROP POLICY IF EXISTS "party_members_select" ON public.party_group_members;
+CREATE POLICY "party_members_select" ON public.party_group_members
+FOR SELECT TO authenticated
+USING (public.is_party_member(group_id) AND public.is_caller_active());
+
+DROP POLICY IF EXISTS "party_members_insert" ON public.party_group_members;
+CREATE POLICY "party_members_insert" ON public.party_group_members
+FOR INSERT TO authenticated
+WITH CHECK (
+  public.is_caller_active()
+  AND (
+    public.is_party_member(group_id)
+    OR EXISTS (
+      SELECT 1 FROM public.party_groups g
+      WHERE g.id = group_id AND g.creator_id = auth.uid()
+    )
+  )
+);
+
+DROP POLICY IF EXISTS "party_members_delete" ON public.party_group_members;
+CREATE POLICY "party_members_delete" ON public.party_group_members
+FOR DELETE TO authenticated
+USING (
+  user_id = auth.uid()
+  OR EXISTS (
+    SELECT 1 FROM public.party_groups g
+    WHERE g.id = group_id AND g.creator_id = auth.uid()
+  )
+);
+
+DROP POLICY IF EXISTS "party_messages_select" ON public.party_messages;
+CREATE POLICY "party_messages_select" ON public.party_messages
+FOR SELECT TO authenticated
+USING (
+  expires_at > now()
+  AND public.is_caller_active()
+  AND public.is_party_member(group_id)
+);
+
+DROP POLICY IF EXISTS "party_messages_insert" ON public.party_messages;
+CREATE POLICY "party_messages_insert" ON public.party_messages
+FOR INSERT TO authenticated
+WITH CHECK (
+  sender_id = auth.uid()
+  AND public.is_caller_active()
+  AND public.is_party_member(group_id)
+);
+
+DROP POLICY IF EXISTS "party_messages_update" ON public.party_messages;
+CREATE POLICY "party_messages_update" ON public.party_messages
+FOR UPDATE TO authenticated
+USING (
+  expires_at > now()
+  AND public.is_caller_active()
+  AND public.is_party_member(group_id)
+);
+
 -- Safety incidents readable only by admins
 DROP POLICY IF EXISTS "safety_admin_only" ON public.safety_incidents;
 CREATE POLICY "safety_admin_only" ON public.safety_incidents
@@ -544,22 +799,30 @@ BEGIN
   END IF;
 
   DELETE FROM storage.objects
-  WHERE owner = caller_id
+  WHERE (owner = caller_id OR (storage.foldername(name))[1] = caller_id::TEXT)
     AND bucket_id IN ('avatars', 'banners', 'overlay-screenshots');
 
+  DELETE FROM public.profiles WHERE id = caller_id;
   DELETE FROM auth.users WHERE id = caller_id;
 END;
 $$;
+
+GRANT EXECUTE ON FUNCTION public.delete_own_account() TO authenticated;
 
 -- -----------------------------------------------------------------------------
 -- 11. Storage Buckets & 24-Hour Hourly Ephemeral Cleanup (pg_cron)
 -- -----------------------------------------------------------------------------
 INSERT INTO storage.buckets (id, name, public)
 VALUES
-  ('avatars', 'avatars', FALSE),
-  ('banners', 'banners', FALSE),
+  ('avatars', 'avatars', TRUE),
+  ('banners', 'banners', TRUE),
   ('overlay-screenshots', 'overlay-screenshots', FALSE)
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE SET public = EXCLUDED.public;
+
+DROP POLICY IF EXISTS "storage_public_profile_media" ON storage.objects;
+CREATE POLICY "storage_public_profile_media" ON storage.objects
+FOR SELECT TO public
+USING (bucket_id IN ('avatars', 'banners'));
 
 DROP POLICY IF EXISTS "storage_read_authenticated" ON storage.objects;
 CREATE POLICY "storage_read_authenticated" ON storage.objects
@@ -569,6 +832,18 @@ USING (bucket_id IN ('avatars', 'banners', 'overlay-screenshots'));
 DROP POLICY IF EXISTS "storage_write_own" ON storage.objects;
 CREATE POLICY "storage_write_own" ON storage.objects
 FOR INSERT TO authenticated
+WITH CHECK (
+  bucket_id IN ('avatars', 'banners', 'overlay-screenshots')
+  AND (storage.foldername(name))[1] = auth.uid()::TEXT
+);
+
+DROP POLICY IF EXISTS "storage_update_own" ON storage.objects;
+CREATE POLICY "storage_update_own" ON storage.objects
+FOR UPDATE TO authenticated
+USING (
+  bucket_id IN ('avatars', 'banners', 'overlay-screenshots')
+  AND (storage.foldername(name))[1] = auth.uid()::TEXT
+)
 WITH CHECK (
   bucket_id IN ('avatars', 'banners', 'overlay-screenshots')
   AND (storage.foldername(name))[1] = auth.uid()::TEXT
@@ -594,9 +869,15 @@ BEGIN
     AND name IN (
       SELECT storage_path FROM public.chat_messages
       WHERE expires_at <= now() AND storage_path IS NOT NULL
+      UNION
+      SELECT storage_path FROM public.party_messages
+      WHERE expires_at <= now() AND storage_path IS NOT NULL
     );
 
   DELETE FROM public.chat_messages
+  WHERE expires_at <= now();
+
+  DELETE FROM public.party_messages
   WHERE expires_at <= now();
 END;
 $$;

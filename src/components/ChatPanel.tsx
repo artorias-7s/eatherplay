@@ -1,44 +1,74 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
   Image as ImageIcon,
+  LogOut,
+  Phone,
+  Plus,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
   Smile,
+  Trash2,
+  User,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { ChatMessage, FriendRecord, UserProfile } from '../types/launcher';
+import {
+  ChatMessage,
+  FriendRecord,
+  PartyGroup,
+  PartyMessage,
+  UserProfile,
+} from '../types/launcher';
 import { isSupabaseConfigured } from '../config';
 import {
   captureScreenshotDataUrl,
   isElectronRuntime,
 } from '../utils/platformBridge';
+import { containsExternalUrl, evaluateTextSafety } from '../utils/safetyModeration';
 import {
-  containsExternalUrl,
-  evaluateTextSafety,
-  SAFE_EMOJIS,
-  SAFE_PG_GIFS,
-} from '../utils/safetyModeration';
-import {
+  createPartyGroup,
   fetchEphemeralMessages,
   fetchFriendsAndInvites,
+  fetchPartyGroups,
+  fetchPartyMessages,
+  getDmChannelName,
+  getHiddenMessageIds,
+  hideMessageForUser,
+  leavePartyGroup,
   respondFriendInvite,
+  retractChatMessage,
+  retractPartyMessage,
   searchNonDevUsers,
   sendFriendInvite,
   sendModeratedChatMessage,
+  sendPartyMessage,
   subscribeToChatMessages,
+  subscribeToChatRoom,
+  subscribeToPartyRoom,
+  subscribeToProfilesUpdates,
   toggleChatReaction,
+  togglePartyReaction,
 } from '../utils/supabaseClient';
+import {
+  SearchableEmojiPicker,
+  SearchableGifPicker,
+  SmartGifImage,
+} from './MediaPickers';
+import { useVoiceState } from './VoicePartyBar';
 
 interface ChatPanelProps {
   currentUser: UserProfile;
   unreadByFriend?: Record<string, number>;
   onClearUnread?: (friendId: string) => void;
   onActiveFriendChange?: (friendId: string | null) => void;
+  onViewFriendProfile?: (friend: UserProfile) => void;
+  onStartVoiceCall?: (friend: UserProfile) => void;
+  onJoinPartyVoice?: (group: PartyGroup) => void;
   onNotify: (
     title: string,
     body: string,
@@ -46,9 +76,130 @@ interface ChatPanelProps {
   ) => void;
 }
 
-function appendUniqueMessage(list: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+function mergeDirectInsert(list: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
   if (!incoming.id || list.some((m) => m.id === incoming.id)) return list;
+  const optimisticIdx = list.findIndex(
+    (m) =>
+      m.id.startsWith('temp-') &&
+      m.senderId === incoming.senderId &&
+      m.recipientId === incoming.recipientId &&
+      m.messageType === incoming.messageType &&
+      m.body === incoming.body,
+  );
+  if (optimisticIdx >= 0) {
+    return list.map((m, idx) => (idx === optimisticIdx ? incoming : m));
+  }
   return [...list, incoming];
+}
+
+function mergePartyInsert(list: PartyMessage[], incoming: PartyMessage): PartyMessage[] {
+  if (!incoming.id || list.some((m) => m.id === incoming.id)) return list;
+  const optimisticIdx = list.findIndex(
+    (m) =>
+      m.id.startsWith('temp-') &&
+      m.senderId === incoming.senderId &&
+      m.groupId === incoming.groupId &&
+      m.messageType === incoming.messageType &&
+      m.body === incoming.body,
+  );
+  if (optimisticIdx >= 0) {
+    return list.map((m, idx) => (idx === optimisticIdx ? incoming : m));
+  }
+  return [...list, incoming];
+}
+
+function reconcileOptimistic<T extends { id: string }>(
+  list: T[],
+  tempId: string,
+  confirmed: T,
+): T[] {
+  if (list.some((m) => m.id === confirmed.id)) {
+    return list.filter((m) => m.id !== tempId);
+  }
+  if (list.some((m) => m.id === tempId)) {
+    return list.map((m) => (m.id === tempId ? confirmed : m));
+  }
+  return [...list, confirmed];
+}
+
+function areReactionsEqual(
+  a: Record<string, string[]> = {},
+  b: Record<string, string[]> = {},
+): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const arrA = a[key] || [];
+    const arrB = b[key] || [];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i += 1) {
+      if (arrA[i] !== arrB[i]) return false;
+    }
+  }
+  return true;
+}
+
+function mergeSyncedDirectMessages(
+  prev: ChatMessage[],
+  fetched: ChatMessage[],
+  currentUserId: string,
+  friendId: string,
+): { next: ChatMessage[]; changed: boolean; hasNewMessages: boolean } {
+  const nowMs = Date.now();
+  let merged = [...fetched];
+
+  for (const existing of prev) {
+    const belongs =
+      (existing.senderId === friendId && existing.recipientId === currentUserId) ||
+      (existing.senderId === currentUserId && existing.recipientId === friendId);
+    if (!belongs) continue;
+    if (existing.id.startsWith('temp-')) {
+      const alreadySaved = merged.some(
+        (m) =>
+          m.senderId === existing.senderId &&
+          m.recipientId === existing.recipientId &&
+          m.messageType === existing.messageType &&
+          m.body === existing.body,
+      );
+      if (!alreadySaved) {
+        merged = [...merged, existing];
+      }
+    } else if (!merged.some((m) => m.id === existing.id)) {
+      const expiresMs = existing.expiresAt ? Date.parse(existing.expiresAt) : Number.POSITIVE_INFINITY;
+      if (Number.isNaN(expiresMs) || expiresMs > nowMs) {
+        merged = mergeDirectInsert(merged, existing);
+      }
+    }
+  }
+
+  const prevIds = new Set(prev.map((m) => m.id));
+  const hasNewMessages = merged.some(
+    (m) => !m.id.startsWith('temp-') && !prevIds.has(m.id),
+  );
+
+  if (merged.length === prev.length) {
+    let identical = true;
+    for (let i = 0; i < merged.length; i += 1) {
+      const a = prev[i];
+      const b = merged[i];
+      if (
+        a.id !== b.id ||
+        a.body !== b.body ||
+        Boolean(a.isRetracted) !== Boolean(b.isRetracted) ||
+        a.mediaUrl !== b.mediaUrl ||
+        !areReactionsEqual(a.reactions, b.reactions)
+      ) {
+        identical = false;
+        break;
+      }
+    }
+    if (identical) {
+      return { next: prev, changed: false, hasNewMessages: false };
+    }
+  }
+
+  return { next: merged, changed: true, hasNewMessages };
 }
 
 export const ChatPanel: React.FC<ChatPanelProps> = ({
@@ -56,17 +207,29 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   unreadByFriend,
   onClearUnread,
   onActiveFriendChange,
+  onViewFriendProfile,
+  onStartVoiceCall,
+  onJoinPartyVoice,
   onNotify,
 }) => {
   const [friends, setFriends] = useState<FriendRecord[]>([]);
+  const [parties, setParties] = useState<PartyGroup[]>([]);
   const [selectedFriend, setSelectedFriend] = useState<UserProfile | null>(null);
+  const [selectedParty, setSelectedParty] = useState<PartyGroup | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [partyMessages, setPartyMessages] = useState<PartyMessage[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() =>
+    getHiddenMessageIds(currentUser.id),
+  );
   const [localUnread, setLocalUnread] = useState<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<UserProfile[]>([]);
   const [draftMsg, setDraftMsg] = useState('');
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showGifPicker, setShowGifPicker] = useState(false);
+  const [showPartyCreator, setShowPartyCreator] = useState(false);
+  const [partyNameInput, setPartyNameInput] = useState('');
+  const [partySelectedIds, setPartySelectedIds] = useState<string[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const selectedFriendRef = useRef<UserProfile | null>(null);
@@ -74,87 +237,297 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const onClearUnreadRef = useRef(onClearUnread);
   onClearUnreadRef.current = onClearUnread;
 
+  const voice = useVoiceState();
   const cloudReady = isSupabaseConfigured() && currentUser.isCloudAccount;
 
   useEffect(() => {
+    setHiddenIds(getHiddenMessageIds(currentUser.id));
+  }, [currentUser.id]);
+
+  const scrollToBottom = () => {
+    window.requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    });
+  };
+
+  const activeFriendId = selectedFriend?.id ?? null;
+  const activePartyId = selectedParty?.id ?? null;
+
+  useEffect(() => {
     selectedFriendRef.current = selectedFriend;
-    onActiveFriendChange?.(selectedFriend?.id ?? null);
-    if (selectedFriend) {
-      onClearUnreadRef.current?.(selectedFriend.id);
+  }, [selectedFriend]);
+
+  useEffect(() => {
+    onActiveFriendChange?.(activeFriendId);
+    if (activeFriendId) {
+      onClearUnreadRef.current?.(activeFriendId);
       setLocalUnread((prev) => {
-        if (!prev[selectedFriend.id]) return prev;
+        if (!prev[activeFriendId]) return prev;
         const next = { ...prev };
-        delete next[selectedFriend.id];
+        delete next[activeFriendId];
         return next;
       });
     }
     return () => {
       onActiveFriendChange?.(null);
     };
-  }, [onActiveFriendChange, selectedFriend]);
+  }, [activeFriendId, onActiveFriendChange]);
 
-  const refreshFriends = async () => {
+  // Listen for Y / Triangle shortcut inside overlay to view highlighted/active friend's profile
+  useEffect(() => {
+    if (!onViewFriendProfile) return;
+    const onOverlayY = () => {
+      if (selectedFriendRef.current) {
+        onViewFriendProfile(selectedFriendRef.current);
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const friendCard = activeEl?.closest<HTMLElement>('[data-friend-id]');
+      const targetId = friendCard?.dataset.friendId;
+      if (targetId) {
+        const match = friends.find((f) => f.profile.id === targetId)?.profile;
+        if (match) onViewFriendProfile(match);
+      }
+    };
+    window.addEventListener('aetherplay-overlay-y', onOverlayY);
+    return () => window.removeEventListener('aetherplay-overlay-y', onOverlayY);
+  }, [friends, onViewFriendProfile]);
+
+  const refreshFriendsAndParties = async () => {
     if (!cloudReady) return;
-    const list = await fetchFriendsAndInvites(currentUser.id);
+    const [list, groupList] = await Promise.all([
+      fetchFriendsAndInvites(currentUser.id),
+      fetchPartyGroups(currentUser.id),
+    ]);
     setFriends(list);
+    setParties(groupList);
   };
 
   useEffect(() => {
-    refreshFriends();
+    refreshFriendsAndParties();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser.id, cloudReady]);
 
+  // Live friend profile avatar/status updates & instant account deletion removal
   useEffect(() => {
-    if (!cloudReady || !selectedFriend) {
+    if (!cloudReady) return;
+    return subscribeToProfilesUpdates(
+      {
+        onUpdate: (updated) => {
+          setFriends((prev) =>
+            prev.map((f) =>
+              f.profile.id === updated.id ? { ...f, profile: updated } : f,
+            ),
+          );
+          setSelectedFriend((prev) =>
+            prev && prev.id === updated.id ? { ...prev, ...updated } : prev,
+          );
+          setParties((prev) =>
+            prev.map((g) => ({
+              ...g,
+              members: g.members.map((m) => (m.id === updated.id ? updated : m)),
+            })),
+          );
+          setSelectedParty((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  members: prev.members.map((m) => (m.id === updated.id ? updated : m)),
+                }
+              : null,
+          );
+        },
+        onDelete: (deletedUserId) => {
+          setFriends((prev) => prev.filter((f) => f.profile.id !== deletedUserId));
+          setSearchResults((prev) => prev.filter((u) => u.id !== deletedUserId));
+          setLocalUnread((prev) => {
+            if (!prev[deletedUserId]) return prev;
+            const next = { ...prev };
+            delete next[deletedUserId];
+            return next;
+          });
+          if (selectedFriendRef.current?.id === deletedUserId) {
+            setSelectedFriend(null);
+            setMessages([]);
+            setShowEmojiPicker(false);
+            setShowGifPicker(false);
+            onNotify('Account Removed', 'This user deleted their Aether Account.', 'friend');
+          }
+          setParties((prev) =>
+            prev.map((g) => ({
+              ...g,
+              members: g.members.filter((m) => m.id !== deletedUserId),
+            })),
+          );
+          setSelectedParty((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  members: prev.members.filter((m) => m.id !== deletedUserId),
+                }
+              : null,
+          );
+        },
+      },
+      'overlay-chat-profiles',
+    );
+  }, [cloudReady, onNotify]);
+
+  // Load 1-on-1 history + dual Realtime (Broadcast + postgres_changes) + 2500ms active-chat sync safety net
+  useEffect(() => {
+    if (!cloudReady || !activeFriendId) {
       setMessages([]);
       return;
     }
-    fetchEphemeralMessages(currentUser.id, selectedFriend.id).then(setMessages);
-  }, [cloudReady, currentUser.id, selectedFriend]);
 
-  // Live Supabase Realtime subscription ('chat-live')
-  useEffect(() => {
-    if (!cloudReady) return;
-    return subscribeToChatMessages(currentUser.id, 'chat-live', {
-      onInsert: (msg) => {
-        const active = selectedFriendRef.current;
-        const belongsToOpenChat =
-          active &&
-          ((msg.senderId === active.id && msg.recipientId === currentUser.id) ||
-            (msg.senderId === currentUser.id && msg.recipientId === active.id));
+    let cancelled = false;
+    let syncInFlight = false;
+    const friendId = activeFriendId;
 
-        if (belongsToOpenChat) {
-          setMessages((prev) => appendUniqueMessage(prev, msg));
-          if (msg.senderId === active.id) {
-            onClearUnreadRef.current?.(active.id);
+    const runSyncFetch = async (initialLoad: boolean) => {
+      if (syncInFlight || cancelled) return;
+      syncInFlight = true;
+      try {
+        const fetched = await fetchEphemeralMessages(currentUser.id, friendId);
+        if (cancelled) return;
+        let shouldScroll = initialLoad;
+        let clearedUnread = false;
+
+        setMessages((prev) => {
+          const { next, changed, hasNewMessages } = mergeSyncedDirectMessages(
+            prev,
+            fetched,
+            currentUser.id,
+            friendId,
+          );
+          if (hasNewMessages) {
+            shouldScroll = true;
+            clearedUnread = next.some(
+              (m) => m.senderId === friendId && !prev.some((p) => p.id === m.id),
+            );
           }
-          return;
-        }
+          return changed ? next : prev;
+        });
 
-        if (msg.recipientId === currentUser.id && msg.senderId !== currentUser.id) {
-          setLocalUnread((prev) => ({
-            ...prev,
-            [msg.senderId]: (prev[msg.senderId] || 0) + 1,
-          }));
+        if (clearedUnread) {
+          onClearUnreadRef.current?.(friendId);
         }
+        if (shouldScroll) {
+          scrollToBottom();
+        }
+      } finally {
+        syncInFlight = false;
+      }
+    };
+
+    void runSyncFetch(true);
+
+    const unsubscribeRoom = subscribeToChatRoom(
+      currentUser.id,
+      friendId,
+      getDmChannelName(currentUser.id, friendId),
+      {
+        onInsert: (msg) => {
+          if (cancelled) return;
+          let added = false;
+          setMessages((prev) => {
+            const next = mergeDirectInsert(prev, msg);
+            added = next !== prev;
+            return next;
+          });
+          if (msg.senderId === friendId) {
+            onClearUnreadRef.current?.(friendId);
+          }
+          if (added) {
+            scrollToBottom();
+          }
+        },
+        onUpdate: (msg) => {
+          if (cancelled) return;
+          setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+        },
+      },
+    );
+
+    const syncIntervalId = window.setInterval(() => {
+      void runSyncFetch(false);
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(syncIntervalId);
+      unsubscribeRoom();
+    };
+  }, [cloudReady, currentUser.id, activeFriendId]);
+
+  // Load Party history + Realtime room subscription
+  useEffect(() => {
+    if (!cloudReady || !activePartyId) {
+      setPartyMessages([]);
+      return;
+    }
+
+    let cancelled = false;
+    const groupId = activePartyId;
+
+    fetchPartyMessages(groupId).then((fetched) => {
+      if (cancelled) return;
+      setPartyMessages(fetched);
+      scrollToBottom();
+    });
+
+    const unsubParty = subscribeToPartyRoom(groupId, `overlay-party-${groupId}`, {
+      onInsert: (msg) => {
+        if (cancelled) return;
+        setPartyMessages((prev) => mergePartyInsert(prev, msg));
+        scrollToBottom();
       },
       onUpdate: (msg) => {
-        const active = selectedFriendRef.current;
-        const belongsToOpenChat =
-          active &&
-          ((msg.senderId === active.id && msg.recipientId === currentUser.id) ||
-            (msg.senderId === currentUser.id && msg.recipientId === active.id));
-        if (!belongsToOpenChat) return;
-        setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+        if (cancelled) return;
+        setPartyMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
       },
     });
-  }, [cloudReady, currentUser.id]);
 
-  // Smooth auto-scroll when conversation loads or new messages arrive
+    return () => {
+      cancelled = true;
+      unsubParty();
+    };
+  }, [cloudReady, activePartyId]);
+
+  // Fallback unread listener when rendered standalone
   useEffect(() => {
-    if (!selectedFriend) return;
+    if (!cloudReady || unreadByFriend) return;
+    return subscribeToChatMessages(currentUser.id, 'chat-live-unread', {
+      onInsert: (msg) => {
+        const active = selectedFriendRef.current;
+        if (msg.recipientId === currentUser.id && msg.senderId !== currentUser.id) {
+          if (!active || active.id !== msg.senderId) {
+            setLocalUnread((prev) => ({
+              ...prev,
+              [msg.senderId]: (prev[msg.senderId] || 0) + 1,
+            }));
+          }
+        }
+      },
+    });
+  }, [cloudReady, currentUser.id, unreadByFriend]);
+
+  const lastDirectMessageId = messages[messages.length - 1]?.id ?? null;
+  const lastPartyMessageId = partyMessages[partyMessages.length - 1]?.id ?? null;
+
+  useEffect(() => {
+    if (!activeFriendId && !activePartyId) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, selectedFriend]);
+  }, [activeFriendId, activePartyId, lastDirectMessageId, lastPartyMessageId]);
+
+  const visibleDirectMessages = useMemo(
+    () => messages.filter((m) => !hiddenIds.has(m.id)),
+    [hiddenIds, messages],
+  );
+  const visiblePartyMessages = useMemo(
+    () => partyMessages.filter((m) => !hiddenIds.has(m.id)),
+    [hiddenIds, partyMessages],
+  );
 
   const handleSearchUsers = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -172,7 +545,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     try {
       await sendFriendInvite(currentUser.id, targetId);
       onNotify('Friend Request Sent', 'Invitation delivered.', 'friend');
-      refreshFriends();
+      refreshFriendsAndParties();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to send invite.');
     }
@@ -185,13 +558,33 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       accept ? 'You can now chat and share overlay screenshots.' : 'Invite removed.',
       'friend',
     );
-    refreshFriends();
+    refreshFriendsAndParties();
+  };
+
+  const handleCreateParty = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloudReady || !partyNameInput.trim()) return;
+    try {
+      const created = await createPartyGroup(
+        partyNameInput,
+        currentUser.id,
+        partySelectedIds,
+      );
+      setParties((prev) => [created, ...prev]);
+      setPartyNameInput('');
+      setPartySelectedIds([]);
+      setShowPartyCreator(false);
+      setSelectedFriend(null);
+      setSelectedParty(created);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to create party.');
+    }
   };
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorBanner(null);
-    if (!selectedFriend || !draftMsg.trim()) return;
+    if ((!selectedFriend && !selectedParty) || !draftMsg.trim()) return;
 
     if (containsExternalUrl(draftMsg)) {
       setErrorBanner(
@@ -208,6 +601,55 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
 
     if (!cloudReady) return;
+    const rawDraft = draftMsg;
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setDraftMsg('');
+    setShowEmojiPicker(false);
+
+    if (selectedParty) {
+      const optimistic: PartyMessage = {
+        id: tempId,
+        groupId: selectedParty.id,
+        senderId: currentUser.id,
+        body: safety.sanitizedText,
+        messageType: 'text',
+        reactions: {},
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      setPartyMessages((prev) => [...prev, optimistic]);
+      scrollToBottom();
+      try {
+        const sent = await sendPartyMessage({
+          groupId: selectedParty.id,
+          senderId: currentUser.id,
+          body: safety.sanitizedText,
+          messageType: 'text',
+        });
+        setPartyMessages((prev) => reconcileOptimistic(prev, tempId, sent));
+      } catch (err) {
+        setPartyMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setDraftMsg((prev) => prev || rawDraft);
+        setErrorBanner(err instanceof Error ? err.message : 'Unable to send message.');
+      }
+      return;
+    }
+
+    if (!selectedFriend) return;
+    const optimistic: ChatMessage = {
+      id: tempId,
+      senderId: currentUser.id,
+      recipientId: selectedFriend.id,
+      body: safety.sanitizedText,
+      messageType: 'text',
+      reactions: {},
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+
+    setMessages((prev) => [...prev, optimistic]);
+    scrollToBottom();
+
     try {
       const sent = await sendModeratedChatMessage({
         senderId: currentUser.id,
@@ -215,17 +657,65 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         body: safety.sanitizedText,
         messageType: 'text',
       });
-      setMessages((prev) => appendUniqueMessage(prev, sent));
-      setDraftMsg('');
-      setShowEmojiPicker(false);
+      setMessages((prev) => reconcileOptimistic(prev, tempId, sent));
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setDraftMsg((prev) => prev || rawDraft);
       setErrorBanner(err instanceof Error ? err.message : 'Unable to send message.');
     }
   };
 
   const handleSendGif = async (gifUrl: string, title: string) => {
-    if (!selectedFriend || !cloudReady) return;
+    if ((!selectedFriend && !selectedParty) || !cloudReady) return;
     setShowGifPicker(false);
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+    if (selectedParty) {
+      const optimistic: PartyMessage = {
+        id: tempId,
+        groupId: selectedParty.id,
+        senderId: currentUser.id,
+        body: title,
+        messageType: 'gif',
+        mediaUrl: gifUrl,
+        reactions: {},
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      setPartyMessages((prev) => [...prev, optimistic]);
+      scrollToBottom();
+      try {
+        const sent = await sendPartyMessage({
+          groupId: selectedParty.id,
+          senderId: currentUser.id,
+          body: title,
+          messageType: 'gif',
+          mediaUrl: gifUrl,
+        });
+        setPartyMessages((prev) => reconcileOptimistic(prev, tempId, sent));
+      } catch (err) {
+        setPartyMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setErrorBanner(err instanceof Error ? err.message : 'GIF blocked.');
+      }
+      return;
+    }
+
+    if (!selectedFriend) return;
+    const optimistic: ChatMessage = {
+      id: tempId,
+      senderId: currentUser.id,
+      recipientId: selectedFriend.id,
+      body: title,
+      messageType: 'gif',
+      mediaUrl: gifUrl,
+      reactions: {},
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+
+    setMessages((prev) => [...prev, optimistic]);
+    scrollToBottom();
+
     try {
       const sent = await sendModeratedChatMessage({
         senderId: currentUser.id,
@@ -234,46 +724,125 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         messageType: 'gif',
         mediaUrl: gifUrl,
       });
-      setMessages((prev) => appendUniqueMessage(prev, sent));
+      setMessages((prev) => reconcileOptimistic(prev, tempId, sent));
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       setErrorBanner(err instanceof Error ? err.message : 'GIF blocked.');
     }
   };
 
   const handleSendOverlayScreenshot = async () => {
-    if (!selectedFriend) return;
+    if (!selectedFriend && !selectedParty) return;
+    let tempId = '';
     try {
       const shot = await captureScreenshotDataUrl();
       onNotify('Screenshot Captured', 'Sending in-game capture...', 'screenshot');
-      if (cloudReady) {
-        const sent = await sendModeratedChatMessage({
+      if (!cloudReady) return;
+      tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      if (selectedParty) {
+        const optimistic: PartyMessage = {
+          id: tempId,
+          groupId: selectedParty.id,
           senderId: currentUser.id,
-          recipientId: selectedFriend.id,
+          body: 'In-game screenshot',
+          messageType: 'screenshot',
+          mediaUrl: shot.dataUrl,
+          reactions: {},
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        };
+        setPartyMessages((prev) => [...prev, optimistic]);
+        scrollToBottom();
+        const sent = await sendPartyMessage({
+          groupId: selectedParty.id,
+          senderId: currentUser.id,
           body: 'In-game screenshot',
           messageType: 'screenshot',
           screenshotDataUrl: shot.dataUrl,
         });
-        setMessages((prev) => appendUniqueMessage(prev, sent));
+        setPartyMessages((prev) => reconcileOptimistic(prev, tempId, sent));
+        return;
       }
+
+      if (!selectedFriend) return;
+      const optimistic: ChatMessage = {
+        id: tempId,
+        senderId: currentUser.id,
+        recipientId: selectedFriend.id,
+        body: 'In-game screenshot',
+        messageType: 'screenshot',
+        mediaUrl: shot.dataUrl,
+        reactions: {},
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      };
+      setMessages((prev) => [...prev, optimistic]);
+      scrollToBottom();
+
+      const sent = await sendModeratedChatMessage({
+        senderId: currentUser.id,
+        recipientId: selectedFriend.id,
+        body: 'In-game screenshot',
+        messageType: 'screenshot',
+        screenshotDataUrl: shot.dataUrl,
+      });
+      setMessages((prev) => reconcileOptimistic(prev, tempId, sent));
     } catch (err) {
+      if (tempId) {
+        setMessages((prev) => prev.filter((m) => m.id !== tempId));
+        setPartyMessages((prev) => prev.filter((m) => m.id !== tempId));
+      }
       setErrorBanner(err instanceof Error ? err.message : 'Screenshot capture failed.');
     }
-  };
-
-  const handleReaction = async (msg: ChatMessage, emoji: string) => {
-    if (!cloudReady) return;
-    const next = await toggleChatReaction(msg.id, currentUser.id, emoji, msg.reactions);
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msg.id ? { ...m, reactions: next } : m)),
-    );
   };
 
   const pendingIncoming = friends.filter((f) => f.relationStatus === 'pending_incoming');
   const acceptedFriends = friends.filter((f) => f.relationStatus === 'accepted');
 
+  const renderAvatarCircle = (u: UserProfile) => {
+    const speaking = Boolean(voice.speakingMap[u.id]);
+    return (
+      <div
+        className={`relative w-8 h-8 rounded-full overflow-hidden bg-[#06080D] shrink-0 flex items-center justify-center ${
+          speaking
+            ? 'ring-2 ring-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+            : 'border border-white/20'
+        }`}
+      >
+        {u.avatarUrl ? (
+          u.avatarIsVideo ? (
+            <video
+              src={u.avatarUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <img
+              src={u.avatarUrl}
+              alt={u.username}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          )
+        ) : (
+          <span
+            className="w-full h-full flex items-center justify-center text-xs font-bold text-white"
+            style={{ backgroundColor: `${u.accentColor || '#3B82F6'}44` }}
+          >
+            {u.username.slice(0, 1).toUpperCase()}
+          </span>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="h-full grid grid-cols-1 md:grid-cols-12 gap-4 min-h-[420px]">
-      {/* Left Sidebar: Friend Search & Live Status */}
+      {/* Left Sidebar: Friend Search, Party Groups & Live Status */}
       <div className="md:col-span-4 flex flex-col gap-3 border-r border-white/10 pr-0 md:pr-4">
         {!cloudReady && (
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 leading-relaxed">
@@ -374,77 +943,269 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           </div>
         )}
 
-        {/* Accepted Friends */}
-        <div className="flex-1 overflow-y-auto launcher-scroll space-y-1.5">
-          <p className="text-[11px] uppercase tracking-wider text-slate-400">
-            Friends ({acceptedFriends.length})
-          </p>
-          {acceptedFriends.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 space-y-1.5">
-              <Users className="w-6 h-6 mx-auto text-slate-600" />
-              <p>No friends added yet</p>
+        {/* Friends + Party Groups Scroll List */}
+        <div className="flex-1 overflow-y-auto launcher-scroll space-y-3">
+          <div className="space-y-1.5">
+            <p className="text-[11px] uppercase tracking-wider text-slate-400">
+              Friends ({acceptedFriends.length})
+            </p>
+            {acceptedFriends.length === 0 ? (
+              <div className="py-5 text-center text-xs text-slate-500 space-y-1">
+                <Users className="w-5 h-5 mx-auto text-slate-600" />
+                <p>No friends added yet</p>
+              </div>
+            ) : (
+              acceptedFriends.map((f) => {
+                const active = selectedFriend?.id === f.profile.id && !selectedParty;
+                const unreadCount =
+                  unreadByFriend?.[f.profile.id] ?? localUnread[f.profile.id] ?? 0;
+                return (
+                  <div
+                    key={f.friendshipId}
+                    className={`flex items-center gap-1 p-1.5 rounded-xl border transition-colors ${
+                      active
+                        ? 'bg-white/15 border-white/30'
+                        : 'bg-black/30 border-white/10 hover:border-white/20'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      data-friend-id={f.profile.id}
+                      onClick={() => {
+                        setSelectedParty(null);
+                        setSelectedFriend(f.profile);
+                      }}
+                      className="flex-1 min-w-0 text-left p-0.5 flex items-center gap-2"
+                    >
+                      {renderAvatarCircle(f.profile)}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-semibold text-white truncate">
+                          {f.profile.username}{' '}
+                          <span className="font-mono text-slate-400">
+                            {f.profile.tagCode}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {f.profile.status === 'in_game' && f.profile.currentGame
+                            ? `Playing ${f.profile.currentGame}`
+                            : f.profile.status === 'online'
+                              ? 'Online'
+                              : 'Offline'}
+                        </p>
+                      </div>
+                      {unreadCount > 0 && (
+                        <span className="min-w-5 h-5 px-1.5 rounded-full bg-sky-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
+                          {unreadCount > 99 ? '99+' : unreadCount}
+                        </span>
+                      )}
+                    </button>
+                    {onStartVoiceCall && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => onStartVoiceCall(f.profile)}
+                        title={`Voice Call ${f.profile.username}`}
+                        aria-label={`Voice Call ${f.profile.username}`}
+                        className="shrink-0 p-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/25 border border-emerald-400/25 text-emerald-200 transition-colors"
+                      >
+                        <Phone className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {onViewFriendProfile && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => onViewFriendProfile(f.profile)}
+                        title={`View ${f.profile.username}'s Profile`}
+                        aria-label={`View ${f.profile.username} profile`}
+                        className="shrink-0 p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white transition-colors"
+                      >
+                        <User className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Party Groups Section */}
+          <div className="space-y-1.5 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between">
+              <p className="text-[11px] uppercase tracking-wider text-slate-400">
+                Party Groups ({parties.length})
+              </p>
+              <button
+                type="button"
+                disabled={!cloudReady}
+                onClick={() => setShowPartyCreator((s) => !s)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white"
+              >
+                <Plus className="w-3 h-3" />
+                <span>New</span>
+              </button>
             </div>
-          ) : (
-            acceptedFriends.map((f) => {
-              const active = selectedFriend?.id === f.profile.id;
-              const unreadCount =
-                unreadByFriend?.[f.profile.id] ?? localUnread[f.profile.id] ?? 0;
-              return (
+
+            {showPartyCreator && (
+              <form
+                onSubmit={handleCreateParty}
+                className="p-2.5 rounded-xl bg-black/50 border border-white/15 space-y-2"
+              >
+                <input
+                  type="text"
+                  value={partyNameInput}
+                  onChange={(e) => setPartyNameInput(e.target.value)}
+                  placeholder="Party name..."
+                  maxLength={40}
+                  className="w-full bg-[#06080D] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                />
+                {acceptedFriends.map((f) => {
+                  const checked = partySelectedIds.includes(f.profile.id);
+                  return (
+                    <button
+                      key={`ov-p-${f.profile.id}`}
+                      type="button"
+                      onClick={() =>
+                        setPartySelectedIds((prev) =>
+                          checked
+                            ? prev.filter((id) => id !== f.profile.id)
+                            : [...prev, f.profile.id],
+                        )
+                      }
+                      className={`w-full flex items-center justify-between px-2 py-1 rounded-md border text-[11px] ${
+                        checked
+                          ? 'bg-sky-500/20 border-sky-400/45 text-white'
+                          : 'bg-[#06080D] border-white/10 text-slate-300'
+                      }`}
+                    >
+                      <span className="truncate">{f.profile.username}</span>
+                      {checked && <Check className="w-3 h-3 text-sky-300" />}
+                    </button>
+                  );
+                })}
                 <button
-                  key={f.friendshipId}
-                  type="button"
-                  onClick={() => setSelectedFriend(f.profile)}
-                  className={`w-full text-left p-2.5 rounded-xl border transition-colors flex items-center justify-between gap-2 ${
+                  type="submit"
+                  disabled={partyNameInput.trim().length < 2}
+                  className="w-full py-1.5 rounded-lg bg-white text-[#06080D] text-[11px] font-semibold disabled:opacity-45"
+                >
+                  Create Party
+                </button>
+              </form>
+            )}
+
+            {parties.map((g) => {
+              const active = selectedParty?.id === g.id;
+              return (
+                <div
+                  key={g.id}
+                  className={`flex items-center gap-1 p-1.5 rounded-xl border transition-colors ${
                     active
                       ? 'bg-white/15 border-white/30'
                       : 'bg-black/30 border-white/10 hover:border-white/20'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-white truncate">
-                      {f.profile.username}{' '}
-                      <span className="font-mono text-slate-400">{f.profile.tagCode}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedFriend(null);
+                      setSelectedParty(g);
+                    }}
+                    className="flex-1 min-w-0 text-left p-1"
+                  >
+                    <p className="text-xs font-semibold text-white truncate">{g.name}</p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {g.members.length} members
                     </p>
-                    <p className="text-[11px] text-slate-400 truncate">
-                      {f.profile.status === 'in_game' && f.profile.currentGame
-                        ? `Playing ${f.profile.currentGame}`
-                        : f.profile.status === 'online'
-                          ? 'Online'
-                          : 'Offline'}
-                    </p>
-                  </div>
-                  {unreadCount > 0 && (
-                    <span className="min-w-5 h-5 px-1.5 rounded-full bg-sky-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums shrink-0">
-                      {unreadCount > 99 ? '99+' : unreadCount}
-                    </span>
+                  </button>
+                  {onJoinPartyVoice && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => onJoinPartyVoice(g)}
+                      title={`Join ${g.name} Voice`}
+                      className="shrink-0 p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 border border-emerald-400/30 text-emerald-200"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                    </button>
                   )}
-                </button>
+                </div>
               );
-            })
-          )}
+            })}
+          </div>
         </div>
       </div>
 
       {/* Right Column: Moderated 24h Ephemeral Chat */}
       <div className="md:col-span-8 flex flex-col justify-between gap-3">
-        {selectedFriend ? (
+        {selectedFriend || selectedParty ? (
           <>
-            <div className="flex items-center justify-between pb-2.5 border-b border-white/10">
-              <div>
-                <p className="text-sm font-semibold text-white">
-                  {selectedFriend.username}{' '}
-                  <span className="font-mono text-xs text-slate-400">
-                    {selectedFriend.tagCode}
-                  </span>
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white truncate">
+                  {selectedParty ? selectedParty.name : selectedFriend?.username}{' '}
+                  {selectedFriend && (
+                    <span className="font-mono text-xs text-slate-400">
+                      {selectedFriend.tagCode}
+                    </span>
+                  )}
                 </p>
-                <p className="text-[11px] text-slate-400">
-                  Messages & screenshots auto-delete permanently after 24 hours
+                <p className="text-[11px] text-slate-400 truncate">
+                  Messages &amp; screenshots auto-delete permanently after 24 hours
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
-                <ShieldAlert className="w-3.5 h-3.5" />
-                <span>Safety Protected</span>
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedFriend && onStartVoiceCall && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => onStartVoiceCall(selectedFriend)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Voice Call</span>
+                  </button>
+                )}
+                {selectedParty && onJoinPartyVoice && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => onJoinPartyVoice(selectedParty)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-medium text-emerald-100 transition-colors"
+                  >
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>Join Voice</span>
+                  </button>
+                )}
+                {selectedParty && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await leavePartyGroup(selectedParty.id, currentUser.id);
+                      setParties((prev) => prev.filter((p) => p.id !== selectedParty.id));
+                      setSelectedParty(null);
+                    }}
+                    title="Leave Party"
+                    className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                {selectedFriend && onViewFriendProfile && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => onViewFriendProfile(selectedFriend)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-medium text-white transition-colors"
+                  >
+                    <User className="w-3.5 h-3.5 text-sky-300" />
+                    <span>View Profile</span>
+                  </button>
+                )}
+                <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Safety Protected</span>
+                </span>
+              </div>
             </div>
 
             {errorBanner && (
@@ -461,12 +1222,130 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             )}
 
             <div className="flex-1 overflow-y-auto launcher-scroll space-y-3 pr-1 max-h-72">
-              {messages.length === 0 ? (
+              {(selectedParty ? visiblePartyMessages : visibleDirectMessages).length === 0 ? (
                 <p className="text-xs text-slate-500 text-center py-10">
                   Start a conversation. Messages expire in 24h.
                 </p>
+              ) : selectedParty ? (
+                visiblePartyMessages.map((m) => {
+                  const mine = m.senderId === currentUser.id;
+                  const senderProf =
+                    selectedParty.members.find((mem) => mem.id === m.senderId) ||
+                    (mine ? currentUser : undefined);
+                  return (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
+                    >
+                      {!mine && senderProf && (
+                        <span className="text-[10px] font-semibold text-slate-400 mb-0.5 px-1">
+                          {senderProf.username}
+                        </span>
+                      )}
+                      <div
+                        className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs space-y-2 ${
+                          m.isRetracted
+                            ? 'bg-white/5 border border-white/10 text-slate-400 italic'
+                            : mine
+                              ? 'bg-blue-600/35 border border-blue-400/30 text-white'
+                              : 'bg-white/10 border border-white/10 text-slate-100'
+                        }`}
+                      >
+                        {m.isRetracted ? (
+                          <p>🚫 Message retracted</p>
+                        ) : (
+                          <>
+                            {m.messageType === 'gif' && m.mediaUrl && (
+                              <SmartGifImage
+                                src={m.mediaUrl}
+                                alt={m.body}
+                                className="rounded-xl max-h-44 object-cover"
+                              />
+                            )}
+                            {m.messageType === 'screenshot' && m.mediaUrl && (
+                              <img
+                                src={m.mediaUrl}
+                                alt={m.body}
+                                referrerPolicy="no-referrer"
+                                className="rounded-xl max-h-44 object-cover"
+                              />
+                            )}
+                            {m.body && (
+                              <p className="leading-relaxed break-words">{m.body}</p>
+                            )}
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 mt-1">
+                        {!m.isRetracted &&
+                          ['👍', '❤️', '🔥'].map((em) => {
+                            const count = m.reactions?.[em]?.length || 0;
+                            return (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={async () => {
+                                  const next = await togglePartyReaction(
+                                    m.id,
+                                    currentUser.id,
+                                    em,
+                                    m.reactions,
+                                  );
+                                  setPartyMessages((prev) =>
+                                    prev.map((item) =>
+                                      item.id === m.id
+                                        ? { ...item, reactions: next }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
+                                  count > 0
+                                    ? 'bg-white/15 text-white'
+                                    : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
+                                }`}
+                              >
+                                {em} {count > 0 ? count : ''}
+                              </button>
+                            );
+                          })}
+                        {mine && !m.isRetracted && !m.id.startsWith('temp-') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setPartyMessages((prev) =>
+                                prev.map((it) =>
+                                  it.id === m.id
+                                    ? { ...it, isRetracted: true, body: '', mediaUrl: undefined }
+                                    : it,
+                                ),
+                              );
+                              await retractPartyMessage(m.id, m.storagePath);
+                            }}
+                            title="Retract for everyone"
+                            className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-400 hover:text-amber-300 hover:bg-white/5 inline-flex items-center gap-0.5"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Unsend</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHiddenIds(hideMessageForUser(currentUser.id, m.id))
+                          }
+                          title="Delete for Me"
+                          className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-500 hover:text-rose-300 hover:bg-white/5"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
               ) : (
-                messages.map((m) => {
+                visibleDirectMessages.map((m) => {
                   const mine = m.senderId === currentUser.id;
                   return (
                     <div
@@ -475,41 +1354,102 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     >
                       <div
                         className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs space-y-2 ${
-                          mine
-                            ? 'bg-blue-600/35 border border-blue-400/30 text-white'
-                            : 'bg-white/10 border border-white/10 text-slate-100'
+                          m.isRetracted
+                            ? 'bg-white/5 border border-white/10 text-slate-400 italic'
+                            : mine
+                              ? 'bg-blue-600/35 border border-blue-400/30 text-white'
+                              : 'bg-white/10 border border-white/10 text-slate-100'
                         }`}
                       >
-                        {(m.messageType === 'gif' || m.messageType === 'screenshot') &&
-                          m.mediaUrl && (
-                            <img
-                              src={m.mediaUrl}
-                              alt={m.body}
-                              referrerPolicy="no-referrer"
-                              className="rounded-xl max-h-44 object-cover"
-                            />
-                          )}
-                        {m.body && <p className="leading-relaxed break-words">{m.body}</p>}
+                        {m.isRetracted ? (
+                          <p>🚫 Message retracted</p>
+                        ) : (
+                          <>
+                            {m.messageType === 'gif' && m.mediaUrl && (
+                              <SmartGifImage
+                                src={m.mediaUrl}
+                                alt={m.body}
+                                className="rounded-xl max-h-44 object-cover"
+                              />
+                            )}
+                            {m.messageType === 'screenshot' && m.mediaUrl && (
+                              <img
+                                src={m.mediaUrl}
+                                alt={m.body}
+                                referrerPolicy="no-referrer"
+                                className="rounded-xl max-h-44 object-cover"
+                              />
+                            )}
+                            {m.body && (
+                              <p className="leading-relaxed break-words">{m.body}</p>
+                            )}
+                          </>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 mt-1">
-                        {['👍', '❤️', '🔥'].map((em) => {
-                          const count = m.reactions?.[em]?.length || 0;
-                          return (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => handleReaction(m, em)}
-                              className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
-                                count > 0
-                                  ? 'bg-white/15 text-white'
-                                  : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
-                              }`}
-                            >
-                              {em} {count > 0 ? count : ''}
-                            </button>
-                          );
-                        })}
+                        {!m.isRetracted &&
+                          ['👍', '❤️', '🔥'].map((em) => {
+                            const count = m.reactions?.[em]?.length || 0;
+                            return (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={async () => {
+                                  const next = await toggleChatReaction(
+                                    m.id,
+                                    currentUser.id,
+                                    em,
+                                    m.reactions,
+                                  );
+                                  setMessages((prev) =>
+                                    prev.map((item) =>
+                                      item.id === m.id
+                                        ? { ...item, reactions: next }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
+                                  count > 0
+                                    ? 'bg-white/15 text-white'
+                                    : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
+                                }`}
+                              >
+                                {em} {count > 0 ? count : ''}
+                              </button>
+                            );
+                          })}
+                        {mine && !m.isRetracted && !m.id.startsWith('temp-') && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setMessages((prev) =>
+                                prev.map((it) =>
+                                  it.id === m.id
+                                    ? { ...it, isRetracted: true, body: '', mediaUrl: undefined }
+                                    : it,
+                                ),
+                              );
+                              await retractChatMessage(m.id, m.storagePath);
+                            }}
+                            title="Retract for everyone"
+                            className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-400 hover:text-amber-300 hover:bg-white/5 inline-flex items-center gap-0.5"
+                          >
+                            <RotateCcw className="w-2.5 h-2.5" />
+                            <span>Unsend</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHiddenIds(hideMessageForUser(currentUser.id, m.id))
+                          }
+                          title="Delete for Me"
+                          className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-500 hover:text-rose-300 hover:bg-white/5"
+                        >
+                          <Trash2 className="w-2.5 h-2.5" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -519,41 +1459,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             </div>
 
             {showEmojiPicker && (
-              <div className="p-2.5 rounded-xl bg-black/60 border border-white/15 flex flex-wrap gap-1.5">
-                {SAFE_EMOJIS.map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => setDraftMsg((prev) => `${prev}${em}`)}
-                    className="w-8 h-8 rounded-lg hover:bg-white/15 text-base"
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
+              <SearchableEmojiPicker
+                onSelectEmoji={(em) => setDraftMsg((prev) => `${prev}${em}`)}
+              />
             )}
 
             {showGifPicker && (
-              <div className="p-2.5 rounded-xl bg-black/60 border border-white/15 grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {SAFE_PG_GIFS.map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    onClick={() => handleSendGif(g.url, g.title)}
-                    className="rounded-lg overflow-hidden border border-white/10 hover:border-white/40 text-left"
-                  >
-                    <img
-                      src={g.url}
-                      alt={g.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-16 object-cover"
-                    />
-                    <p className="px-2 py-1 text-[10px] text-slate-200 truncate">
-                      {g.title}
-                    </p>
-                  </button>
-                ))}
-              </div>
+              <SearchableGifPicker
+                columns={4}
+                onSelectGif={(url, title) => handleSendGif(url, title)}
+              />
             )}
 
             <form onSubmit={handleSendText} className="flex items-center gap-2 pt-1">
@@ -613,7 +1528,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         ) : (
           <div className="h-full flex flex-col items-center justify-center text-center py-12 space-y-2">
             <Users className="w-8 h-8 text-slate-500" />
-            <p className="text-sm font-medium text-slate-200">Select a Friend to Chat</p>
+            <p className="text-sm font-medium text-slate-200">
+              Select a Friend or Party to Chat
+            </p>
             <p className="text-xs text-slate-400 max-w-sm">
               Zero-tolerance child safety filters and 24-hour automatic deletion protect
               every conversation.

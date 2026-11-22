@@ -93,7 +93,7 @@ async function downloadImageToArtwork(imageUrl, prefix) {
     return '';
   }
 
-  return `media://artwork/${fileName}`;
+  return `media://artwork/${fileName}?t=${Date.now()}`;
 }
 
 async function resolveSteamGridGameId(title, steamAppId, apiKey) {
@@ -191,6 +191,8 @@ async function fetchGameArtwork({ title, steamAppId, apiKey }) {
     return {
       ok: true,
       coverUrl,
+      cover: coverUrl,
+      boxArt: coverUrl,
       heroUrl,
     };
   } catch (err) {

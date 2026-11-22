@@ -1,9 +1,9 @@
 import { ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from './themes';
 
-// Soothing PlayStation 4 & PlayStation 5 Procedural Web Audio Engine
-// Engineered for ear comfort: warm stereo reverb, sine/triangle pads, < 2.2kHz low-pass cutoff,
-// gentle envelopes, and 40% default master volume.
+// Soothing PlayStation 4 & PlayStation 5 Audio Engine
+// Supports crystal-clear looping custom .mp3/.wav/.ogg music with smooth fade-in/fade-out
+// alongside procedural < 2.2kHz stereo reverb ambient pads & console UI chimes.
 
 class ConsoleAudioEngine {
   private ctx: AudioContext | null = null;
@@ -20,7 +20,8 @@ class ConsoleAudioEngine {
   private welcomeCustomAudioUrl = '';
   private activeAudioElUrl = '';
   private customAudioEl: HTMLAudioElement | null = null;
-  private customSourceNode: MediaElementAudioSourceNode | null = null;
+  private fadeRafId: number | null = null;
+  private retryGestureBound = false;
 
   private padOscillators: OscillatorNode[] = [];
   private loopTimer: number | null = null;
@@ -43,7 +44,7 @@ class ConsoleAudioEngine {
       const master = ctx.createGain();
       master.gain.value = this.enabled && !this.inGameSuspended ? this.masterVolume : 0;
 
-      // Ear-comfort low-pass filter (< 2.2kHz) eliminating harsh highs
+      // Ear-comfort low-pass filter (< 2.2kHz) for procedural synths & soft UI chimes
       const lpf = ctx.createBiquadFilter();
       lpf.type = 'lowpass';
       lpf.frequency.value = 1950;
@@ -103,55 +104,179 @@ class ConsoleAudioEngine {
     return impulse;
   }
 
+  private getTargetCustomVolume(): number {
+    if (!this.enabled || this.inGameSuspended) return 0;
+    return Math.max(0, Math.min(1, this.masterVolume * 0.72));
+  }
+
+  private cancelFade() {
+    if (this.fadeRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(this.fadeRafId);
+      this.fadeRafId = null;
+    }
+  }
+
+  private fadeAudioElement(
+    el: HTMLAudioElement,
+    toVolume: number,
+    durationMs: number,
+    onDone?: () => void,
+  ) {
+    if (typeof window === 'undefined') {
+      el.volume = Math.max(0, Math.min(1, toVolume));
+      onDone?.();
+      return;
+    }
+    this.cancelFade();
+    const fromVolume = el.volume;
+    const target = Math.max(0, Math.min(1, toVolume));
+    if (durationMs <= 16 || Math.abs(target - fromVolume) < 0.005) {
+      el.volume = target;
+      onDone?.();
+      return;
+    }
+
+    const startTime = performance.now();
+    const tick = (now: number) => {
+      if (this.customAudioEl !== el && toVolume > 0) {
+        return;
+      }
+      const progress = Math.min(1, (now - startTime) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 2);
+      el.volume = Math.max(0, Math.min(1, fromVolume + (target - fromVolume) * eased));
+      if (progress < 1) {
+        this.fadeRafId = window.requestAnimationFrame(tick);
+      } else {
+        this.fadeRafId = null;
+        onDone?.();
+      }
+    };
+    this.fadeRafId = window.requestAnimationFrame(tick);
+  }
+
+  private bindAutoplayGestureRetry() {
+    if (this.retryGestureBound || typeof window === 'undefined') return;
+    this.retryGestureBound = true;
+    const retry = () => {
+      window.removeEventListener('pointerdown', retry, true);
+      window.removeEventListener('keydown', retry, true);
+      this.retryGestureBound = false;
+      this.unlockAndStart();
+    };
+    window.addEventListener('pointerdown', retry, { capture: true, once: true });
+    window.addEventListener('keydown', retry, { capture: true, once: true });
+  }
+
+  private stopAndDisposeCustomElement(fadeOutMs = 350) {
+    const oldEl = this.customAudioEl;
+    this.customAudioEl = null;
+    this.activeAudioElUrl = '';
+    this.cancelFade();
+    if (!oldEl) return;
+
+    if (fadeOutMs <= 0 || oldEl.paused || oldEl.volume <= 0.01 || typeof window === 'undefined') {
+      oldEl.pause();
+      oldEl.src = '';
+      return;
+    }
+
+    const startVol = oldEl.volume;
+    const startedAt = performance.now();
+    const stepOut = (now: number) => {
+      const p = Math.min(1, (now - startedAt) / fadeOutMs);
+      oldEl.volume = Math.max(0, startVol * (1 - p));
+      if (p < 1) {
+        window.requestAnimationFrame(stepOut);
+      } else {
+        oldEl.pause();
+        oldEl.src = '';
+      }
+    };
+    window.requestAnimationFrame(stepOut);
+  }
+
   private getActiveCustomAudioUrl(): string {
     return this.musicScene === 'welcome'
       ? this.welcomeCustomAudioUrl
       : this.customAudioUrl;
   }
 
-  private syncActiveMusicTrack(restartProceduralIfUnchanged = false) {
+  private startCustomAudioElement(url: string) {
+    if (typeof window === 'undefined') return;
+    const audio = new Audio(url);
+    audio.loop = true;
+    audio.preload = 'auto';
+    audio.volume = 0;
+
+    this.customAudioEl = audio;
+    this.activeAudioElUrl = url;
+
+    if (this.enabled && !this.inGameSuspended) {
+      const targetVol = this.getTargetCustomVolume();
+      audio
+        .play()
+        .then(() => {
+          if (this.customAudioEl === audio && this.enabled && !this.inGameSuspended) {
+            this.fadeAudioElement(audio, targetVol, 700);
+          }
+        })
+        .catch(() => {
+          // If Chromium blocks autoplay prior to user interaction, retry on first gesture
+          this.bindAutoplayGestureRetry();
+        });
+    }
+  }
+
+  private syncActiveMusicTrack(forceRestart = false) {
     const desiredUrl = this.getActiveCustomAudioUrl();
 
-    if (desiredUrl !== this.activeAudioElUrl) {
-      if (this.customAudioEl) {
-        this.customAudioEl.pause();
-        this.customAudioEl = null;
-        this.customSourceNode = null;
-      }
-      this.activeAudioElUrl = desiredUrl;
+    if (desiredUrl) {
+      // Custom .mp3/.wav/.ogg track active — ensure procedural synth loop is halted immediately
+      this.stopAmbientLoop();
 
-      if (desiredUrl) {
-        this.stopAmbientLoop();
-        const ctx = this.ensureContext();
-        if (ctx && this.musicGain) {
-          const audio = new Audio(desiredUrl);
-          audio.loop = true;
-          audio.crossOrigin = 'anonymous';
-          try {
-            const src = ctx.createMediaElementSource(audio);
-            src.connect(this.musicGain);
-            this.customSourceNode = src;
-          } catch {
-            audio.volume = this.masterVolume;
-          }
-          this.customAudioEl = audio;
-          if (this.enabled && !this.inGameSuspended) {
-            audio.play().catch(() => undefined);
-          }
-        }
+      if (forceRestart || desiredUrl !== this.activeAudioElUrl || !this.customAudioEl) {
+        this.stopAndDisposeCustomElement(260);
+        this.startCustomAudioElement(desiredUrl);
         return;
       }
-    }
 
-    if (desiredUrl) {
-      if (this.customAudioEl && this.enabled && !this.inGameSuspended && this.customAudioEl.paused) {
-        this.customAudioEl.play().catch(() => undefined);
+      if (this.customAudioEl) {
+        if (this.enabled && !this.inGameSuspended) {
+          const targetVol = this.getTargetCustomVolume();
+          if (this.customAudioEl.paused) {
+            this.customAudioEl.volume = 0;
+            this.customAudioEl
+              .play()
+              .then(() => {
+                if (this.customAudioEl && this.enabled && !this.inGameSuspended) {
+                  this.fadeAudioElement(this.customAudioEl, targetVol, 550);
+                }
+              })
+              .catch(() => {
+                this.bindAutoplayGestureRetry();
+              });
+          } else {
+            this.fadeAudioElement(this.customAudioEl, targetVol, 280);
+          }
+        } else if (!this.customAudioEl.paused) {
+          this.fadeAudioElement(this.customAudioEl, 0, 260, () => {
+            if (!this.enabled || this.inGameSuspended) {
+              this.customAudioEl?.pause();
+            }
+          });
+        }
       }
       return;
     }
 
-    if (this.enabled && !this.inGameSuspended && this.ctx) {
-      if (restartProceduralIfUnchanged) {
+    // Reverting to built-in PS4/PS5 procedural synth pads
+    if (this.customAudioEl || this.activeAudioElUrl) {
+      this.stopAndDisposeCustomElement(320);
+    }
+
+    if (this.enabled && !this.inGameSuspended) {
+      this.ensureContext();
+      if (forceRestart) {
         this.stopAmbientLoop();
       }
       this.startAmbientLoop();
@@ -160,10 +285,11 @@ class ConsoleAudioEngine {
 
   public unlockAndStart() {
     const ctx = this.ensureContext();
-    if (!ctx) return;
     if (!this.bootPlayed) {
       this.bootPlayed = true;
-      this.playWelcomeStartupChime();
+      if (ctx) {
+        this.playWelcomeStartupChime();
+      }
     }
     this.syncActiveMusicTrack();
   }
@@ -173,8 +299,12 @@ class ConsoleAudioEngine {
     this.syncMasterGain();
     if (!enabled) {
       this.stopAmbientLoop();
-      this.customAudioEl?.pause();
-    } else if (!this.inGameSuspended && this.ctx) {
+      if (this.customAudioEl && !this.customAudioEl.paused) {
+        this.fadeAudioElement(this.customAudioEl, 0, 240, () => {
+          if (!this.enabled) this.customAudioEl?.pause();
+        });
+      }
+    } else if (!this.inGameSuspended) {
       this.syncActiveMusicTrack();
     }
   }
@@ -182,6 +312,9 @@ class ConsoleAudioEngine {
   public setMasterVolume(vol: number) {
     this.masterVolume = Math.max(0, Math.min(1, vol));
     this.syncMasterGain();
+    if (this.customAudioEl && this.enabled && !this.inGameSuspended) {
+      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 140);
+    }
   }
 
   public setTheme(themeId: ThemeId) {
@@ -205,18 +338,24 @@ class ConsoleAudioEngine {
     this.syncActiveMusicTrack(true);
   }
 
-  public setCustomAudio(url: string) {
-    if (this.customAudioUrl === url) return;
+  public setCustomAudio(url: string, forcePlay = false) {
+    const changed = this.customAudioUrl !== url;
     this.customAudioUrl = url;
-    if (this.musicScene === 'dashboard') {
+    if (forcePlay) {
+      this.musicScene = 'dashboard';
+    }
+    if (this.musicScene === 'dashboard' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
     }
   }
 
-  public setWelcomeCustomAudio(url: string) {
-    if (this.welcomeCustomAudioUrl === url) return;
+  public setWelcomeCustomAudio(url: string, forcePlay = false) {
+    const changed = this.welcomeCustomAudioUrl !== url;
     this.welcomeCustomAudioUrl = url;
-    if (this.musicScene === 'welcome') {
+    if (forcePlay) {
+      this.musicScene = 'welcome';
+    }
+    if (this.musicScene === 'welcome' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
     }
   }
@@ -229,8 +368,10 @@ class ConsoleAudioEngine {
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(0, now, 0.25);
     }
-    if (this.customAudioEl) {
-      this.customAudioEl.pause();
+    if (this.customAudioEl && !this.customAudioEl.paused) {
+      this.fadeAudioElement(this.customAudioEl, 0, 380, () => {
+        if (this.inGameSuspended) this.customAudioEl?.pause();
+      });
     }
     window.setTimeout(() => {
       if (this.inGameSuspended && this.ctx?.state === 'running') {
@@ -242,14 +383,11 @@ class ConsoleAudioEngine {
   public resumeFromGame() {
     this.inGameSuspended = false;
     const ctx = this.ensureContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
+    if (ctx && ctx.state === 'suspended') {
       ctx.resume().catch(() => undefined);
     }
     this.syncMasterGain();
-    if (this.enabled && this.customAudioEl) {
-      this.customAudioEl.play().catch(() => undefined);
-    }
+    this.syncActiveMusicTrack();
   }
 
   private syncMasterGain() {
@@ -318,7 +456,15 @@ class ConsoleAudioEngine {
     // Subtle slow melodic Rhodes-style shimmer droplets every 3.6s
     let step = 0;
     const triggerDroplet = () => {
-      if (!this.enabled || this.inGameSuspended || !this.ctx || !this.musicGain) return;
+      if (
+        !this.enabled ||
+        this.inGameSuspended ||
+        !this.ctx ||
+        !this.musicGain ||
+        this.getActiveCustomAudioUrl()
+      ) {
+        return;
+      }
       const chord =
         this.musicScene === 'welcome'
           ? welcomeChord

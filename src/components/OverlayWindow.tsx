@@ -15,8 +15,10 @@ import { useController, useControllerScopeActions } from '../context/ControllerC
 import {
   LauncherNotification,
   LauncherSettings,
+  PartyGroup,
   SteamTrophyReport,
   UserProfile,
+  VoiceCallInvite,
 } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import { captureScreenshotDataUrl, isElectronRuntime } from '../utils/platformBridge';
@@ -24,6 +26,7 @@ import { ChatPanel } from './ChatPanel';
 import { ControllerGlyph } from './ControllerGlyph';
 import { DownloadPanel } from './DownloadPanel';
 import { OverlayBrowser } from './OverlayBrowser';
+import { VoicePartyBar } from './VoicePartyBar';
 
 type OverlayTab = 'chat' | 'screenshot' | 'browser' | 'downloads' | 'controls';
 
@@ -35,6 +38,12 @@ interface OverlayWindowProps {
   unreadByFriend?: Record<string, number>;
   onClearUnread?: (friendId: string) => void;
   onActiveFriendChange?: (friendId: string | null) => void;
+  onViewFriendProfile?: (friend: UserProfile) => void;
+  onStartVoiceCall?: (friend: UserProfile) => void;
+  onJoinPartyVoice?: (group: PartyGroup) => void;
+  incomingVoiceInvite?: VoiceCallInvite | null;
+  onAcceptVoiceInvite?: () => void;
+  onDeclineVoiceInvite?: () => void;
   onUpdateSettings: (partial: Partial<LauncherSettings>) => void;
   onClose: () => void;
   onNotify: (
@@ -60,6 +69,12 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
   unreadByFriend,
   onClearUnread,
   onActiveFriendChange,
+  onViewFriendProfile,
+  onStartVoiceCall,
+  onJoinPartyVoice,
+  incomingVoiceInvite = null,
+  onAcceptVoiceInvite,
+  onDeclineVoiceInvite,
   onUpdateSettings,
   onClose,
   onNotify,
@@ -88,6 +103,11 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
       onBack: onClose,
       onLb: () => stepTab(-1),
       onRb: () => stepTab(1),
+      onY: () => {
+        if (tab === 'chat') {
+          window.dispatchEvent(new CustomEvent('aetherplay-overlay-y'));
+        }
+      },
     },
     isOpen,
   );
@@ -221,13 +241,26 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
         </div>
 
         {/* Active Module Content — webview mounts ONLY when browser tab is selected */}
-        <div className="flex-1 overflow-y-auto launcher-scroll p-6">
+        <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-4">
+          {currentUser && onAcceptVoiceInvite && onDeclineVoiceInvite && (
+            <VoicePartyBar
+              compact
+              currentUser={currentUser}
+              incomingInvite={incomingVoiceInvite}
+              onAcceptInvite={onAcceptVoiceInvite}
+              onDeclineInvite={onDeclineVoiceInvite}
+            />
+          )}
+
           {tab === 'chat' && currentUser && (
             <ChatPanel
               currentUser={currentUser}
               unreadByFriend={unreadByFriend}
               onClearUnread={onClearUnread}
               onActiveFriendChange={onActiveFriendChange}
+              onViewFriendProfile={onViewFriendProfile}
+              onStartVoiceCall={onStartVoiceCall}
+              onJoinPartyVoice={onJoinPartyVoice}
               onNotify={(title, body, kind) => onNotify(title, body, kind)}
             />
           )}

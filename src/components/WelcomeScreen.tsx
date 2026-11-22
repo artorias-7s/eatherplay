@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  CheckCircle2,
   LogIn,
+  MailCheck,
   Music,
   Plus,
   RotateCcw,
@@ -14,9 +16,26 @@ import { isSupabaseConfigured } from '../config';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
 import { ThemeId, UserProfile } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
-import { pickLocalMediaFile } from '../utils/platformBridge';
-import { evaluateTextSafety } from '../utils/safetyModeration';
-import { signInCloudAccount, signUpCloudAccount } from '../utils/supabaseClient';
+import {
+  EmailConfirmedSignalPayload,
+  pickLocalMediaFile,
+  startEmailCallbackServer,
+  stopEmailCallbackServer,
+  subscribeToAuthConfirmedSignal,
+} from '../utils/platformBridge';
+import {
+  evaluateTextSafety,
+  isDisposableOrFakeEmailDomain,
+  validateRealEmail,
+} from '../utils/safetyModeration';
+import {
+  checkUsernameAvailability,
+  completeEmailConfirmationFromSignal,
+  EmailNotConfirmedError,
+  resendSignupVerificationEmail,
+  signInCloudAccount,
+  signUpCloudAccount,
+} from '../utils/supabaseClient';
 import { CONSOLE_THEMES } from '../utils/themes';
 import { ControllerGlyph } from './ControllerGlyph';
 import { TermsModal } from './TermsModal';
@@ -33,7 +52,16 @@ interface WelcomeScreenProps {
   onAuthenticated: (profile: UserProfile, refreshToken?: string) => void;
 }
 
-type AccountView = 'list' | 'signin' | 'signup';
+type AccountView = 'list' | 'signin' | 'signup' | 'verify';
+
+type UsernameStatus = 'idle' | 'checking' | 'available' | 'taken' | 'invalid';
+
+interface PendingVerificationState {
+  email: string;
+  username: string;
+  termsAcceptedAt: string;
+  redirectUrl: string;
+}
 
 function formatTimeGreeting(now: Date): {
   greeting: string;
@@ -77,10 +105,29 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [usernameStatus, setUsernameStatus] = useState<UsernameStatus>('idle');
+  const [usernameFeedback, setUsernameFeedback] = useState<string | null>(null);
+  const [pendingVerification, setPendingVerification] =
+    useState<PendingVerificationState | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
+  const completingSignalRef = useRef(false);
 
   const cloudReady = isSupabaseConfigured();
   const { layout } = useController();
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
+
+  const signupEmailDomain = React.useMemo(() => {
+    const trimmed = email.trim().toLowerCase();
+    const at = trimmed.lastIndexOf('@');
+    return at > 0 ? trimmed.slice(at + 1) : '';
+  }, [email]);
+
+  const signupDisposableError =
+    accountView === 'signup' &&
+    signupEmailDomain &&
+    isDisposableOrFakeEmailDomain(signupEmailDomain)
+      ? 'Please use a permanent personal email address (Gmail, Outlook, Yahoo, iCloud, etc.).'
+      : null;
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 15000);
@@ -91,6 +138,158 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     audioEngine.setMusicScene('welcome');
   }, []);
 
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = window.setTimeout(() => {
+      setResendCooldownSec((sec) => Math.max(0, sec - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendCooldownSec]);
+
+  const handleConfirmationSignal = React.useCallback(
+    async (signal: EmailConfirmedSignalPayload) => {
+      if (completingSignalRef.current) return;
+      completingSignalRef.current = true;
+      setBusy(true);
+      setErrorMsg(null);
+      setNoticeMsg('Confirmation received! Opening your Aether Account...');
+      try {
+        const res = await completeEmailConfirmationFromSignal(signal, {
+          fallbackUsername: pendingVerification?.username,
+          fallbackTermsAcceptedAt: pendingVerification?.termsAcceptedAt,
+        });
+        if (!res.session?.user?.email_confirmed_at) {
+          throw new EmailNotConfirmedError(
+            'Email confirmation could not be verified yet. Please click Confirm Account in your email.',
+          );
+        }
+        await stopEmailCallbackServer();
+        setPendingVerification(null);
+        setPassword('');
+        onAuthenticated(res.profile, res.refreshToken);
+      } catch (err) {
+        completingSignalRef.current = false;
+        setNoticeMsg(null);
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Unable to complete email confirmation.',
+        );
+        // Keep callback server alive so another link click or Resend works cleanly
+        startEmailCallbackServer().catch(() => undefined);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [
+      onAuthenticated,
+      pendingVerification?.termsAcceptedAt,
+      pendingVerification?.username,
+    ],
+  );
+
+  // Listen strictly for the direct confirmation signal from main.js while waiting
+  useEffect(() => {
+    if (accountView !== 'verify') return;
+    completingSignalRef.current = false;
+    const unsubscribe = subscribeToAuthConfirmedSignal((signal) => {
+      handleConfirmationSignal(signal).catch(() => undefined);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [accountView, handleConfirmationSignal]);
+
+  // Web-preview fallback: handle confirmation redirect directly if opened in browser
+  useEffect(() => {
+    if (!cloudReady || typeof window === 'undefined') return;
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const searchParams = new URLSearchParams(window.location.search);
+    const accessToken = hashParams.get('access_token') || searchParams.get('access_token') || '';
+    const refreshToken =
+      hashParams.get('refresh_token') || searchParams.get('refresh_token') || '';
+    const code = searchParams.get('code') || hashParams.get('code') || '';
+    const tokenHash = searchParams.get('token_hash') || hashParams.get('token_hash') || '';
+    if (!accessToken && !code && !tokenHash) return;
+
+    const signal: EmailConfirmedSignalPayload = {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      code,
+      token_hash: tokenHash,
+      type: hashParams.get('type') || searchParams.get('type') || 'signup',
+      error: hashParams.get('error') || searchParams.get('error') || '',
+      error_description:
+        hashParams.get('error_description') || searchParams.get('error_description') || '',
+    };
+    window.history.replaceState(null, '', window.location.pathname || '/');
+    handleConfirmationSignal(signal).catch(() => undefined);
+  }, [cloudReady, handleConfirmationSignal]);
+
+  // Ensure local HTTP callback server is closed if WelcomeScreen unmounts
+  useEffect(() => {
+    return () => {
+      stopEmailCallbackServer().catch(() => undefined);
+    };
+  }, []);
+
+  // Live case-insensitive Gamertag availability check while signing up
+  useEffect(() => {
+    if (accountView !== 'signup' || !cloudReady) {
+      setUsernameStatus('idle');
+      setUsernameFeedback(null);
+      return;
+    }
+
+    const clean = username.trim();
+    if (!clean) {
+      setUsernameStatus('idle');
+      setUsernameFeedback(null);
+      return;
+    }
+
+    if (clean.length < 2) {
+      setUsernameStatus('invalid');
+      setUsernameFeedback('Gamertag must be at least 2 characters.');
+      return;
+    }
+
+    const safety = evaluateTextSafety(clean);
+    if (!safety.allowed) {
+      setUsernameStatus('invalid');
+      setUsernameFeedback(safety.reason || 'Gamertag rejected by safety policy.');
+      return;
+    }
+
+    let cancelled = false;
+    setUsernameStatus('checking');
+    setUsernameFeedback(null);
+
+    const timer = window.setTimeout(() => {
+      checkUsernameAvailability(clean)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.available) {
+            setUsernameStatus('available');
+            setUsernameFeedback(null);
+          } else {
+            setUsernameStatus('taken');
+            setUsernameFeedback(
+              res.reason || 'That Gamertag is already taken — choose another',
+            );
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setUsernameStatus('idle');
+          setUsernameFeedback(null);
+        });
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [accountView, cloudReady, username]);
+
   const handlePickWelcomeMusic = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     audioEngine.unlockAndStart();
@@ -98,6 +297,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     const picked = await pickLocalMediaFile('audio', welcomeAudioUrl);
     if (!picked) return;
     onChangeWelcomeAudio(picked.mediaUrl, picked.fileName);
+    audioEngine.setWelcomeCustomAudio(picked.mediaUrl, true);
   };
 
   const enterAccountSwitcher = () => {
@@ -120,7 +320,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     {
       onBack: () => {
         if (termsOpen) return;
-        if (accountView !== 'list') {
+        if (accountView === 'verify') {
+          stopEmailCallbackServer().catch(() => undefined);
+          setPendingVerification(null);
+          setAccountView('signup');
+          setErrorMsg(null);
+          setNoticeMsg(null);
+        } else if (accountView !== 'list') {
           setAccountView('list');
           setErrorMsg(null);
           setNoticeMsg(null);
@@ -169,15 +375,37 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setBusy(true);
     try {
       const res = await signInCloudAccount(email, password);
+      if (!res.session?.user?.email_confirmed_at) {
+        const cb = await startEmailCallbackServer();
+        setPendingVerification({
+          email: email.trim().toLowerCase(),
+          username: res.profile.username,
+          termsAcceptedAt: res.profile.termsAcceptedAt || new Date().toISOString(),
+          redirectUrl: cb.redirectUrl || 'http://127.0.0.1:54321',
+        });
+        setAccountView('verify');
+        return;
+      }
       onAuthenticated(res.profile, res.refreshToken);
     } catch (err) {
+      if (err instanceof EmailNotConfirmedError) {
+        const cb = await startEmailCallbackServer();
+        setPendingVerification({
+          email: email.trim().toLowerCase(),
+          username: username.trim() || 'Player',
+          termsAcceptedAt: new Date().toISOString(),
+          redirectUrl: cb.redirectUrl || 'http://127.0.0.1:54321',
+        });
+        setAccountView('verify');
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Sign in failed.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleOpenTerms = (e: React.FormEvent) => {
+  const handleOpenTerms = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setNoticeMsg(null);
@@ -185,16 +413,48 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       setErrorMsg('Configure config.js to enable Aether Accounts.');
       return;
     }
-    const safety = evaluateTextSafety(username.trim());
+
+    const cleanName = username.trim();
+    const safety = evaluateTextSafety(cleanName);
     if (!safety.allowed) {
       setErrorMsg(safety.reason || 'Gamertag rejected by safety policy.');
       return;
     }
-    if (username.trim().length < 2 || !email.trim() || password.length < 6) {
-      setErrorMsg('Enter a valid Gamertag (2+ chars), email, and password (6+ chars).');
+    if (cleanName.length < 2 || cleanName.length > 24) {
+      setErrorMsg('Enter a Gamertag between 2 and 24 characters.');
       return;
     }
-    setTermsOpen(true);
+
+    const emailCheck = validateRealEmail(email);
+    if (!emailCheck.valid) {
+      setErrorMsg(emailCheck.reason || 'Enter a valid email address.');
+      return;
+    }
+
+    if (password.length < 6) {
+      setErrorMsg('Password must be at least 6 characters.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const availability = await checkUsernameAvailability(cleanName);
+      if (!availability.available) {
+        setUsernameStatus('taken');
+        const reason =
+          availability.reason || 'That Gamertag is already taken — choose another';
+        setUsernameFeedback(reason);
+        setErrorMsg(reason);
+        return;
+      }
+      setUsernameStatus('available');
+      setUsernameFeedback(null);
+      setTermsOpen(true);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to validate Gamertag.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleConfirmTermsAndSignUp = async (acceptedAtIso: string) => {
@@ -203,18 +463,72 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     try {
+      const cb = await startEmailCallbackServer();
+      const redirectUrl = cb.redirectUrl || 'http://127.0.0.1:54321';
+
       const res = await signUpCloudAccount({
         email,
         password,
         username: username.trim(),
         termsAcceptedAt: acceptedAtIso,
+        emailRedirectTo: redirectUrl,
       });
+
+      if (res.requiresEmailVerification || !res.session?.user?.email_confirmed_at) {
+        setPendingVerification({
+          email: 'email' in res ? res.email : email.trim().toLowerCase(),
+          username: 'username' in res ? res.username : username.trim(),
+          termsAcceptedAt: acceptedAtIso,
+          redirectUrl,
+        });
+        setPassword('');
+        setResendCooldownSec(30);
+        setAccountView('verify');
+        return;
+      }
+
+      await stopEmailCallbackServer();
       onAuthenticated(res.profile, res.refreshToken);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Aether Account creation failed.');
+      await stopEmailCallbackServer().catch(() => undefined);
+      const message =
+        err instanceof Error ? err.message : 'Aether Account creation failed.';
+      if (/already taken/i.test(message)) {
+        setUsernameStatus('taken');
+        setUsernameFeedback('That Gamertag is already taken — choose another');
+      }
+      setErrorMsg(message);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleResendVerification = async () => {
+    if (!pendingVerification || busy || resendCooldownSec > 0) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const cb = await startEmailCallbackServer();
+      const redirectUrl = cb.redirectUrl || pendingVerification.redirectUrl;
+      await resendSignupVerificationEmail(pendingVerification.email, redirectUrl);
+      setResendCooldownSec(30);
+      setNoticeMsg(`Confirmation link resent to ${pendingVerification.email}.`);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Unable to resend confirmation email.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelVerification = () => {
+    stopEmailCallbackServer().catch(() => undefined);
+    setPendingVerification(null);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    setAccountView('signup');
   };
 
   const { greeting, clock, dateStr } = formatTimeGreeting(now);
@@ -529,9 +843,29 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                       maxLength={24}
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Choose a Gamertag..."
-                      className="w-full bg-black/45 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                      placeholder="Choose a unique Gamertag..."
+                      className={`w-full bg-black/45 border rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                        usernameStatus === 'taken' || usernameStatus === 'invalid'
+                          ? 'border-rose-400/70'
+                          : usernameStatus === 'available'
+                            ? 'border-emerald-400/60'
+                            : 'border-white/15'
+                      }`}
                     />
+                    {usernameStatus === 'checking' && (
+                      <p className="text-[11px] text-slate-400">
+                        Checking Gamertag availability...
+                      </p>
+                    )}
+                    {usernameFeedback && (
+                      <p className="text-[11px] text-rose-300">{usernameFeedback}</p>
+                    )}
+                    {usernameStatus === 'available' && (
+                      <p className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Gamertag available</span>
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -546,9 +880,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="player@example.com"
-                    className="w-full bg-black/45 border border-white/15 rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none"
+                    placeholder="you@gmail.com"
+                    className={`w-full bg-black/45 border rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                      signupDisposableError ? 'border-rose-400/70' : 'border-white/15'
+                    }`}
                   />
+                  {signupDisposableError && (
+                    <p className="text-[11px] text-rose-300">{signupDisposableError}</p>
+                  )}
                 </div>
 
                 <div className="space-y-1.5">
@@ -592,7 +931,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
                   <button
                     type="submit"
-                    disabled={busy || !cloudReady}
+                    disabled={
+                      busy ||
+                      !cloudReady ||
+                      (accountView === 'signup' &&
+                        (Boolean(signupDisposableError) ||
+                          usernameStatus === 'taken' ||
+                          usernameStatus === 'invalid' ||
+                          usernameStatus === 'checking'))
+                    }
                     className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-40 text-xs font-semibold text-[#06080D] transition-colors"
                   >
                     <ShieldCheck className="w-4 h-4" />
@@ -606,6 +953,80 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   </button>
                 </div>
               </motion.form>
+            )}
+
+            {accountView === 'verify' && pendingVerification && (
+              <motion.div
+                key="acct-verify"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -10 }}
+                className="p-8 rounded-2xl border border-white/15 backdrop-blur-xl space-y-5 max-w-lg mx-auto text-center"
+                style={{ backgroundColor: theme.glassTint }}
+              >
+                <div className="w-16 h-16 mx-auto rounded-2xl bg-sky-500/20 border border-sky-400/35 flex items-center justify-center shadow-lg">
+                  <MailCheck className="w-8 h-8 text-sky-300" />
+                </div>
+
+                <div className="space-y-2.5">
+                  <h2 className="font-display text-2xl font-semibold text-white">
+                    Waiting for Confirmation
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                    We sent a confirmation link to{' '}
+                    <span className="font-semibold text-white">
+                      {pendingVerification.email}
+                    </span>
+                    . Open your email and click Confirm Account to continue.
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-full bg-sky-500/10 border border-sky-400/25 text-xs font-medium text-sky-200">
+                  <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
+                  <span>
+                    {busy ? 'Opening your Aether Account...' : 'Waiting for email confirmation...'}
+                  </span>
+                </div>
+
+                {noticeMsg && (
+                  <p className="p-3 rounded-xl bg-sky-500/15 border border-sky-400/35 text-xs text-sky-200">
+                    {noticeMsg}
+                  </p>
+                )}
+
+                {errorMsg && (
+                  <p className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
+                    {errorMsg}
+                  </p>
+                )}
+
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    data-controller-default="true"
+                    disabled={busy || resendCooldownSec > 0}
+                    onClick={handleResendVerification}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-45 text-xs font-semibold text-[#06080D] shadow-lg transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      {resendCooldownSec > 0
+                        ? `Resend Email (${resendCooldownSec}s)`
+                        : 'Resend Email'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleCancelVerification}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 border border-white/15 text-xs font-medium text-white transition-colors"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back / Cancel</span>
+                  </button>
+                </div>
+              </motion.div>
             )}
           </AnimatePresence>
         </div>

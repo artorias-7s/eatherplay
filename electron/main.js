@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
 const {
@@ -11,6 +12,7 @@ const {
   ipcMain,
   net,
   protocol,
+  session,
   shell,
 } = require('electron');
 const { pathToFileURL } = require('url');
@@ -40,16 +42,321 @@ const {
   autoDetectSteamId,
 } = require('./steamApi');
 const { scanInstalledGames, detectSourceFromExePath } = require('./gameScanner');
+const { searchGifs } = require('./gifSearch');
+const updater = require('./updater');
 
 const APP_USER_MODEL_ID = 'com.aetherplay.launcher';
 const IS_DEV = !app.isPackaged;
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:3000';
-const DIST_INDEX_HTML = path.join(__dirname, '..', 'dist', 'index.html');
+const BUILD_INDEX_HTML = path.join(__dirname, '..', 'build', 'index.html');
+const DIST_INDEX_HTML = fs.existsSync(BUILD_INDEX_HTML)
+  ? BUILD_INDEX_HTML
+  : path.join(__dirname, '..', 'dist', 'index.html');
+
+const AUTH_CALLBACK_HOST = '127.0.0.1';
+const AUTH_CALLBACK_PORT = 54321;
+const AUTH_CALLBACK_URL = `http://${AUTH_CALLBACK_HOST}:${AUTH_CALLBACK_PORT}`;
 
 let mainWindow = null;
 let activeGameChild = null;
 let activeGameMeta = null;
 let currentShortcut = 'Shift+Tab';
+let authCallbackServer = null;
+let authCallbackIdleTimer = null;
+
+function closeAuthCallbackServer() {
+  if (authCallbackIdleTimer) {
+    clearTimeout(authCallbackIdleTimer);
+    authCallbackIdleTimer = null;
+  }
+  const server = authCallbackServer;
+  authCallbackServer = null;
+  if (!server) return;
+  try {
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
+    server.close();
+  } catch {
+    // Ignore errors closing already closed callback server
+  }
+}
+
+function buildConfirmationThankYouHtml() {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Account Confirmed — AetherPlay</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+      color: #f8fafc;
+      background:
+        radial-gradient(circle at 20% 20%, rgba(56, 189, 248, 0.2), transparent 45%),
+        radial-gradient(circle at 80% 75%, rgba(250, 204, 21, 0.14), transparent 50%),
+        #06080D;
+      overflow: hidden;
+    }
+    .card {
+      width: 100%;
+      max-width: 480px;
+      padding: 40px 32px;
+      border-radius: 24px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 60px rgba(56, 189, 248, 0.12);
+      text-align: center;
+      backdrop-filter: blur(18px);
+    }
+    .badge {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 22px;
+      border-radius: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(59, 130, 246, 0.15));
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      box-shadow: 0 0 32px rgba(56, 189, 248, 0.25);
+    }
+    .badge svg { width: 34px; height: 34px; color: #38bdf8; }
+    .eyebrow {
+      font-size: 11px;
+      letter-spacing: 0.22em;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-bottom: 10px;
+    }
+    h1 {
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 12px;
+      color: #ffffff;
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.65;
+      color: #cbd5e1;
+    }
+    .status {
+      margin-top: 22px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      font-size: 12px;
+      color: #a7f3d0;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 10px #34d399;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+        <polyline points="22 4 12 14.01 9 11.01" />
+      </svg>
+    </div>
+    <div class="eyebrow">AetherPlay Account</div>
+    <h1>Email Confirmed</h1>
+    <p>Thank you for confirming your account! You can close this window&mdash;AetherPlay is opening your account now.</p>
+    <div id="status-pill" class="status">
+      <span class="dot"></span>
+      <span id="status-text">Connecting to AetherPlay...</span>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var statusEl = document.getElementById('status-text');
+      try {
+        var hashParams = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
+        var searchParams = new URLSearchParams(window.location.search || '');
+        var payload = {
+          access_token: hashParams.get('access_token') || searchParams.get('access_token') || '',
+          refresh_token: hashParams.get('refresh_token') || searchParams.get('refresh_token') || '',
+          code: searchParams.get('code') || hashParams.get('code') || '',
+          token_hash: searchParams.get('token_hash') || hashParams.get('token_hash') || '',
+          type: hashParams.get('type') || searchParams.get('type') || 'signup',
+          error: hashParams.get('error') || searchParams.get('error') || '',
+          error_description: hashParams.get('error_description') || searchParams.get('error_description') || ''
+        };
+
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', window.location.pathname || '/');
+        }
+
+        fetch('${AUTH_CALLBACK_URL}', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          keepalive: true
+        }).then(function (res) {
+          if (statusEl) {
+            statusEl.textContent = res.ok
+              ? 'Signal received by AetherPlay'
+              : 'Please return to AetherPlay';
+          }
+        }).catch(function () {
+          if (statusEl) {
+            statusEl.textContent = 'Return to the AetherPlay window';
+          }
+        });
+      } catch (_err) {
+        if (statusEl) {
+          statusEl.textContent = 'Return to the AetherPlay window';
+        }
+      }
+    })();
+  </script>
+</body>
+</html>`;
+}
+
+function startAuthCallbackServer() {
+  closeAuthCallbackServer();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+
+    const server = http.createServer((req, res) => {
+      const remoteAddr = req.socket?.remoteAddress || '';
+      if (
+        remoteAddr !== '127.0.0.1' &&
+        remoteAddr !== '::1' &&
+        remoteAddr !== '::ffff:127.0.0.1'
+      ) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
+
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Origin': AUTH_CALLBACK_URL,
+          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+          'Access-Control-Allow-Headers': 'Content-Type',
+        });
+        res.end();
+        return;
+      }
+
+      if (req.method === 'POST') {
+        const chunks = [];
+        let totalBytes = 0;
+        let aborted = false;
+
+        req.on('data', (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes > 32 * 1024) {
+            aborted = true;
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false }));
+            req.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+
+        req.on('end', () => {
+          if (aborted) return;
+          let parsed = {};
+          try {
+            const rawBody = Buffer.concat(chunks).toString('utf8');
+            parsed = rawBody ? JSON.parse(rawBody) : {};
+          } catch {
+            parsed = {};
+          }
+
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': AUTH_CALLBACK_URL,
+          });
+          res.end(JSON.stringify({ ok: true }));
+
+          const payload = {
+            access_token: typeof parsed.access_token === 'string' ? parsed.access_token : '',
+            refresh_token: typeof parsed.refresh_token === 'string' ? parsed.refresh_token : '',
+            code: typeof parsed.code === 'string' ? parsed.code : '',
+            token_hash: typeof parsed.token_hash === 'string' ? parsed.token_hash : '',
+            type: typeof parsed.type === 'string' ? parsed.type : 'signup',
+            error: typeof parsed.error === 'string' ? parsed.error : '',
+            error_description:
+              typeof parsed.error_description === 'string' ? parsed.error_description : '',
+          };
+
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) {
+              mainWindow.restore();
+            }
+            mainWindow.show();
+            mainWindow.focus();
+            mainWindow.webContents.send('auth:confirmedSignal', payload);
+          }
+
+          closeAuthCallbackServer();
+        });
+        return;
+      }
+
+      if (req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(buildConfirmationThankYouHtml());
+        return;
+      }
+
+      res.writeHead(405, { 'Content-Type': 'text/plain' });
+      res.end('Method Not Allowed');
+    });
+
+    server.once('error', (err) => {
+      if (authCallbackServer === server) {
+        authCallbackServer = null;
+      }
+      finish({ ok: false, error: err?.message || 'Unable to bind local callback listener.' });
+    });
+
+    server.listen(AUTH_CALLBACK_PORT, AUTH_CALLBACK_HOST, () => {
+      authCallbackServer = server;
+      authCallbackIdleTimer = setTimeout(() => {
+        if (authCallbackServer === server) {
+          closeAuthCallbackServer();
+        }
+      }, 15 * 60 * 1000);
+      finish({ ok: true, redirectUrl: AUTH_CALLBACK_URL });
+    });
+  });
+}
 
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
@@ -147,6 +454,7 @@ function createMainWindow() {
       nodeIntegration: false,
       webviewTag: true,
       sandbox: false,
+      backgroundThrottling: false,
     },
   });
 
@@ -162,6 +470,15 @@ function createMainWindow() {
     mainWindow.focus();
   });
 
+  const triggerLightweightRepaint = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (activeGameChild) {
+      mainWindow.webContents.invalidate();
+    }
+  };
+  mainWindow.on('focus', triggerLightweightRepaint);
+  mainWindow.on('restore', triggerLightweightRepaint);
+
   mainWindow.on('closed', () => {
     hideOverlay();
     mainWindow = null;
@@ -170,6 +487,16 @@ function createMainWindow() {
 
 app.whenReady().then(() => {
   storage.ensureDirs();
+
+  // Grant microphone capture permissions cleanly for AetherPlay voice chat in Electron
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+    return permission === 'media' || permission === 'audioCapture' || permission === 'notifications';
+  });
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    const allowed =
+      permission === 'media' || permission === 'audioCapture' || permission === 'notifications';
+    callback(allowed);
+  });
 
   // Confined media:// protocol serving userData/media & userData/artwork safely
   protocol.handle('media', (request) => {
@@ -192,6 +519,13 @@ app.whenReady().then(() => {
 
   createMainWindow();
 
+  updater.initAutoUpdater({
+    broadcast,
+    onBeforeInstall: () => {
+      hideOverlay();
+    },
+  });
+
   const savedShortcut = bootState?.settings?.overlay?.shortcut || 'Shift+Tab';
   registerShortcut(savedShortcut);
 
@@ -203,6 +537,8 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  closeAuthCallbackServer();
+  updater.clearTimers();
   globalShortcut.unregisterAll();
 });
 
@@ -289,6 +625,12 @@ ipcMain.handle('window:focus', () => {
   return true;
 });
 
+ipcMain.handle('auth:startEmailCallbackServer', () => startAuthCallbackServer());
+ipcMain.handle('auth:stopEmailCallbackServer', () => {
+  closeAuthCallbackServer();
+  return true;
+});
+
 ipcMain.handle('games:scanInstalled', async () => scanInstalledGames());
 
 function isAllowedLaunchUri(uri) {
@@ -300,6 +642,15 @@ function isAllowedLaunchUri(uri) {
 }
 
 ipcMain.handle('game:launch', async (_e, game) => {
+  // Enforce Single-Game Launch Lock
+  if (activeGameChild) {
+    return {
+      launched: false,
+      blocked: true,
+      activeGame: activeGameMeta,
+    };
+  }
+
   // Prefer direct .exe when available, or strictly allowlisted Steam/Epic protocol URI
   if (game?.exePath && path.extname(game.exePath).toLowerCase() === '.exe') {
     if (!fs.existsSync(game.exePath)) {
@@ -318,21 +669,31 @@ ipcMain.handle('game:launch', async (_e, game) => {
     activeGameMeta = { id: game.id, title: game.title, startedAt: Date.now() };
     broadcast('game:stateChanged', { running: true, game: activeGameMeta });
 
-    child.once('exit', () => {
+    let released = false;
+    const releaseGameLock = (trackElapsed) => {
+      if (released) return;
+      released = true;
       const started = activeGameMeta?.startedAt || Date.now();
-      const elapsedHours = Number(((Date.now() - started) / 3600000).toFixed(2));
-      activeGameChild = null;
-      activeGameMeta = null;
+      const elapsedHours = trackElapsed
+        ? Number(((Date.now() - started) / 3600000).toFixed(2))
+        : 0;
+      if (activeGameChild === child) {
+        activeGameChild = null;
+        activeGameMeta = null;
+      }
       hideOverlay();
       broadcast('game:stateChanged', { running: false, elapsedHours, gameId: game.id });
-    });
+    };
 
-    return { launched: true };
+    child.once('exit', () => releaseGameLock(true));
+    child.once('error', () => releaseGameLock(false));
+
+    return { launched: true, blocked: false, activeGame: activeGameMeta };
   }
 
   if (game?.launchUri && isAllowedLaunchUri(game.launchUri)) {
     await shell.openExternal(game.launchUri);
-    return { launched: true };
+    return { launched: true, blocked: false, activeGame: null };
   }
 
   throw new Error('Invalid game executable path or launch URI');
@@ -361,7 +722,55 @@ ipcMain.handle('game:activeState', () => ({
 
 ipcMain.handle('steamgrid:fetch', async (_e, payload) => {
   const secrets = storage.getSecrets();
-  return fetchSteamGridArtwork(payload, secrets.steamGridDbApiKey || '');
+  const art = await fetchSteamGridArtwork(payload, secrets.steamGridDbApiKey || '');
+
+  if (art?.ok && (art.coverUrl || art.heroUrl)) {
+    const reqId = typeof payload === 'object' ? String(payload?.gameId || '') : '';
+    const reqSteamId = typeof payload === 'object' ? String(payload?.steamAppId || '') : '';
+    const reqTitle =
+      typeof payload === 'string'
+        ? payload.trim().toLowerCase()
+        : String(payload?.title || '').trim().toLowerCase();
+
+    const state = storage.loadState();
+    const gamesList = Array.isArray(state?.games) ? state.games : [];
+    let matchedGameId = reqId || null;
+    let didUpdate = false;
+
+    const updatedGames = gamesList.map((g) => {
+      const idMatch = Boolean(reqId && g.id === reqId);
+      const steamMatch = Boolean(reqSteamId && g.steamAppId && String(g.steamAppId) === reqSteamId);
+      const titleMatch = Boolean(reqTitle && String(g.title || '').trim().toLowerCase() === reqTitle);
+      if (idMatch || steamMatch || (!reqId && titleMatch)) {
+        didUpdate = true;
+        matchedGameId = g.id;
+        return {
+          ...g,
+          coverUrl: art.coverUrl || g.coverUrl || '',
+          cover: art.coverUrl || g.cover || g.coverUrl || '',
+          boxArt: art.coverUrl || g.boxArt || g.coverUrl || '',
+          heroUrl: art.heroUrl || g.heroUrl || '',
+        };
+      }
+      return g;
+    });
+
+    if (didUpdate) {
+      storage.saveState({ games: updatedGames });
+    }
+
+    broadcast('game:artworkUpdated', {
+      gameId: matchedGameId,
+      title: typeof payload === 'object' ? payload?.title || '' : String(payload || ''),
+      steamAppId: reqSteamId,
+      coverUrl: art.coverUrl || '',
+      cover: art.coverUrl || '',
+      boxArt: art.coverUrl || '',
+      heroUrl: art.heroUrl || '',
+    });
+  }
+
+  return art;
 });
 
 ipcMain.handle('steam:ownedGames', async (_e, steamId64) => {
@@ -562,6 +971,14 @@ ipcMain.handle('notify:native', (_e, payload) => {
   });
 });
 
+ipcMain.handle('gifs:search', async (_e, payload) => {
+  const secrets = storage.getSecrets();
+  return searchGifs(payload, {
+    giphyApiKey: secrets.giphyApiKey || '',
+    tenorApiKey: secrets.tenorApiKey || '',
+  });
+});
+
 ipcMain.handle('screenshot:capture', async () => captureActiveScreen());
 
 ipcMain.handle('overlay:toggle', () => {
@@ -592,3 +1009,8 @@ ipcMain.handle('download:pause', (_e, id) => pauseDownload(id));
 ipcMain.handle('download:resume', (_e, id) => resumeDownload(id));
 ipcMain.handle('download:cancel', (_e, id) => cancelDownload(id));
 ipcMain.handle('download:reveal', (_e, id) => revealDownload(id));
+
+// System Auto-Updater
+ipcMain.handle('updater:getState', () => updater.getUpdaterState());
+ipcMain.handle('updater:check', () => updater.checkForUpdates());
+ipcMain.handle('updater:restartAndInstall', () => updater.restartAndInstall());

@@ -161,7 +161,7 @@ function copyLocalMedia(sourceFilePath, category = 'media', previousMediaUrl = '
 function deleteMediaUrl(mediaUrl) {
   if (!mediaUrl || typeof mediaUrl !== 'string') return false;
   if (!mediaUrl.startsWith('media://')) return false;
-  const rel = mediaUrl.slice('media://'.length);
+  const rel = mediaUrl.slice('media://'.length).split('?')[0];
   const fullPath = resolveMediaFilePath(rel);
   if (fullPath && fs.existsSync(fullPath)) {
     try {
@@ -176,14 +176,27 @@ function deleteMediaUrl(mediaUrl) {
 
 function wipeAllUserData() {
   const { stateFile, secretsFile, mediaDir, artworkDir } = ensureDirs();
-  for (const file of [stateFile, secretsFile]) {
-    if (fs.existsSync(file)) {
-      fs.unlinkSync(file);
+  for (const file of [secretsFile, stateFile]) {
+    try {
+      if (fs.existsSync(file)) {
+        fs.unlinkSync(file);
+      }
+    } catch {
+      // Fallback: overwrite with empty JSON if file handle is momentarily busy
+      try {
+        fs.writeFileSync(file, '{}', 'utf8');
+      } catch {
+        // Ignore
+      }
     }
   }
   for (const dir of [mediaDir, artworkDir]) {
-    if (fs.existsSync(dir)) {
-      fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      if (fs.existsSync(dir)) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignore busy media locks on Windows
     }
   }
   ensureDirs();

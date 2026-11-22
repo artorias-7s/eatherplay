@@ -6,8 +6,9 @@ coverage/
 .DS_Store
 *.log
 
-# Protect private API keys & local config
+# Protect private API keys, publish tokens & local config
 src/config.js
 .env
 .env.*
+.env.publish
 !.env.example

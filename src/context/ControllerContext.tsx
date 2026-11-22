@@ -63,6 +63,7 @@ interface ControllerContextValue {
   launcherZone: 'carousel' | 'header' | 'footer';
   hapticsEnabled: boolean;
   setHapticsEnabled: (enabled: boolean) => void;
+  setStandbyMode: (standby: boolean) => void;
   toggleLayout: () => void;
   pulseNav: () => void;
   pulseConfirm: () => void;
@@ -99,11 +100,11 @@ function getActiveScopeElement(): {
   const priority: ControllerScopeName[] = [
     'vk',
     'select-picker',
+    'profile-page',
     'modal',
     'overlay',
     'welcome',
     'account',
-    'profile-page',
     'launcher',
   ];
   for (const scope of priority) {
@@ -263,10 +264,36 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const inputModeRef = useRef<'gamepad' | 'pointer'>('pointer');
   const launcherZoneRef = useRef<'carousel' | 'header' | 'footer'>('carousel');
   const layoutOverriddenRef = useRef(false);
+  const standbyModeRef = useRef(false);
+  const gamepadConnectedRef = useRef(false);
+  const windowFocusedRef = useRef(
+    typeof document !== 'undefined' ? document.hasFocus() : true,
+  );
 
   inputModeRef.current = inputMode;
   launcherZoneRef.current = launcherZone;
   layoutOverriddenRef.current = layoutOverridden;
+
+  const setStandbyMode = useCallback((standby: boolean) => {
+    standbyModeRef.current = standby;
+  }, []);
+
+  useEffect(() => {
+    const syncFocus = () => {
+      windowFocusedRef.current = document.visibilityState === 'visible' && document.hasFocus();
+    };
+    const onBlur = () => {
+      windowFocusedRef.current = false;
+    };
+    window.addEventListener('focus', syncFocus, { passive: true });
+    window.addEventListener('blur', onBlur, { passive: true });
+    document.addEventListener('visibilitychange', syncFocus, { passive: true });
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', syncFocus);
+    };
+  }, []);
 
   const setControllerFocus = useCallback((el: HTMLElement | null) => {
     if (focusedElRef.current && focusedElRef.current !== el) {
@@ -447,18 +474,43 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [vkState.isOpen, selectState.isOpen, inputMode, ensureFocusInScope, clearControllerFocus]);
 
   useEffect(() => {
+    let disposed = false;
+    let timerId = 0;
     let rafId = 0;
     let prevButtons: boolean[] = [];
     let lastDir: Direction | null = null;
     let dirPressedAt = 0;
     let lastDirStepAt = 0;
     let lastCatTime = 0;
+    let lastPollAt = 0;
     let prevScopeKey = '';
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      window.clearTimeout(timerId);
+      cancelAnimationFrame(rafId);
+
+      // Clean 16ms active / 32ms Game-Active Standby / 120ms idle-or-blurred throttling
+      const delay = !gamepadConnectedRef.current
+        ? 120
+        : standbyModeRef.current && !windowFocusedRef.current
+          ? 120
+          : standbyModeRef.current
+            ? 32
+            : 16;
+
+      timerId = window.setTimeout(() => {
+        if (disposed) return;
+        rafId = requestAnimationFrame(poll);
+      }, delay);
+    };
 
     const updateGamepadStatus = () => {
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const active = Array.from(pads).find((p) => p && p.connected) ?? null;
-      setGamepadConnected(Boolean(active));
+      const connected = Boolean(active);
+      gamepadConnectedRef.current = connected;
+      setGamepadConnected(connected);
       setGamepadName(active ? active.id.split('(')[0].trim() : null);
 
       if (active && !layoutOverriddenRef.current) {
@@ -567,8 +619,28 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     const poll = (now: number) => {
+      if (disposed) return;
+
+      const minStepMs = standbyModeRef.current ? 30 : 14;
+      if (now - lastPollAt < minStepMs) {
+        scheduleNext();
+        return;
+      }
+      lastPollAt = now;
+
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const pad = Array.from(pads).find((p) => p && p.connected);
+      const hasPad = Boolean(pad);
+      if (hasPad !== gamepadConnectedRef.current) {
+        gamepadConnectedRef.current = hasPad;
+        setGamepadConnected(hasPad);
+      }
+
+      // Skip DOM scope scans completely if no gamepad is active or game is focused in foreground
+      if (!pad || (standbyModeRef.current && !windowFocusedRef.current)) {
+        scheduleNext();
+        return;
+      }
 
       const active = getActiveScopeElement();
       const scopeKey = active ? `${active.scope}:${active.el.dataset.scopeId || ''}` : '';
@@ -582,7 +654,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      if (pad) {
+      {
         const isPressed = (idx: number) => Boolean(pad.buttons[idx]?.pressed);
         const justPressed = (idx: number) => isPressed(idx) && !prevButtons[idx];
 
@@ -602,7 +674,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           Boolean(dir) || Math.abs(rightX) > 0.2 || Math.abs(rightY) > 0.2;
 
         if (anyButtonEdge || anyStickActive) {
-          if (!document.hasFocus()) {
+          if (!standbyModeRef.current && !document.hasFocus()) {
             window.focus();
           }
           audioEngine.unlockAndStart();
@@ -624,7 +696,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           pulseConfirm();
           guideHandlerRef.current?.();
           prevButtons = pad.buttons.map((b) => b.pressed);
-          rafId = requestAnimationFrame(poll);
+          scheduleNext();
           return;
         }
 
@@ -641,7 +713,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             handlersRef.current.welcome?.onAnyButton?.();
           }
           prevButtons = pad.buttons.map((b) => b.pressed);
-          rafId = requestAnimationFrame(poll);
+          scheduleNext();
           return;
         }
 
@@ -719,6 +791,12 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             audioEngine.playBack();
             scopeH?.onBack?.();
           }
+          if (justPressed(2)) {
+            scopeH?.onX?.();
+          }
+          if (justPressed(3)) {
+            scopeH?.onY?.();
+          }
           if (justPressed(8)) {
             scopeH?.onSelect?.();
           }
@@ -742,6 +820,15 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (justPressed(9)) {
             scopeH?.onStart?.();
+          }
+          if (
+            active.scope === 'profile-page' &&
+            (justPressed(4) || justPressed(5)) &&
+            now - lastCatTime > 200
+          ) {
+            if (justPressed(4)) scopeH?.onLb?.();
+            if (justPressed(5)) scopeH?.onRb?.();
+            lastCatTime = now;
           }
         } else if (active?.scope === 'launcher') {
           const h = handlersRef.current.launcher;
@@ -793,15 +880,17 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         prevButtons = pad.buttons.map((b) => b.pressed);
       }
 
-      rafId = requestAnimationFrame(poll);
+      scheduleNext();
     };
 
     window.addEventListener('gamepadconnected', updateGamepadStatus);
     window.addEventListener('gamepaddisconnected', updateGamepadStatus);
     updateGamepadStatus();
-    rafId = requestAnimationFrame(poll);
+    scheduleNext();
 
     return () => {
+      disposed = true;
+      window.clearTimeout(timerId);
       cancelAnimationFrame(rafId);
       window.removeEventListener('gamepadconnected', updateGamepadStatus);
       window.removeEventListener('gamepaddisconnected', updateGamepadStatus);
@@ -879,6 +968,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         launcherZone,
         hapticsEnabled,
         setHapticsEnabled,
+        setStandbyMode,
         toggleLayout,
         pulseNav,
         pulseConfirm,

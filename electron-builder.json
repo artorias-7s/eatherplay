@@ -2,16 +2,25 @@
   "appId": "com.aetherplay.launcher",
   "productName": "AetherPlay",
   "directories": {
-    "output": "release"
+    "output": "dist"
   },
   "files": [
-    "dist/**/*",
+    "build/**/*",
     "electron/**/*",
     "package.json",
-    "!node_modules/**/*"
+    "!src/**/*",
+    "!dist/**/*",
+    "!release/**/*"
   ],
   "asar": true,
   "npmRebuild": false,
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "artorias-7s",
+      "repo": "AetherPlay-"
+    }
+  ],
   "win": {
     "target": [
       {
@@ -24,9 +33,8 @@
     "requestedExecutionLevel": "asInvoker"
   },
   "nsis": {
-    "oneClick": false,
+    "oneClick": true,
     "perMachine": false,
-    "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "AetherPlay",

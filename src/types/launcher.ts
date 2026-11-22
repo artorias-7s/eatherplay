@@ -20,6 +20,8 @@ export interface ExeGame {
   exePath: string;
   directory: string;
   coverUrl: string;
+  cover?: string;
+  boxArt?: string;
   heroUrl: string;
   source?: GameSource;
   steamAppId?: string;
@@ -34,6 +36,8 @@ export interface ExeGame {
 export interface ArtworkFetchResult {
   ok: boolean;
   coverUrl: string;
+  cover?: string;
+  boxArt?: string;
   heroUrl: string;
   reason?: 'MISSING_API_KEY' | 'INVALID_API_KEY' | 'NOT_FOUND' | 'NETWORK_ERROR';
   message?: string;
@@ -48,6 +52,16 @@ export interface WishlistItem {
   createdAt: string;
 }
 
+export interface PublicSteamSummary {
+  personaName: string;
+  bronze: number;
+  silver: number;
+  gold: number;
+  platinum: number;
+  unlockedCount: number;
+  totalCount: number;
+}
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -60,6 +74,7 @@ export interface UserProfile {
   bio: string;
   discordUsername: string;
   steamId64: string;
+  steamSummary?: PublicSteamSummary;
   isDev: boolean;
   isAdmin: boolean;
   isBanned: boolean;
@@ -84,8 +99,39 @@ export interface ChatMessage {
   mediaUrl?: string;
   storagePath?: string;
   reactions: Record<string, string[]>;
+  isRetracted?: boolean;
   createdAt: string;
   expiresAt: string;
+}
+
+export interface PartyGroup {
+  id: string;
+  name: string;
+  creatorId: string;
+  members: UserProfile[];
+  createdAt: string;
+}
+
+export interface PartyMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  body: string;
+  messageType: 'text' | 'gif' | 'screenshot';
+  mediaUrl?: string;
+  storagePath?: string;
+  reactions: Record<string, string[]>;
+  isRetracted?: boolean;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface VoiceCallInvite {
+  roomId: string;
+  roomLabel: string;
+  mode: 'direct' | 'party';
+  fromUser: UserProfile;
+  createdAt: number;
 }
 
 export interface DownloadItem {
@@ -168,6 +214,13 @@ export interface LauncherNotification {
   body: string;
   kind: 'friend' | 'message' | 'download' | 'screenshot' | 'trophy' | 'safety';
   createdAt: number;
+  avatarUrl?: string;
+  avatarIsVideo?: boolean;
+  accentColor?: string;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 export interface DisplaySettings {
@@ -193,6 +246,7 @@ export interface LauncherSettings {
   soundEnabled: boolean;
   masterVolume: number; // 0..1 (default 0.4)
   customAudioUrl: string;
+  customBgmUrl?: string;
   customAudioName: string;
   welcomeAudioUrl: string;
   welcomeAudioName: string;
@@ -202,6 +256,8 @@ export interface LauncherSettings {
   overlay: OverlaySettings;
   hasSteamGridKey: boolean;
   hasSteamWebKey: boolean;
+  hasGiphyKey?: boolean;
+  hasTenorKey?: boolean;
   steamId64: string;
 }
 
@@ -213,6 +269,7 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   soundEnabled: true,
   masterVolume: 0.4,
   customAudioUrl: '',
+  customBgmUrl: '',
   customAudioName: '',
   welcomeAudioUrl: '',
   welcomeAudioName: '',
@@ -233,5 +290,25 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   },
   hasSteamGridKey: false,
   hasSteamWebKey: false,
+  hasGiphyKey: false,
+  hasTenorKey: false,
   steamId64: '',
 };
+
+export interface SystemUpdaterState {
+  currentVersion: string;
+  isPackaged: boolean;
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'downloading'
+    | 'downloaded'
+    | 'up-to-date'
+    | 'error'
+    | 'dev-mode';
+  latestVersion: string | null;
+  percent: number;
+  restartCountdown: number | null;
+  message: string | null;
+}

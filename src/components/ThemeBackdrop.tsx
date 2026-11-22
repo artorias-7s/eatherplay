@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BackgroundMode, ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from '../utils/themes';
 
@@ -33,6 +33,56 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
 
+  // Dual-slot ping-pong crossfade state so outgoing hero smoothly fades out over 450ms
+  const showHeroLayer =
+    backgroundMode === 'dynamic-game' || backgroundMode === 'theme';
+  const resolvedHeroUrl = showHeroLayer ? dynamicHeroUrl || '' : '';
+
+  const [heroSlots, setHeroSlots] = useState<[string, string]>([
+    resolvedHeroUrl,
+    '',
+  ]);
+  const [slotEpochs, setSlotEpochs] = useState<[number, number]>([1, 0]);
+  const [activeSlot, setActiveSlot] = useState<0 | 1>(0);
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const activeUrlRef = useRef<string>(resolvedHeroUrl);
+  const activeSlotRef = useRef<0 | 1>(0);
+
+  useEffect(() => {
+    if (resolvedHeroUrl === activeUrlRef.current) return;
+
+    if (!resolvedHeroUrl) {
+      activeUrlRef.current = '';
+      const clearTimer = window.setTimeout(() => {
+        setHeroSlots(['', '']);
+      }, 480);
+      return () => window.clearTimeout(clearTimer);
+    }
+
+    const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+    activeUrlRef.current = resolvedHeroUrl;
+    activeSlotRef.current = nextSlot;
+
+    setHeroSlots((prev) =>
+      nextSlot === 0 ? [resolvedHeroUrl, prev[1]] : [prev[0], resolvedHeroUrl],
+    );
+    setSlotEpochs((prev) =>
+      nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
+    );
+    setActiveSlot(nextSlot);
+
+    const oldSlot: 0 | 1 = nextSlot === 0 ? 1 : 0;
+    const cleanupTimer = window.setTimeout(() => {
+      if (activeSlotRef.current === nextSlot) {
+        setHeroSlots((prev) =>
+          oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
+        );
+      }
+    }, 500);
+
+    return () => window.clearTimeout(cleanupTimer);
+  }, [resolvedHeroUrl]);
+
   // Pause background video while a game is actively running
   useEffect(() => {
     const vid = videoRef.current;
@@ -44,7 +94,7 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     }
   }, [paused, customVideoUrl, backgroundMode]);
 
-  // Lightweight hardware-accelerated Canvas waves & PS5 particles (paused while in-game)
+  // Lightweight hardware-accelerated Canvas waves & PS5 particles (fully suspended while in-game)
   useEffect(() => {
     if (backgroundMode !== 'theme' && backgroundMode !== 'dynamic-game') return;
     const canvas = canvasRef.current;
@@ -52,6 +102,12 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    if (paused) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+
+    let disposed = false;
     let rafId = 0;
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
@@ -76,6 +132,7 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     let t = 0;
 
     const renderFrame = () => {
+      if (disposed) return;
       ctx.clearRect(0, 0, width, height);
 
       if (theme.visualStyle === 'waves' || theme.visualStyle === 'aurora') {
@@ -131,18 +188,19 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
       ctx.globalAlpha = 1;
 
       t += 0.014;
-      if (!paused) {
-        rafId = requestAnimationFrame(renderFrame);
-      }
+      rafId = requestAnimationFrame(renderFrame);
     };
 
-    renderFrame();
+    rafId = requestAnimationFrame(renderFrame);
 
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
     };
   }, [backgroundMode, theme, paused]);
+
+  const targetHeroOpacity = backgroundMode === 'dynamic-game' ? 0.5 : 0.2;
 
   return (
     <div
@@ -151,21 +209,44 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     >
       {/* Theme atmospheric gradient */}
       <div
-        className="absolute inset-0 transition-all duration-700"
+        className="absolute inset-0"
         style={{ background: theme.bgGradient }}
       />
 
-      {/* Mode 2: Dynamic Highlighted Game Art */}
-      {backgroundMode === 'dynamic-game' && dynamicHeroUrl && (
-        <img
-          key={dynamicHeroUrl}
-          src={dynamicHeroUrl}
-          alt=""
-          aria-hidden="true"
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-45 scale-105 transition-opacity duration-700"
-        />
-      )}
+      {/* Dynamic Highlighted Game Hero Art (450ms GPU opacity crossfade + Ken Burns settle) */}
+      {showHeroLayer &&
+        ([0, 1] as const).map((slotIdx) => {
+          const url = heroSlots[slotIdx];
+          const isVisible =
+            Boolean(url) &&
+            !failedUrls[url] &&
+            Boolean(resolvedHeroUrl) &&
+            activeSlot === slotIdx;
+
+          return (
+            <div
+              key={slotIdx}
+              className="ps-hero-layer absolute inset-0 overflow-hidden"
+              style={{ opacity: isVisible ? targetHeroOpacity : 0 }}
+            >
+              {url && !failedUrls[url] && (
+                <img
+                  key={`hero-slot-${slotIdx}-${slotEpochs[slotIdx]}`}
+                  src={url}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedUrls((prev) => ({ ...prev, [url]: true }))
+                  }
+                  className={`w-full h-full object-cover ${
+                    paused ? 'ps-hero-kenburns-paused' : 'ps-hero-kenburns'
+                  }`}
+                />
+              )}
+            </div>
+          );
+        })}
 
       {/* Mode 3: Static Custom Image */}
       {backgroundMode === 'custom-image' && customImageUrl && (
@@ -199,8 +280,8 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
         />
       )}
 
-      {/* Editorial contrast scrim so HUD text and 3D cases remain legible */}
-      <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/60" />
+      {/* Editorial contrast scrim so HUD text and cards remain legible */}
+      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/25 to-black/60" />
     </div>
   );
 };

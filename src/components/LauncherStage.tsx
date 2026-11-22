@@ -1,171 +1,155 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ExeGame, ThemeId } from '../types/launcher';
-import { CONSOLE_THEMES } from '../utils/themes';
-import { GameBox3D } from './GameBox3D';
+import { GameCard2D } from './GameCard2D';
 
 interface LauncherStageProps {
   games: ExeGame[];
   themeId: ThemeId;
   selectedIndex: number;
-  inspectRotation: { x: number; y: number };
-  paused?: boolean;
-  onInspectChange: (deltaX: number, deltaY: number) => void;
+  gameRunning?: boolean;
   onSelectIndex: (index: number) => void;
-  onResetInspect: () => void;
+  onLaunchSelected: () => void;
 }
 
-function detectSoftwareWebGL(): boolean {
-  if (typeof document === 'undefined') return false;
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-    const gpu = String(gl.getParameter(param));
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
-    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-  } catch {
-    return false;
-  }
-}
-
-function StudioEnvironment() {
-  const { gl, scene } = useThree();
-
-  useEffect(() => {
-    const pmrem = new THREE.PMREMGenerator(gl);
-    const envTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    scene.environment = envTarget.texture;
-    pmrem.dispose();
-
-    return () => {
-      scene.environment = null;
-      envTarget.dispose();
-    };
-  }, [gl, scene]);
-
-  return null;
-}
-
-function CameraRig() {
-  const { camera, pointer } = useThree();
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    const targetX = pointer.x * 0.14;
-    const targetY = 0.18 + pointer.y * 0.07;
-    camera.position.x = THREE.MathUtils.damp(camera.position.x, targetX, 4.5, dt);
-    camera.position.y = THREE.MathUtils.damp(camera.position.y, targetY, 4.5, dt);
-    camera.lookAt(0, -0.06, 0.2);
-  });
-
-  return null;
+interface TrackMetrics {
+  viewportWidth: number;
+  firstCenterX: number;
+  stride: number;
 }
 
 export const LauncherStage: React.FC<LauncherStageProps> = ({
   games,
   themeId,
   selectedIndex,
-  inspectRotation,
-  paused = false,
-  onInspectChange,
+  gameRunning = false,
   onSelectIndex,
-  onResetInspect,
+  onLaunchSelected,
 }) => {
-  const isSoftwareGl = useMemo(() => detectSoftwareWebGL(), []);
-  const [contextLost, setContextLost] = useState(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const wheelStampRef = useRef(0);
+  const wheelDeltaAccRef = useRef(0);
 
-  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const [metrics, setMetrics] = useState<TrackMetrics>({
+    viewportWidth: 0,
+    firstCenterX: 0,
+    stride: 0,
+  });
+  const [transitionReady, setTransitionReady] = useState(false);
 
-  if (contextLost) {
-    return (
-      <div className="w-full h-full flex items-center justify-center px-8">
-        <div className="max-w-md text-center space-y-2">
-          <p className="text-lg font-medium text-slate-200">
-            3D Showcase Paused
-          </p>
-          <p className="text-sm text-slate-400">
-            Restoring graphics context automatically.
-          </p>
-        </div>
-      </div>
+  const measureTrack = useCallback(() => {
+    const viewport = viewportRef.current;
+    const firstCard = cardRefs.current[0];
+    if (!viewport || !firstCard) return;
+
+    const secondCard = cardRefs.current[1];
+    const viewportWidth = viewport.clientWidth;
+    const firstCenterX = firstCard.offsetLeft + firstCard.offsetWidth / 2;
+    const stride = secondCard
+      ? secondCard.offsetLeft - firstCard.offsetLeft
+      : firstCard.offsetWidth + 32;
+
+    setMetrics((prev) =>
+      prev.viewportWidth === viewportWidth &&
+      prev.firstCenterX === firstCenterX &&
+      prev.stride === stride
+        ? prev
+        : { viewportWidth, firstCenterX, stride },
     );
-  }
+  }, []);
+
+  useLayoutEffect(() => {
+    measureTrack();
+  }, [measureTrack, games.length]);
+
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      setTransitionReady(true);
+    });
+
+    const observer = new ResizeObserver(() => {
+      measureTrack();
+    });
+    observer.observe(viewport);
+    if (cardRefs.current[0]) {
+      observer.observe(cardRefs.current[0]);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [measureTrack, games.length]);
+
+  const handleWheel = useCallback(
+    (e: React.WheelEvent<HTMLDivElement>) => {
+      if (games.length <= 1) return;
+      const dominantDelta =
+        Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (dominantDelta === 0) return;
+
+      wheelDeltaAccRef.current += dominantDelta;
+      const now = performance.now();
+      if (now - wheelStampRef.current < 95 || Math.abs(wheelDeltaAccRef.current) < 24) {
+        return;
+      }
+
+      const direction = wheelDeltaAccRef.current > 0 ? 1 : -1;
+      wheelDeltaAccRef.current = 0;
+      wheelStampRef.current = now;
+      onSelectIndex(selectedIndex + direction);
+    },
+    [games.length, onSelectIndex, selectedIndex],
+  );
+
+  const trackOffsetX =
+    metrics.viewportWidth > 0 && metrics.firstCenterX > 0
+      ? Math.round(
+          (metrics.viewportWidth / 2 -
+            (metrics.firstCenterX + selectedIndex * metrics.stride)) *
+            100,
+        ) / 100
+      : 0;
 
   return (
-    <div className="w-full h-full relative">
-      <Canvas
-        frameloop={paused ? 'demand' : 'always'}
-        shadows={!isSoftwareGl}
-        dpr={isSoftwareGl ? 1 : [1, 2]}
-        camera={{ position: [0, 0.18, 6.25], fov: 34, near: 0.1, far: 50 }}
-        gl={{
-          antialias: !isSoftwareGl,
-          alpha: true,
-          powerPreference: 'high-performance',
-        }}
-        onCreated={({ gl }) => {
-          gl.outputColorSpace = THREE.SRGBColorSpace;
-          gl.toneMapping = THREE.ACESFilmicToneMapping;
-          gl.toneMappingExposure = 1.1;
-
-          const dom = gl.domElement;
-          dom.addEventListener('webglcontextlost', (e) => {
-            e.preventDefault();
-            setContextLost(true);
-          });
-          dom.addEventListener('webglcontextrestored', () => {
-            setContextLost(false);
-          });
+    <div
+      ref={viewportRef}
+      onWheel={handleWheel}
+      className="w-full h-full flex items-center relative pb-14 pt-6 overflow-hidden"
+      role="listbox"
+      aria-label="Game Library Showcase"
+    >
+      <div
+        className={`flex items-center gap-7 sm:gap-9 py-14 ${
+          transitionReady ? 'ps-carousel-track' : ''
+        }`}
+        style={{
+          transform: `translate3d(${trackOffsetX}px, 0, 0)`,
         }}
       >
-        <StudioEnvironment />
-        <CameraRig />
-
-        <hemisphereLight args={['#E2E8F0', '#090D16', 0.7]} />
-
-        <directionalLight
-          position={[4.2, 5.2, 5.0]}
-          intensity={1.55}
-          color="#FFF7ED"
-          castShadow={!isSoftwareGl}
-          shadow-mapSize-width={1024}
-          shadow-mapSize-height={1024}
-          shadow-bias={-0.0005}
-          shadow-normalBias={0.02}
-        />
-
-        <directionalLight position={[-5.0, 2.0, 3.6]} intensity={0.9} color="#93C5FD" />
-
-        <pointLight
-          position={[-2.0, 1.4, -2.2]}
-          intensity={4.0}
-          distance={12}
-          color={theme.accentHex}
-        />
-
-        <group position={[0, 0.28, 0]}>
-          {games.map((game, idx) => (
-            <GameBox3D
-              key={game.id}
+        {games.map((game, idx) => (
+          <div
+            key={game.id}
+            ref={(el) => {
+              cardRefs.current[idx] = el;
+            }}
+            className="shrink-0"
+          >
+            <GameCard2D
               game={game}
               themeId={themeId}
-              index={idx}
-              selectedIndex={selectedIndex}
               isSelected={idx === selectedIndex}
-              isSoftwareGl={isSoftwareGl}
-              inspectRotation={idx === selectedIndex ? inspectRotation : { x: 0, y: 0 }}
-              onInspectChange={onInspectChange}
+              offsetFromCenter={idx - selectedIndex}
+              gameRunning={gameRunning}
               onSelect={() => onSelectIndex(idx)}
-              onResetInspect={onResetInspect}
+              onLaunch={onLaunchSelected}
             />
-          ))}
-        </group>
-      </Canvas>
+          </div>
+        ))}
+      </div>
     </div>
   );
 };

@@ -52,12 +52,54 @@ export const NotificationHost: React.FC<NotificationHostProps> = ({
             onClick={() => onDismiss(n.id)}
             className="pointer-events-auto cursor-pointer flex items-start gap-3 p-3.5 rounded-2xl bg-[#0D1322]/90 backdrop-blur-xl border border-white/15 shadow-2xl"
           >
-            <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-              {renderIcon(n.kind)}
-            </div>
+            {n.avatarUrl ? (
+              <div className="w-10 h-10 rounded-full overflow-hidden border border-white/25 bg-[#06080D] shrink-0">
+                {n.avatarIsVideo ? (
+                  <video
+                    src={n.avatarUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={n.avatarUrl}
+                    alt={n.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                )}
+              </div>
+            ) : n.kind === 'message' ? (
+              <div
+                className="w-10 h-10 rounded-full border border-white/25 flex items-center justify-center text-sm font-bold text-white shrink-0"
+                style={{ backgroundColor: `${n.accentColor || '#3B82F6'}55` }}
+              >
+                {n.title.trim().slice(0, 1).toUpperCase() || 'A'}
+              </div>
+            ) : (
+              <div className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
+                {renderIcon(n.kind)}
+              </div>
+            )}
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-white truncate">{n.title}</p>
               <p className="text-xs text-slate-300 mt-0.5 line-clamp-2">{n.body}</p>
+              {n.action && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    n.action?.onClick();
+                    onDismiss(n.id);
+                  }}
+                  className="mt-2 inline-flex items-center px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[11px] font-semibold text-rose-100 transition-colors"
+                >
+                  {n.action.label}
+                </button>
+              )}
             </div>
           </motion.div>
         ))}

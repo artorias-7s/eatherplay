@@ -1,7 +1,7 @@
 {
   "name": "aetherplay",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "AetherPlay PS4/PS5-inspired 3D Windows Game Launcher",
   "author": "AetherPlay",
   "type": "module",
@@ -11,10 +11,54 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "electron": "electron .",
     "build": "vite build",
-    "build:win": "vite build && electron-builder --win nsis --x64 --config electron-builder.json",
+    "build:win": "vite build && electron-builder --win --publish never",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist build server.js",
     "lint": "tsc --noEmit"
+  },
+  "build": {
+    "appId": "com.aetherplay.launcher",
+    "productName": "AetherPlay",
+    "asar": true,
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "build/**/*",
+      "electron/**/*",
+      "package.json",
+      "!src/**/*",
+      "!dist/**/*",
+      "!release/**/*"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "artorias-7s",
+        "repo": "AetherPlay-"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "AetherPlay",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false
+    }
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -24,6 +68,7 @@
     "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   BellOff,
   Check,
+  Cpu,
+  Download,
   KeyRound,
   Monitor,
   Music,
@@ -22,6 +24,7 @@ import {
   DisplayMode,
   LauncherSettings,
   OverlayPosition,
+  SystemUpdaterState,
   UserProfile,
 } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
@@ -43,6 +46,7 @@ export type SettingsTab =
   | 'display'
   | 'overlay'
   | 'integrations'
+  | 'system'
   | 'account'
   | 'admin';
 
@@ -52,9 +56,12 @@ interface SettingsSidebarProps {
   profile: UserProfile | null;
   settings: LauncherSettings;
   steamSync?: SteamSyncData | null;
+  updaterState?: SystemUpdaterState | null;
   scanningGames?: boolean;
   syncingSteam?: boolean;
   connectingSteam?: boolean;
+  onCheckSystemUpdate?: () => Promise<void>;
+  onRestartAndInstall?: () => Promise<void>;
   onScanInstalledGames?: () => Promise<void>;
   onConnectSteam?: (preferredSteamId?: string) => Promise<{
     connected: boolean;
@@ -88,9 +95,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   profile,
   settings,
   steamSync,
+  updaterState,
   scanningGames = false,
   syncingSteam = false,
   connectingSteam = false,
+  onCheckSystemUpdate,
+  onRestartAndInstall,
   onScanInstalledGames,
   onConnectSteam,
   onSyncSteamProfile,
@@ -103,10 +113,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const [steamGridKey, setSteamGridKey] = useState('');
   const [steamWebKey, setSteamWebKey] = useState('');
   const [steamId64, setSteamId64] = useState(settings.steamId64);
+  const [giphyKey, setGiphyKey] = useState('');
+  const [tenorKey, setTenorKey] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [savedError, setSavedError] = useState<string | null>(null);
   const [vibrationStatus, setVibrationStatus] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { layout, gamepadConnected, gamepadName, pulseNav, pulseTest } = useController();
   const isStaff = Boolean(profile?.isDev || profile?.isAdmin);
@@ -117,6 +131,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     { id: 'display', label: 'Display', icon: <Monitor className="w-4 h-4" /> },
     { id: 'overlay', label: 'Overlay', icon: <Sliders className="w-4 h-4" /> },
     { id: 'integrations', label: 'API Vault', icon: <KeyRound className="w-4 h-4" /> },
+    { id: 'system', label: 'System', icon: <Cpu className="w-4 h-4" /> },
     { id: 'account', label: 'Account', icon: <Trash2 className="w-4 h-4" /> },
     ...(isStaff
       ? [
@@ -130,20 +145,30 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   ];
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setConfirmDelete(false);
+      setDeletingAccount(false);
+      setDeleteError(null);
+      return;
+    }
     if (initialTab) {
       setTab(initialTab);
     }
     setSteamId64(settings.steamId64);
     setSavedNotice(null);
     setSavedError(null);
+    setConfirmDelete(false);
+    setDeleteError(null);
     getEncryptedSecrets().then((s) => {
       setSteamGridKey(s.steamGridDbApiKey || '');
       setSteamWebKey(s.steamWebApiKey || '');
+      setGiphyKey(s.giphyApiKey || '');
+      setTenorKey(s.tenorApiKey || '');
     });
   }, [isOpen, initialTab, settings.steamId64]);
 
   const cycleSettingsTab = (dir: -1 | 1) => {
+    if (confirmDelete) return;
     const idx = tabs.findIndex((t) => t.id === tab);
     const nextIdx = (idx + dir + tabs.length) % tabs.length;
     audioEngine.playNavigate();
@@ -154,8 +179,19 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   useControllerScopeActions(
     'modal',
     {
-      onBack: onClose,
-      onStart: onClose,
+      onBack: () => {
+        if (confirmDelete) {
+          if (!deletingAccount) {
+            setConfirmDelete(false);
+            setDeleteError(null);
+          }
+          return;
+        }
+        onClose();
+      },
+      onStart: () => {
+        if (!confirmDelete) onClose();
+      },
       onLb: () => cycleSettingsTab(-1),
       onRb: () => cycleSettingsTab(1),
     },
@@ -183,12 +219,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   };
 
   const handlePickCustomMusic = async () => {
-    const picked = await pickLocalMediaFile('audio', settings.customAudioUrl);
+    const picked = await pickLocalMediaFile(
+      'audio',
+      settings.customAudioUrl || settings.customBgmUrl,
+    );
     if (!picked) return;
     onUpdateSettings({
       customAudioUrl: picked.mediaUrl,
+      customBgmUrl: picked.mediaUrl,
       customAudioName: picked.fileName,
     });
+    audioEngine.setCustomAudio(picked.mediaUrl, true);
   };
 
   const handlePickWelcomeMusic = async () => {
@@ -198,6 +239,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       welcomeAudioUrl: picked.mediaUrl,
       welcomeAudioName: picked.fileName,
     });
+    audioEngine.setWelcomeCustomAudio(picked.mediaUrl, true);
   };
 
   const handleSaveApiKeys = async (e: React.FormEvent) => {
@@ -208,13 +250,19 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     const cleanGridKey = steamGridKey.trim();
     const cleanWebKey = steamWebKey.trim();
     const cleanSteamId = steamId64.trim();
+    const cleanGiphyKey = giphyKey.trim();
+    const cleanTenorKey = tenorKey.trim();
 
     await saveEncryptedSecret('steamGridDbApiKey', cleanGridKey);
     await saveEncryptedSecret('steamWebApiKey', cleanWebKey);
+    await saveEncryptedSecret('giphyApiKey', cleanGiphyKey);
+    await saveEncryptedSecret('tenorApiKey', cleanTenorKey);
     onUpdateSettings({
       steamId64: cleanSteamId,
       hasSteamGridKey: Boolean(cleanGridKey),
       hasSteamWebKey: Boolean(cleanWebKey),
+      hasGiphyKey: Boolean(cleanGiphyKey),
+      hasTenorKey: Boolean(cleanTenorKey),
     });
 
     if (cleanWebKey && /^\d{17}$/.test(cleanSteamId) && onSyncSteamProfile) {
@@ -251,7 +299,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   return (
     <div
       data-controller-scope="modal"
-      data-scope-id={`settings-${tab}`}
+      data-scope-id={confirmDelete ? 'settings-delete-confirm' : `settings-${tab}`}
       className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
@@ -518,16 +566,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <Upload className="w-3.5 h-3.5" />
                     <span>Choose Dashboard Track</span>
                   </button>
-                  {settings.customAudioUrl && (
+                  {(settings.customAudioUrl || settings.customBgmUrl) && (
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateSettings({ customAudioUrl: '', customAudioName: '' })
-                      }
+                      onClick={() => {
+                        onUpdateSettings({
+                          customAudioUrl: '',
+                          customBgmUrl: '',
+                          customAudioName: '',
+                        });
+                        audioEngine.setCustomAudio('', true);
+                      }}
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Use Built-In Console Audio</span>
+                      <span>Reset to Built-In PS5 Synth</span>
                     </button>
                   )}
                 </div>
@@ -1018,6 +1071,35 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="space-y-1.5">
+                  <label htmlFor="giphy-key" className="block text-xs text-slate-300">
+                    GIPHY API Key (Optional Override)
+                  </label>
+                  <input
+                    id="giphy-key"
+                    type="password"
+                    value={giphyKey}
+                    onChange={(e) => setGiphyKey(e.target.value)}
+                    placeholder="Uses built-in search if empty..."
+                    className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="tenor-key" className="block text-xs text-slate-300">
+                    Tenor v2 API Key (Optional Override)
+                  </label>
+                  <input
+                    id="tenor-key"
+                    type="password"
+                    value={tenorKey}
+                    onChange={(e) => setTenorKey(e.target.value)}
+                    placeholder="Uses built-in search if empty..."
+                    className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
+                  />
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="submit"
@@ -1077,6 +1159,120 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
             </form>
           )}
 
+          {tab === 'system' && (
+            <div className="space-y-5">
+              <div className="p-5 rounded-2xl bg-black/35 border border-white/10 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      AetherPlay System Software
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Installed Version:{' '}
+                      <span className="font-mono text-white font-semibold">
+                        v{updaterState?.currentVersion || '1.0.1'}
+                      </span>
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
+                    github.com/artorias-7s/AetherPlay-
+                  </span>
+                </div>
+
+                {updaterState?.status === 'downloading' && (
+                  <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/35 space-y-2">
+                    <div className="flex items-center justify-between text-xs text-sky-100 font-medium">
+                      <span>
+                        Downloading System Update{' '}
+                        {updaterState.latestVersion ? `v${updaterState.latestVersion}` : ''}
+                        ...
+                      </span>
+                      <span className="font-mono tabular-nums">{updaterState.percent}%</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-black/50 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-300"
+                        style={{ width: `${updaterState.percent}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {updaterState?.status === 'downloaded' && (
+                  <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-emerald-100">
+                      <p className="font-semibold">
+                        System Update{' '}
+                        {updaterState.latestVersion ? `v${updaterState.latestVersion} ` : ''}
+                        Ready
+                      </p>
+                      <p className="text-emerald-200/80 mt-0.5">
+                        {updaterState.restartCountdown !== null
+                          ? `Restarting silently and relaunching in ${updaterState.restartCountdown}s...`
+                          : 'Click Restart Now to apply update silently.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      data-controller-focusable="true"
+                      onClick={() => onRestartAndInstall?.()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-xs font-semibold text-[#06080D]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Restart Now</span>
+                    </button>
+                  </div>
+                )}
+
+                {updaterState?.message &&
+                  updaterState.status !== 'downloading' &&
+                  updaterState.status !== 'downloaded' && (
+                    <p
+                      className={`p-3 rounded-xl text-xs border ${
+                        updaterState.status === 'error'
+                          ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                          : updaterState.status === 'up-to-date'
+                            ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      {updaterState.message}
+                    </p>
+                  )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-slate-400 max-w-md leading-relaxed">
+                    Updates install silently without setup wizards and relaunch AetherPlay
+                    automatically when ready.
+                  </p>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    data-controller-focusable="true"
+                    disabled={
+                      updaterState?.status === 'checking' ||
+                      updaterState?.status === 'downloading'
+                    }
+                    onClick={() => onCheckSystemUpdate?.()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        updaterState?.status === 'checking' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>
+                      {updaterState?.status === 'checking'
+                        ? 'Checking GitHub...'
+                        : 'Check for System Update'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {tab === 'account' && (
             <div className="space-y-5">
               <div className="p-4 rounded-2xl bg-black/35 border border-white/10 flex items-center justify-between gap-3">
@@ -1088,6 +1284,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 </div>
                 <button
                   type="button"
+                  data-focusable="true"
+                  data-controller-focusable="true"
                   onClick={onSwitchAccount}
                   className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
                 >
@@ -1097,41 +1295,28 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
               <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/30 space-y-3">
                 <h3 className="text-sm font-semibold text-rose-200">
-                  Delete My Aether Account &amp; Local Vault
+                  Delete Aether Account &amp; Local Vault
                 </h3>
                 <p className="text-xs text-rose-100/80 leading-relaxed">
-                  Permanently deletes your cloud Supabase profile, friends, messages, and
-                  wipes all encrypted tokens, cached artwork, and preferences in{' '}
-                  <code className="font-mono">%APPDATA%</code>.
+                  Permanently deletes your Aether Account, profile, trophies, friends,
+                  and all chat messages from cloud and local{' '}
+                  <code className="font-mono">%APPDATA%</code> storage.
                 </p>
 
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-xs font-semibold text-rose-100"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete My Account</span>
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => onDeleteAccount()}
-                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white"
-                    >
-                      Confirm Permanent Deletion
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs text-slate-200"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  data-focusable="true"
+                  data-controller-focusable="true"
+                  onClick={() => {
+                    audioEngine.playSelect();
+                    setDeleteError(null);
+                    setConfirmDelete(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-xs font-semibold text-rose-100 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Aether Account</span>
+                </button>
               </div>
             </div>
           )}
@@ -1160,6 +1345,91 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Controller-Friendly 2-Step Account Deletion Confirmation Dialog */}
+      {confirmDelete && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 backdrop-blur-md p-6"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-account-dialog-title"
+          aria-describedby="delete-account-dialog-desc"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-[#0B101B] border border-rose-400/40 p-6 shadow-2xl space-y-5">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-300" />
+              </div>
+              <div className="space-y-1.5">
+                <h3
+                  id="delete-account-dialog-title"
+                  className="font-display text-lg font-semibold text-white"
+                >
+                  Delete Aether Account?
+                </h3>
+                <p
+                  id="delete-account-dialog-desc"
+                  className="text-xs text-slate-300 leading-relaxed"
+                >
+                  This will permanently delete your Aether Account, profile, trophies,
+                  friends, and all chat messages. This cannot be undone.
+                </p>
+              </div>
+            </div>
+
+            {deleteError && (
+              <p className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-xs text-rose-200">
+                {deleteError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                data-focusable="true"
+                data-controller-focusable="true"
+                data-controller-default="true"
+                disabled={deletingAccount}
+                onClick={() => {
+                  audioEngine.playBack();
+                  setConfirmDelete(false);
+                  setDeleteError(null);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 text-xs font-medium text-white transition-colors"
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                data-focusable="true"
+                data-controller-focusable="true"
+                disabled={deletingAccount}
+                onClick={async () => {
+                  setDeletingAccount(true);
+                  setDeleteError(null);
+                  try {
+                    await onDeleteAccount();
+                  } catch (err) {
+                    setDeleteError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Unable to delete account right now. Please try again.',
+                    );
+                    setDeletingAccount(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white shadow-lg transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {deletingAccount ? 'Deleting Account...' : 'Confirm Permanent Deletion'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -2,13 +2,13 @@
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
-title AetherPlay - Windows 11 Installer Builder
+title AetherPlay - Windows 11 Release Builder
 echo ============================================================
-echo   AetherPlay - Windows 11 Setup (.exe) Builder
+echo   AetherPlay - Windows 11 Setup (.exe) + latest.yml Builder
 echo ============================================================
 echo.
 
-:: 1. Verify Node.js & npm are installed
+:: 1. Verify Node.js & npm
 where node >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] Node.js was not found in PATH.
@@ -24,13 +24,26 @@ if errorlevel 1 (
     exit /b 1
 )
 
-echo [1/5] Node.js detected:
-node -v
+for /f "delims=" %%V in ('node -p "require('./package.json').version"') do set "CURRENT_VER=%%V"
+echo Current package.json version: v%CURRENT_VER%
+set "NEW_VER="
+set /p "NEW_VER=Enter new version (or press Enter to keep v%CURRENT_VER%): "
+
+if not "%NEW_VER%"=="" (
+    node -e "const fs=require('fs');const v=process.argv[1].trim();if(!/^\d+\.\d+\.\d+([-.][A-Za-z0-9.]+)?$/.test(v)){console.error('Invalid semver version:',v);process.exit(1);}const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.version=v;fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');" "%NEW_VER%"
+    if errorlevel 1 (
+        echo [ERROR] Invalid version number. Use format like 1.0.1
+        pause
+        exit /b 1
+    )
+    set "CURRENT_VER=%NEW_VER%"
+    echo Updated package.json version to v!CURRENT_VER!
+)
 echo.
 
-:: 2. Install base npm dependencies if needed (check vite binary, not just folder)
+:: 2. Install base npm dependencies if needed
 if not exist "node_modules\.bin\vite.cmd" (
-    echo [2/5] Installing project dependencies...
+    echo [1/4] Installing project dependencies...
     call npm install --no-audit --no-fund
     if errorlevel 1 (
         echo [WARN] Standard npm install hit a dependency conflict. Retrying with --legacy-peer-deps...
@@ -42,7 +55,7 @@ if not exist "node_modules\.bin\vite.cmd" (
         )
     )
 ) else (
-    echo [2/5] Base dependencies present.
+    echo [1/4] Base dependencies present.
 )
 echo.
 
@@ -52,7 +65,7 @@ if not exist "node_modules\electron\package.json" set "NEED_ELECTRON=1"
 if not exist "node_modules\.bin\electron-builder.cmd" set "NEED_ELECTRON=1"
 
 if "%NEED_ELECTRON%"=="1" (
-    echo [3/5] Installing Electron and electron-builder for Windows packaging...
+    echo [2/4] Installing Electron and electron-builder...
     call npm install --no-save -D --legacy-peer-deps --no-audit --no-fund electron electron-builder
     if errorlevel 1 (
         echo [ERROR] Failed to install electron / electron-builder.
@@ -60,26 +73,26 @@ if "%NEED_ELECTRON%"=="1" (
         exit /b 1
     )
 ) else (
-    echo [3/5] Electron and electron-builder ready.
+    echo [2/4] Electron and electron-builder ready.
 )
 echo.
 
-:: 4. Clean previous output and build Vite production bundle
-echo [4/5] Building production frontend bundle (dist/)...
+:: 4. Clean previous output and build Vite bundle (build/)
+echo [3/4] Building production bundle (npm run build)...
+if exist "build" rmdir /s /q "build"
 if exist "dist" rmdir /s /q "dist"
-if exist "release" rmdir /s /q "release"
 call npm run build
 if errorlevel 1 (
-    echo [ERROR] Vite production build failed.
+    echo [ERROR] Vite build failed.
     pause
     exit /b 1
 )
 echo.
 
-:: 5. Package Windows 11 NSIS Setup .exe (skipping code-sign auto-discovery for local builds)
-echo [5/5] Packaging Windows 11 x64 Installer (.exe)...
+:: 5. Build local Windows .exe installer + latest.yml into dist/ (no publish/upload)
+echo [4/4] Packaging Windows .exe + latest.yml into dist\ ...
 set "CSC_IDENTITY_AUTO_DISCOVERY=false"
-call npx --no-install electron-builder --win nsis --x64 --config electron-builder.json
+call npx electron-builder --win --publish never
 if errorlevel 1 (
     echo [ERROR] electron-builder packaging failed.
     pause
@@ -88,26 +101,18 @@ if errorlevel 1 (
 
 echo.
 echo ============================================================
-echo   Build Complete! Windows 11 Installer Ready:
+echo   Build Complete (v%CURRENT_VER%) - Ready for Manual Upload
 echo ============================================================
-set "INSTALLER_EXE="
-for %%F in ("release\*.exe") do (
-    echo   %%~fF
-    if not defined INSTALLER_EXE set "INSTALLER_EXE=%%~fF"
-)
+echo   Files generated in dist\:
+for %%F in ("dist\*.exe") do echo     %%~nxF
+if exist "dist\latest.yml" echo     latest.yml
+for %%F in ("dist\*.blockmap") do echo     %%~nxF
 echo.
-
-if defined INSTALLER_EXE (
-    choice /C YN /M "Do you want to launch the Windows 11 installer right now"
-    if errorlevel 2 (
-        explorer "release"
-    ) else (
-        start "" "!INSTALLER_EXE!"
-    )
-) else (
-    echo [WARN] Check the release\ folder for build output.
-    explorer "release"
-)
-
+echo   Upload both the .exe and latest.yml to:
+echo   https://github.com/artorias-7s/AetherPlay-/releases
+echo ============================================================
+echo.
+explorer "dist"
+pause
 endlocal
 exit /b 0

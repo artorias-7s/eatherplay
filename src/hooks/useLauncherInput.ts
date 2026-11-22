@@ -6,7 +6,7 @@ interface UseLauncherInputOptions {
   onPrev: () => void;
   onNext: () => void;
   onLaunch: () => void;
-  onResetInspect: () => void;
+  onResetInspect?: () => void;
   onCloseTopModal: () => void;
   onToggleOverlay: () => void;
 }
@@ -84,8 +84,10 @@ export function useLauncherInput({
           break;
         case 'r':
         case 'R':
-          e.preventDefault();
-          cb.onResetInspect();
+          if (cb.onResetInspect) {
+            e.preventDefault();
+            cb.onResetInspect();
+          }
           break;
         default:
           break;

@@ -12,8 +12,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   secretSet: (key, value) => ipcRenderer.invoke('secrets:set', { key, value }),
   wipeAllData: () => ipcRenderer.invoke('store:wipeAll'),
 
-  // Window Focus
+  // Window Focus & Email Confirmation Callback
   focusWindow: () => ipcRenderer.invoke('window:focus'),
+  startEmailCallbackServer: () => ipcRenderer.invoke('auth:startEmailCallbackServer'),
+  stopEmailCallbackServer: () => ipcRenderer.invoke('auth:stopEmailCallbackServer'),
 
   // Local Media & .exe + Steam/Epic Library
   pickAndCopyMedia: (kind, previousUrl) =>
@@ -40,8 +42,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('display:apply', displaySettings),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
-  // Notifications & Screenshot
+  // Notifications, GIF Search & Screenshot
+  notify: (payload) => ipcRenderer.invoke('notify:native', payload),
   notifyNative: (payload) => ipcRenderer.invoke('notify:native', payload),
+  searchGifs: (payload) => ipcRenderer.invoke('gifs:search', payload),
   captureScreenshot: () => ipcRenderer.invoke('screenshot:capture'),
 
   // Overlay & Shortcut
@@ -57,11 +61,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cancelDownload: (id) => ipcRenderer.invoke('download:cancel', id),
   revealDownload: (id) => ipcRenderer.invoke('download:reveal', id),
 
+  // System Auto-Updater
+  getUpdaterState: () => ipcRenderer.invoke('updater:getState'),
+  checkForSystemUpdate: () => ipcRenderer.invoke('updater:check'),
+  restartAndInstallUpdate: () => ipcRenderer.invoke('updater:restartAndInstall'),
+
   // Event Subscriptions
   onGameStateChange: (cb) => {
     const handler = (_e, data) => cb(data);
     ipcRenderer.on('game:stateChanged', handler);
     return () => ipcRenderer.removeListener('game:stateChanged', handler);
+  },
+  onGameArtworkUpdated: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('game:artworkUpdated', handler);
+    return () => ipcRenderer.removeListener('game:artworkUpdated', handler);
   },
   onDownloadsUpdate: (cb) => {
     const handler = (_e, list) => cb(list);
@@ -77,5 +91,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e, open) => cb(open);
     ipcRenderer.on('overlay:toggled', handler);
     return () => ipcRenderer.removeListener('overlay:toggled', handler);
+  },
+  onUpdaterState: (cb) => {
+    const handler = (_e, state) => cb(state);
+    ipcRenderer.on('updater:state', handler);
+    return () => ipcRenderer.removeListener('updater:state', handler);
+  },
+  onAuthConfirmedSignal: (cb) => {
+    const handler = (_e, payload) => cb(payload);
+    ipcRenderer.on('auth:confirmedSignal', handler);
+    return () => ipcRenderer.removeListener('auth:confirmedSignal', handler);
   },
 });
