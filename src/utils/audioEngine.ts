@@ -1,33 +1,80 @@
 import { ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from './themes';
 
-// Soothing PlayStation 4 & PlayStation 5 Audio Engine
-// Supports crystal-clear looping custom .mp3/.wav/.ogg music with smooth fade-in/fade-out
-// alongside procedural < 2.2kHz stereo reverb ambient pads & console UI chimes.
-
 class ConsoleAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private sfxFilter: BiquadFilterNode | null = null;
   private lowpass: BiquadFilterNode | null = null;
   private reverbNode: ConvolverNode | null = null;
 
   private enabled = true;
-  private masterVolume = 0.4;
-  private themeId: ThemeId = 'ps5-white-gold';
+  private sfxEnabled = true;
+  private musicEnabled = true;
+  private musicManuallyPaused = false;
+
+  private masterVolume = 0.65;
+  private sfxVolume = 0.78;
+  private musicVolume = 0.55;
+
+  private themeId: ThemeId = 'aether-white-gold';
   private customAudioUrl = '';
   private welcomeCustomAudioUrl = '';
   private activeAudioElUrl = '';
   private customAudioEl: HTMLAudioElement | null = null;
   private fadeRafId: number | null = null;
   private retryGestureBound = false;
+  private globalUnlockBound = false;
 
   private padOscillators: OscillatorNode[] = [];
   private loopTimer: number | null = null;
   private inGameSuspended = false;
   private bootPlayed = false;
   private musicScene: 'welcome' | 'dashboard' = 'welcome';
+  private playbackListeners = new Set<(playing: boolean) => void>();
+
+  constructor() {
+    this.bindGlobalGestureUnlock();
+  }
+
+  private bindGlobalGestureUnlock() {
+    if (this.globalUnlockBound || typeof window === 'undefined') return;
+    this.globalUnlockBound = true;
+    const onFirstGesture = () => {
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+      window.removeEventListener('click', onFirstGesture, true);
+      this.unlockAndStart();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('keydown', onFirstGesture, { capture: true, passive: true });
+    window.addEventListener('click', onFirstGesture, { capture: true, passive: true });
+  }
+
+  private notifyPlaybackListeners() {
+    const playing = this.isMusicPlaying();
+    this.playbackListeners.forEach((fn) => fn(playing));
+  }
+
+  public subscribePlayback(listener: (playing: boolean) => void): () => void {
+    this.playbackListeners.add(listener);
+    listener(this.isMusicPlaying());
+    return () => {
+      this.playbackListeners.delete(listener);
+    };
+  }
+
+  public isMusicPlaying(): boolean {
+    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+      return false;
+    }
+    if (this.getActiveCustomAudioUrl()) {
+      return Boolean(this.customAudioEl && !this.customAudioEl.paused);
+    }
+    return this.padOscillators.length > 0;
+  }
 
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -44,38 +91,48 @@ class ConsoleAudioEngine {
       const master = ctx.createGain();
       master.gain.value = this.enabled && !this.inGameSuspended ? this.masterVolume : 0;
 
-      // Ear-comfort low-pass filter (< 2.2kHz) for procedural synths & soft UI chimes
       const lpf = ctx.createBiquadFilter();
       lpf.type = 'lowpass';
       lpf.frequency.value = 1950;
       lpf.Q.value = 0.55;
 
-      // Spacious stereo reverb impulse response
       const reverb = ctx.createConvolver();
       reverb.buffer = this.buildStereoHallImpulse(ctx, 2.8, 2.6);
 
       const reverbWet = ctx.createGain();
-      reverbWet.gain.value = 0.38;
+      reverbWet.gain.value = 0.34;
 
       const musicGain = ctx.createGain();
-      musicGain.gain.value = 0.32;
+      musicGain.gain.value = this.getEffectiveMusicGainValue();
+
+      const sfxFilter = ctx.createBiquadFilter();
+      sfxFilter.type = 'lowpass';
+      sfxFilter.frequency.value = 5400;
+      sfxFilter.Q.value = 0.4;
 
       const sfxGain = ctx.createGain();
-      sfxGain.gain.value = 0.55;
+      sfxGain.gain.value = this.getEffectiveSfxGainValue();
 
       musicGain.connect(lpf);
-      sfxGain.connect(lpf);
-
       lpf.connect(master);
       lpf.connect(reverb);
       reverb.connect(reverbWet);
       reverbWet.connect(master);
+
+      sfxGain.connect(sfxFilter);
+      sfxFilter.connect(master);
+
+      const sfxReverbSend = ctx.createGain();
+      sfxReverbSend.gain.value = 0.14;
+      sfxFilter.connect(sfxReverbSend);
+      sfxReverbSend.connect(reverb);
 
       master.connect(ctx.destination);
 
       this.masterGain = master;
       this.musicGain = musicGain;
       this.sfxGain = sfxGain;
+      this.sfxFilter = sfxFilter;
       this.lowpass = lpf;
       this.reverbNode = reverb;
     }
@@ -85,6 +142,20 @@ class ConsoleAudioEngine {
     }
 
     return this.ctx;
+  }
+
+  private getEffectiveMusicGainValue(): number {
+    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1, this.musicVolume * 0.55));
+  }
+
+  private getEffectiveSfxGainValue(): number {
+    if (!this.enabled || !this.sfxEnabled || this.inGameSuspended) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1.2, this.sfxVolume * 0.85));
   }
 
   private buildStereoHallImpulse(
@@ -98,15 +169,17 @@ class ConsoleAudioEngine {
       const data = impulse.getChannelData(ch);
       for (let i = 0; i < length; i++) {
         const env = Math.pow(1 - i / length, decay);
-        data[i] = (Math.random() * 2 - 1) * env * 0.45;
+        data[i] = (Math.random() * 2 - 1) * env * 0.42;
       }
     }
     return impulse;
   }
 
   private getTargetCustomVolume(): number {
-    if (!this.enabled || this.inGameSuspended) return 0;
-    return Math.max(0, Math.min(1, this.masterVolume * 0.72));
+    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+      return 0;
+    }
+    return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume * 0.92));
   }
 
   private cancelFade() {
@@ -201,6 +274,15 @@ class ConsoleAudioEngine {
       : this.customAudioUrl;
   }
 
+  private shouldPlayMusic(): boolean {
+    return (
+      this.enabled &&
+      this.musicEnabled &&
+      !this.musicManuallyPaused &&
+      !this.inGameSuspended
+    );
+  }
+
   private startCustomAudioElement(url: string) {
     if (typeof window === 'undefined') return;
     const audio = new Audio(url);
@@ -211,27 +293,30 @@ class ConsoleAudioEngine {
     this.customAudioEl = audio;
     this.activeAudioElUrl = url;
 
-    if (this.enabled && !this.inGameSuspended) {
+    if (this.shouldPlayMusic()) {
       const targetVol = this.getTargetCustomVolume();
       audio
         .play()
         .then(() => {
-          if (this.customAudioEl === audio && this.enabled && !this.inGameSuspended) {
-            this.fadeAudioElement(audio, targetVol, 700);
+          if (this.customAudioEl === audio && this.shouldPlayMusic()) {
+            this.fadeAudioElement(audio, targetVol, 550);
           }
+          this.notifyPlaybackListeners();
         })
         .catch(() => {
-          // If Chromium blocks autoplay prior to user interaction, retry on first gesture
           this.bindAutoplayGestureRetry();
+          this.notifyPlaybackListeners();
         });
+    } else {
+      this.notifyPlaybackListeners();
     }
   }
 
   private syncActiveMusicTrack(forceRestart = false) {
     const desiredUrl = this.getActiveCustomAudioUrl();
+    const shouldPlay = this.shouldPlayMusic();
 
     if (desiredUrl) {
-      // Custom .mp3/.wav/.ogg track active — ensure procedural synth loop is halted immediately
       this.stopAmbientLoop();
 
       if (forceRestart || desiredUrl !== this.activeAudioElUrl || !this.customAudioEl) {
@@ -241,46 +326,54 @@ class ConsoleAudioEngine {
       }
 
       if (this.customAudioEl) {
-        if (this.enabled && !this.inGameSuspended) {
+        if (shouldPlay) {
           const targetVol = this.getTargetCustomVolume();
           if (this.customAudioEl.paused) {
             this.customAudioEl.volume = 0;
             this.customAudioEl
               .play()
               .then(() => {
-                if (this.customAudioEl && this.enabled && !this.inGameSuspended) {
-                  this.fadeAudioElement(this.customAudioEl, targetVol, 550);
+                if (this.customAudioEl && this.shouldPlayMusic()) {
+                  this.fadeAudioElement(this.customAudioEl, targetVol, 450);
                 }
+                this.notifyPlaybackListeners();
               })
               .catch(() => {
                 this.bindAutoplayGestureRetry();
+                this.notifyPlaybackListeners();
               });
           } else {
-            this.fadeAudioElement(this.customAudioEl, targetVol, 280);
+            this.fadeAudioElement(this.customAudioEl, targetVol, 220);
+            this.notifyPlaybackListeners();
           }
         } else if (!this.customAudioEl.paused) {
-          this.fadeAudioElement(this.customAudioEl, 0, 260, () => {
-            if (!this.enabled || this.inGameSuspended) {
+          this.fadeAudioElement(this.customAudioEl, 0, 220, () => {
+            if (!this.shouldPlayMusic()) {
               this.customAudioEl?.pause();
+              this.notifyPlaybackListeners();
             }
           });
+        } else {
+          this.notifyPlaybackListeners();
         }
       }
       return;
     }
 
-    // Reverting to built-in PS4/PS5 procedural synth pads
     if (this.customAudioEl || this.activeAudioElUrl) {
-      this.stopAndDisposeCustomElement(320);
+      this.stopAndDisposeCustomElement(280);
     }
 
-    if (this.enabled && !this.inGameSuspended) {
+    if (shouldPlay) {
       this.ensureContext();
       if (forceRestart) {
         this.stopAmbientLoop();
       }
       this.startAmbientLoop();
+    } else {
+      this.stopAmbientLoop();
     }
+    this.notifyPlaybackListeners();
   }
 
   public unlockAndStart() {
@@ -296,24 +389,60 @@ class ConsoleAudioEngine {
 
   public setEnabled(enabled: boolean) {
     this.enabled = enabled;
-    this.syncMasterGain();
-    if (!enabled) {
-      this.stopAmbientLoop();
-      if (this.customAudioEl && !this.customAudioEl.paused) {
-        this.fadeAudioElement(this.customAudioEl, 0, 240, () => {
-          if (!this.enabled) this.customAudioEl?.pause();
-        });
-      }
-    } else if (!this.inGameSuspended) {
-      this.syncActiveMusicTrack();
+    this.syncChannelGains();
+    this.syncActiveMusicTrack();
+  }
+
+  public setSfxEnabled(enabled: boolean) {
+    this.sfxEnabled = enabled;
+    this.syncChannelGains();
+  }
+
+  public setMusicEnabled(enabled: boolean) {
+    this.musicEnabled = enabled;
+    if (enabled) {
+      this.musicManuallyPaused = false;
     }
+    this.syncChannelGains();
+    this.syncActiveMusicTrack();
+  }
+
+  public toggleMusicPlayback(): boolean {
+    if (!this.enabled || !this.musicEnabled) {
+      this.musicEnabled = true;
+      this.musicManuallyPaused = false;
+    } else {
+      this.musicManuallyPaused = !this.musicManuallyPaused;
+    }
+    this.syncChannelGains();
+    this.syncActiveMusicTrack();
+    return !this.musicManuallyPaused;
+  }
+
+  public setMusicPaused(paused: boolean) {
+    this.musicManuallyPaused = paused;
+    this.syncChannelGains();
+    this.syncActiveMusicTrack();
   }
 
   public setMasterVolume(vol: number) {
     this.masterVolume = Math.max(0, Math.min(1, vol));
-    this.syncMasterGain();
-    if (this.customAudioEl && this.enabled && !this.inGameSuspended) {
-      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 140);
+    this.syncChannelGains();
+    if (this.customAudioEl && this.shouldPlayMusic()) {
+      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 120);
+    }
+  }
+
+  public setSfxVolume(vol: number) {
+    this.sfxVolume = Math.max(0, Math.min(1, vol));
+    this.syncChannelGains();
+  }
+
+  public setMusicVolume(vol: number) {
+    this.musicVolume = Math.max(0, Math.min(1, vol));
+    this.syncChannelGains();
+    if (this.customAudioEl && this.shouldPlayMusic()) {
+      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 120);
     }
   }
 
@@ -321,8 +450,7 @@ class ConsoleAudioEngine {
     if (this.themeId === themeId) return;
     this.themeId = themeId;
     if (
-      this.enabled &&
-      !this.inGameSuspended &&
+      this.shouldPlayMusic() &&
       !this.getActiveCustomAudioUrl() &&
       this.musicScene === 'dashboard' &&
       this.ctx
@@ -343,6 +471,7 @@ class ConsoleAudioEngine {
     this.customAudioUrl = url;
     if (forcePlay) {
       this.musicScene = 'dashboard';
+      this.musicManuallyPaused = false;
     }
     if (this.musicScene === 'dashboard' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
@@ -354,6 +483,7 @@ class ConsoleAudioEngine {
     this.welcomeCustomAudioUrl = url;
     if (forcePlay) {
       this.musicScene = 'welcome';
+      this.musicManuallyPaused = false;
     }
     if (this.musicScene === 'welcome' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
@@ -373,6 +503,7 @@ class ConsoleAudioEngine {
         if (this.inGameSuspended) this.customAudioEl?.pause();
       });
     }
+    this.notifyPlaybackListeners();
     window.setTimeout(() => {
       if (this.inGameSuspended && this.ctx?.state === 'running') {
         this.ctx.suspend().catch(() => undefined);
@@ -386,25 +517,38 @@ class ConsoleAudioEngine {
     if (ctx && ctx.state === 'suspended') {
       ctx.resume().catch(() => undefined);
     }
-    this.syncMasterGain();
+    this.syncChannelGains();
     this.syncActiveMusicTrack();
   }
 
-  private syncMasterGain() {
-    if (!this.ctx || !this.masterGain) return;
+  private syncChannelGains() {
+    if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const target = this.enabled && !this.inGameSuspended ? this.masterVolume : 0;
-    this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setTargetAtTime(target, now, 0.16);
+    if (this.masterGain) {
+      const target = this.enabled && !this.inGameSuspended ? this.masterVolume : 0;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(target, now, 0.08);
+    }
+    if (this.musicGain) {
+      this.musicGain.gain.cancelScheduledValues(now);
+      this.musicGain.gain.setTargetAtTime(this.getEffectiveMusicGainValue(), now, 0.1);
+    }
+    if (this.sfxGain) {
+      this.sfxGain.gain.cancelScheduledValues(now);
+      this.sfxGain.gain.setTargetAtTime(this.getEffectiveSfxGainValue(), now, 0.03);
+    }
+  }
+
+  private canPlaySfx(): boolean {
+    return this.enabled && this.sfxEnabled && !this.inGameSuspended;
   }
 
   public playWelcomeStartupChime() {
-    if (!this.enabled || this.inGameSuspended) return;
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
 
     const now = ctx.currentTime;
-    // Warm PS5-inspired ascending suspended-9th welcome chord
     const notes = [196.0, 293.66, 369.99, 440.0, 587.33];
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -425,18 +569,17 @@ class ConsoleAudioEngine {
   }
 
   private startAmbientLoop() {
-    if (!this.enabled || this.inGameSuspended || this.getActiveCustomAudioUrl()) return;
+    if (!this.shouldPlayMusic() || this.getActiveCustomAudioUrl()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.musicGain) return;
 
     if (this.padOscillators.length > 0) return;
 
-    const theme = CONSOLE_THEMES[this.themeId] || CONSOLE_THEMES['ps5-white-gold'];
-    const welcomeChord = [174.61, 261.63, 329.63, 392.0]; // Ethereal Fmaj9 login pads
+    const theme = CONSOLE_THEMES[this.themeId] || CONSOLE_THEMES['aether-white-gold'];
+    const welcomeChord = [174.61, 261.63, 329.63, 392.0];
     const baseChord = this.musicScene === 'welcome' ? welcomeChord : theme.ambientChord;
     const now = ctx.currentTime;
 
-    // Gentle continuous sine harmonic drone pad
     baseChord.slice(0, 3).forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -445,7 +588,7 @@ class ConsoleAudioEngine {
       osc.detune.setValueAtTime((i - 1) * 4, now);
 
       g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(this.musicScene === 'welcome' ? 0.08 : 0.075, now + 2.2);
+      g.gain.linearRampToValueAtTime(this.musicScene === 'welcome' ? 0.09 : 0.085, now + 2.0);
 
       osc.connect(g);
       g.connect(this.musicGain!);
@@ -453,12 +596,10 @@ class ConsoleAudioEngine {
       this.padOscillators.push(osc);
     });
 
-    // Subtle slow melodic Rhodes-style shimmer droplets every 3.6s
     let step = 0;
     const triggerDroplet = () => {
       if (
-        !this.enabled ||
-        this.inGameSuspended ||
+        !this.shouldPlayMusic() ||
         !this.ctx ||
         !this.musicGain ||
         this.getActiveCustomAudioUrl()
@@ -479,7 +620,7 @@ class ConsoleAudioEngine {
       osc.frequency.setValueAtTime(freq, t);
 
       g.gain.setValueAtTime(0.0001, t);
-      g.gain.linearRampToValueAtTime(0.05, t + 0.18);
+      g.gain.linearRampToValueAtTime(0.055, t + 0.18);
       g.gain.exponentialRampToValueAtTime(0.0001, t + 2.8);
 
       osc.connect(g);
@@ -502,74 +643,97 @@ class ConsoleAudioEngine {
         osc.stop();
         osc.disconnect();
       } catch {
-        // Ignore already stopped
       }
     });
     this.padOscillators = [];
   }
 
   public playNavigate() {
-    if (!this.enabled || this.inGameSuspended) return;
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(420, now);
-    osc.frequency.exponentialRampToValueAtTime(520, now + 0.055);
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.045);
 
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.08, now + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+    g.gain.linearRampToValueAtTime(0.11, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
 
     osc.connect(g);
     g.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.1);
+    osc.stop(now + 0.095);
   }
 
-  public playSelect() {
-    if (!this.enabled || this.inGameSuspended) return;
+  public playConfirm() {
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
-    [523.25, 659.25].forEach((freq, i) => {
+    [523.25, 783.99].forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, now + i * 0.05);
-      g.gain.setValueAtTime(0.0001, now + i * 0.05);
-      g.gain.linearRampToValueAtTime(0.09, now + i * 0.05 + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.05 + 0.24);
+      osc.type = i === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.045);
+      g.gain.setValueAtTime(0.0001, now + i * 0.045);
+      g.gain.linearRampToValueAtTime(0.12, now + i * 0.045 + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.045 + 0.24);
       osc.connect(g);
       g.connect(this.sfxGain!);
-      osc.start(now + i * 0.05);
-      osc.stop(now + i * 0.05 + 0.25);
+      osc.start(now + i * 0.045);
+      osc.stop(now + i * 0.045 + 0.26);
     });
   }
 
+  public playSelect() {
+    this.playConfirm();
+  }
+
   public playBack() {
-    if (!this.enabled || this.inGameSuspended) return;
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(440, now);
-    osc.frequency.exponentialRampToValueAtTime(290, now + 0.12);
+    osc.frequency.setValueAtTime(460, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.11);
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(0.08, now + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+    g.gain.linearRampToValueAtTime(0.1, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
     osc.connect(g);
     g.connect(this.sfxGain);
     osc.start(now);
-    osc.stop(now + 0.16);
+    osc.stop(now + 0.15);
+  }
+
+  public playError() {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [220, 175].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.07);
+      g.gain.setValueAtTime(0.0001, now + idx * 0.07);
+      g.gain.linearRampToValueAtTime(0.11, now + idx * 0.07 + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.07 + 0.18);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(now + idx * 0.07);
+      osc.stop(now + idx * 0.07 + 0.2);
+    });
   }
 
   public playNotification() {
-    if (!this.enabled || this.inGameSuspended) return;
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -577,19 +741,19 @@ class ConsoleAudioEngine {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-      g.gain.setValueAtTime(0.0001, now + idx * 0.09);
-      g.gain.linearRampToValueAtTime(0.085, now + idx * 0.09 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.45);
+      osc.frequency.setValueAtTime(freq, now + idx * 0.085);
+      g.gain.setValueAtTime(0.0001, now + idx * 0.085);
+      g.gain.linearRampToValueAtTime(0.11, now + idx * 0.085 + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.085 + 0.44);
       osc.connect(g);
       g.connect(this.sfxGain!);
-      osc.start(now + idx * 0.09);
-      osc.stop(now + idx * 0.09 + 0.48);
+      osc.start(now + idx * 0.085);
+      osc.stop(now + idx * 0.085 + 0.46);
     });
   }
 
   public playLaunch() {
-    if (!this.enabled || this.inGameSuspended) return;
+    if (!this.canPlaySfx()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -599,7 +763,7 @@ class ConsoleAudioEngine {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, now + idx * 0.06);
       g.gain.setValueAtTime(0.0001, now + idx * 0.06);
-      g.gain.linearRampToValueAtTime(0.1, now + idx * 0.06 + 0.03);
+      g.gain.linearRampToValueAtTime(0.12, now + idx * 0.06 + 0.025);
       g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.06 + 0.65);
       osc.connect(g);
       g.connect(this.sfxGain!);

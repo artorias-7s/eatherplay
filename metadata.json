@@ -1,6 +1,6 @@
 {
   "name": "AetherPlay",
-  "description": "PS4/PS5-inspired 3D game showcase launcher with controller navigation, soothing console audio, and an in-game overlay.",
+  "description": "Next-gen AetherPlay 2D/3D PC game showcase launcher with controller navigation, soothing console audio, and an in-game overlay.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -124,7 +124,7 @@ export const LauncherStage: React.FC<LauncherStageProps> = ({
     >
       <div
         className={`flex items-center gap-7 sm:gap-9 py-14 ${
-          transitionReady ? 'ps-carousel-track' : ''
+          transitionReady ? 'aether-carousel-track' : ''
         }`}
         style={{
           transform: `translate3d(${trackOffsetX}px, 0, 0)`,

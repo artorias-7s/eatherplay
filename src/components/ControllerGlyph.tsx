@@ -1,6 +1,6 @@
 import React from 'react';
 
-export type GamepadLayout = 'xbox' | 'playstation';
+export type GamepadLayout = 'xbox' | 'symbols';
 
 export type ControllerButtonName =
   | 'confirm'
@@ -9,6 +9,8 @@ export type ControllerButtonName =
   | 'y'
   | 'lb'
   | 'rb'
+  | 'lt'
+  | 'rt'
   | 'dpad'
   | 'rs'
   | 'start'
@@ -26,19 +28,19 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
   layout = 'xbox',
   className = '',
 }) => {
-  const isPS = layout === 'playstation';
+  const isSymbols = layout === 'symbols';
 
   if (button === 'confirm') {
     return (
       <span
         aria-hidden="true"
         className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 ${
-          isPS
+          isSymbols
             ? 'border-sky-400/60 text-sky-300 bg-sky-500/15'
             : 'border-emerald-400/60 text-emerald-300 bg-emerald-500/15'
         } ${className}`}
       >
-        {isPS ? '✕' : 'A'}
+        {isSymbols ? '✕' : 'A'}
       </span>
     );
   }
@@ -49,7 +51,7 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
         aria-hidden="true"
         className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 border-rose-400/60 text-rose-300 bg-rose-500/15 ${className}`}
       >
-        {isPS ? '○' : 'B'}
+        {isSymbols ? '○' : 'B'}
       </span>
     );
   }
@@ -59,12 +61,12 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
       <span
         aria-hidden="true"
         className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 ${
-          isPS
+          isSymbols
             ? 'border-fuchsia-400/60 text-fuchsia-300 bg-fuchsia-500/15'
             : 'border-blue-400/60 text-blue-300 bg-blue-500/15'
         } ${className}`}
       >
-        {isPS ? '□' : 'X'}
+        {isSymbols ? '□' : 'X'}
       </span>
     );
   }
@@ -74,12 +76,12 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
       <span
         aria-hidden="true"
         className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[10px] font-bold leading-none border shrink-0 ${
-          isPS
+          isSymbols
             ? 'border-emerald-400/60 text-emerald-300 bg-emerald-500/15'
             : 'border-amber-400/60 text-amber-300 bg-amber-500/15'
         } ${className}`}
       >
-        {isPS ? '△' : 'Y'}
+        {isSymbols ? '△' : 'Y'}
       </span>
     );
   }
@@ -88,13 +90,15 @@ export const ControllerGlyph: React.FC<ControllerGlyphProps> = ({
     Exclude<ControllerButtonName, 'confirm' | 'back' | 'x' | 'y'>,
     string
   > = {
-    lb: isPS ? 'L1' : 'LB',
-    rb: isPS ? 'R1' : 'RB',
+    lb: isSymbols ? 'L1' : 'LB',
+    rb: isSymbols ? 'R1' : 'RB',
+    lt: isSymbols ? 'L2' : 'LT',
+    rt: isSymbols ? 'R2' : 'RT',
     dpad: 'D-Pad',
-    rs: isPS ? 'R3' : 'RS',
-    start: isPS ? 'Options' : 'Menu',
-    select: isPS ? 'Create' : 'View',
-    guide: isPS ? 'PS' : 'Guide',
+    rs: isSymbols ? 'R3' : 'RS',
+    start: isSymbols ? 'Options' : 'Menu',
+    select: isSymbols ? 'Create' : 'View',
+    guide: isSymbols ? 'Home' : 'Guide',
   };
 
   return (

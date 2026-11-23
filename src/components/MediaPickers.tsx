@@ -15,10 +15,6 @@ interface SmartGifImageProps {
   className?: string;
 }
 
-/**
- * Memory-conscious animated media component:
- * Pauses off-screen videos/GIFs using IntersectionObserver so RAM & GPU stay light.
- */
 export const SmartGifImage: React.FC<SmartGifImageProps> = ({
   src,
   previewUrl,

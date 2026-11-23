@@ -96,7 +96,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   const [now, setNow] = useState(() => new Date());
   const [accountView, setAccountView] = useState<AccountView>('list');
 
-  // Forms
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -114,7 +113,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   const cloudReady = isSupabaseConfigured();
   const { layout } = useController();
-  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
 
   const signupEmailDomain = React.useMemo(() => {
     const trimmed = email.trim().toLowerCase();
@@ -173,7 +172,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         setErrorMsg(
           err instanceof Error ? err.message : 'Unable to complete email confirmation.',
         );
-        // Keep callback server alive so another link click or Resend works cleanly
         startEmailCallbackServer().catch(() => undefined);
       } finally {
         setBusy(false);
@@ -186,7 +184,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     ],
   );
 
-  // Listen strictly for the direct confirmation signal from main.js while waiting
   useEffect(() => {
     if (accountView !== 'verify') return;
     completingSignalRef.current = false;
@@ -198,7 +195,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     };
   }, [accountView, handleConfirmationSignal]);
 
-  // Web-preview fallback: handle confirmation redirect directly if opened in browser
   useEffect(() => {
     if (!cloudReady || typeof window === 'undefined') return;
     const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
@@ -224,14 +220,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     handleConfirmationSignal(signal).catch(() => undefined);
   }, [cloudReady, handleConfirmationSignal]);
 
-  // Ensure local HTTP callback server is closed if WelcomeScreen unmounts
   useEffect(() => {
     return () => {
       stopEmailCallbackServer().catch(() => undefined);
     };
   }, []);
 
-  // Live case-insensitive Gamertag availability check while signing up
   useEffect(() => {
     if (accountView !== 'signup' || !cloudReady) {
       setUsernameStatus('idle');
@@ -680,7 +674,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   </div>
                 )}
 
-                {/* PS5-style Horizontal Circular Avatar Picker */}
                 <div className="flex flex-wrap items-start justify-center gap-8 sm:gap-10 py-4">
                   {savedAccounts.map((prof, idx) => {
                     const accent = prof.accentColor || theme.accentHex;
@@ -749,7 +742,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     );
                   })}
 
-                  {/* Circular + Add Aether Account Button */}
                   <div className="flex flex-col items-center gap-3 w-36">
                     <button
                       type="button"

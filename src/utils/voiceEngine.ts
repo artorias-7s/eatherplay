@@ -11,8 +11,20 @@ export interface VoicePeerState {
   accentColor: string;
   muted: boolean;
   deafened: boolean;
-  volume: number; // 0..1.5 (1 = 100%)
+  volume: number;
   connectionState: RTCPeerConnectionState;
+  screenSharing: boolean;
+  screenSourceName: string | null;
+}
+
+export interface RemoteScreenShare {
+  userId: string;
+  username: string;
+  avatarUrl: string;
+  avatarIsVideo: boolean;
+  accentColor: string;
+  sourceName: string;
+  stream: MediaStream;
 }
 
 export interface VoiceEngineSnapshot {
@@ -26,13 +38,27 @@ export interface VoiceEngineSnapshot {
   peers: VoicePeerState[];
   speakingMap: Record<string, boolean>;
   error: string | null;
+  isSharingScreen: boolean;
+  sharingSourceName: string | null;
+  sharingWithAudio: boolean;
+  localScreenStream: MediaStream | null;
+  remoteScreens: RemoteScreenShare[];
+}
+
+interface SelfPeerWirePayload extends VoicePeerState {
+  screenStreamId: string | null;
 }
 
 interface PeerRuntime {
   pc: RTCPeerConnection;
   state: VoicePeerState;
   pendingIce: RTCIceCandidateInit[];
+  micStreamId: string | null;
+  screenStreamId: string | null;
   remoteStream: MediaStream | null;
+  remoteScreenStream: MediaStream | null;
+  screenSenders: RTCRtpSender[];
+  pendingOffer: boolean;
   audioEl: HTMLAudioElement | null;
   analyser: AnalyserNode | null;
   sourceNode: MediaStreamAudioSourceNode | null;
@@ -85,6 +111,11 @@ class VoiceEngine {
   private deafened = false;
   private error: string | null = null;
 
+  private isSharingScreen = false;
+  private sharingSourceName: string | null = null;
+  private sharingWithAudio = false;
+  private screenStream: MediaStream | null = null;
+
   private currentUser: UserProfile | null = null;
   private localStream: MediaStream | null = null;
   private channel: RealtimeChannel | null = null;
@@ -101,6 +132,26 @@ class VoiceEngine {
   private listeners = new Set<(snap: VoiceEngineSnapshot) => void>();
 
   getSnapshot(): VoiceEngineSnapshot {
+    const remoteScreens: RemoteScreenShare[] = [];
+    for (const runtime of this.peers.values()) {
+      if (runtime.state.screenSharing && runtime.remoteScreenStream) {
+        const hasLiveTrack = runtime.remoteScreenStream
+          .getTracks()
+          .some((t) => t.readyState === 'live');
+        if (hasLiveTrack) {
+          remoteScreens.push({
+            userId: runtime.state.userId,
+            username: runtime.state.username,
+            avatarUrl: runtime.state.avatarUrl,
+            avatarIsVideo: runtime.state.avatarIsVideo,
+            accentColor: runtime.state.accentColor,
+            sourceName: runtime.state.screenSourceName || 'Shared Screen',
+            stream: runtime.remoteScreenStream,
+          });
+        }
+      }
+    }
+
     return {
       status: this.status,
       roomId: this.roomId,
@@ -112,6 +163,11 @@ class VoiceEngine {
       peers: Array.from(this.peers.values()).map((p) => ({ ...p.state })),
       speakingMap: { ...this.speakingMap },
       error: this.error,
+      isSharingScreen: this.isSharingScreen,
+      sharingSourceName: this.sharingSourceName,
+      sharingWithAudio: this.sharingWithAudio,
+      localScreenStream: this.screenStream,
+      remoteScreens,
     };
   }
 
@@ -284,7 +340,6 @@ class VoiceEngine {
 
     try {
       const stream = await this.captureMicrophone();
-      // Guard against hang-up during mic prompt
       if (this.roomId !== options.roomId) {
         stream.getTracks().forEach((t) => t.stop());
         return;
@@ -304,11 +359,10 @@ class VoiceEngine {
 
       ch.on('broadcast', { event: 'voice-hello' }, ({ payload }) => {
         if (!payload || !this.currentUser) return;
-        const from = payload.user as VoicePeerState | undefined;
+        const from = payload.user as SelfPeerWirePayload | undefined;
         if (!from?.userId || from.userId === this.currentUser.id) return;
         const runtime = this.ensurePeer(from);
         this.broadcastState('voice-welcome', from.userId);
-        // Deterministic glare avoidance: lexicographically larger ID initiates offer
         if (this.currentUser.id > from.userId && runtime.pc.signalingState === 'stable') {
           this.sendOffer(from.userId).catch(() => undefined);
         }
@@ -316,7 +370,7 @@ class VoiceEngine {
         .on('broadcast', { event: 'voice-welcome' }, ({ payload }) => {
           if (!payload || !this.currentUser) return;
           if (payload.toUserId && payload.toUserId !== this.currentUser.id) return;
-          const from = payload.user as VoicePeerState | undefined;
+          const from = payload.user as SelfPeerWirePayload | undefined;
           if (!from?.userId || from.userId === this.currentUser.id) return;
           const runtime = this.ensurePeer(from);
           if (this.currentUser.id > from.userId && runtime.pc.signalingState === 'stable') {
@@ -326,7 +380,7 @@ class VoiceEngine {
         .on('broadcast', { event: 'voice-offer' }, async ({ payload }) => {
           if (!payload || !this.currentUser) return;
           if (payload.toUserId !== this.currentUser.id) return;
-          const from = payload.user as VoicePeerState | undefined;
+          const from = payload.user as SelfPeerWirePayload | undefined;
           if (!from?.userId || !payload.sdp) return;
           const runtime = this.ensurePeer(from);
           try {
@@ -354,7 +408,6 @@ class VoiceEngine {
               })
               .catch(() => undefined);
           } catch {
-            // Ignore transient negotiation race; ICE/next offer recovers cleanly
           }
         })
         .on('broadcast', { event: 'voice-answer' }, async ({ payload }) => {
@@ -368,7 +421,6 @@ class VoiceEngine {
             );
             await this.flushPendingIce(runtime);
           } catch {
-            // Ignore duplicate answer
           }
         })
         .on('broadcast', { event: 'voice-ice' }, async ({ payload }) => {
@@ -392,6 +444,30 @@ class VoiceEngine {
           if (runtime.state.muted) {
             this.speakingMap[runtime.state.userId] = false;
           }
+          this.emit();
+        })
+        .on('broadcast', { event: 'screen-share-started' }, ({ payload }) => {
+          if (!payload || !this.currentUser) return;
+          const runtime = this.peers.get(String(payload.userId || ''));
+          if (!runtime) return;
+          runtime.state.screenSharing = true;
+          runtime.state.screenSourceName =
+            typeof payload.sourceName === 'string' && payload.sourceName.trim()
+              ? payload.sourceName.trim()
+              : 'Shared Screen';
+          if (typeof payload.streamId === 'string' && payload.streamId) {
+            runtime.screenStreamId = payload.streamId;
+          }
+          this.emit();
+        })
+        .on('broadcast', { event: 'screen-share-stopped' }, ({ payload }) => {
+          if (!payload || !this.currentUser) return;
+          const runtime = this.peers.get(String(payload.userId || ''));
+          if (!runtime) return;
+          runtime.state.screenSharing = false;
+          runtime.state.screenSourceName = null;
+          runtime.screenStreamId = null;
+          runtime.remoteScreenStream = null;
           this.emit();
         })
         .on('broadcast', { event: 'voice-bye' }, ({ payload }) => {
@@ -418,7 +494,6 @@ class VoiceEngine {
       this.broadcastState('voice-hello');
       this.emit();
 
-      // Ring invited peers if initiating a call
       if (options.inviteFriendIds?.length) {
         for (const friendId of options.inviteFriendIds) {
           this.ringFriend(
@@ -442,7 +517,7 @@ class VoiceEngine {
     }
   }
 
-  private buildSelfPeerPayload(): VoicePeerState {
+  private buildSelfPeerPayload(): SelfPeerWirePayload {
     const u = this.currentUser!;
     return {
       userId: u.id,
@@ -455,6 +530,9 @@ class VoiceEngine {
       deafened: this.deafened,
       volume: 1,
       connectionState: 'connected',
+      screenSharing: this.isSharingScreen,
+      screenSourceName: this.sharingSourceName,
+      screenStreamId: this.screenStream?.id || null,
     };
   }
 
@@ -472,19 +550,30 @@ class VoiceEngine {
       .catch(() => undefined);
   }
 
-  private ensurePeer(remote: VoicePeerState): PeerRuntime {
+  private ensurePeer(remote: Partial<SelfPeerWirePayload> & { userId: string }): PeerRuntime {
     const existing = this.peers.get(remote.userId);
     if (existing) {
       existing.state = {
         ...existing.state,
-        username: remote.username,
-        tagCode: remote.tagCode,
-        avatarUrl: remote.avatarUrl,
-        avatarIsVideo: remote.avatarIsVideo,
-        accentColor: remote.accentColor,
-        muted: remote.muted,
-        deafened: remote.deafened,
+        username: remote.username ?? existing.state.username,
+        tagCode: remote.tagCode ?? existing.state.tagCode,
+        avatarUrl: remote.avatarUrl ?? existing.state.avatarUrl,
+        avatarIsVideo: remote.avatarIsVideo ?? existing.state.avatarIsVideo,
+        accentColor: remote.accentColor ?? existing.state.accentColor,
+        muted: remote.muted ?? existing.state.muted,
+        deafened: remote.deafened ?? existing.state.deafened,
+        screenSharing:
+          remote.screenSharing !== undefined
+            ? Boolean(remote.screenSharing)
+            : existing.state.screenSharing,
+        screenSourceName:
+          remote.screenSourceName !== undefined
+            ? remote.screenSourceName
+            : existing.state.screenSourceName,
       };
+      if (remote.screenStreamId) {
+        existing.screenStreamId = remote.screenStreamId;
+      }
       this.emit();
       return existing;
     }
@@ -497,12 +586,26 @@ class VoiceEngine {
     const runtime: PeerRuntime = {
       pc,
       state: {
-        ...remote,
+        userId: remote.userId,
+        username: remote.username || 'Player',
+        tagCode: remote.tagCode || '',
+        avatarUrl: remote.avatarUrl || '',
+        avatarIsVideo: Boolean(remote.avatarIsVideo),
+        accentColor: remote.accentColor || '#3B82F6',
+        muted: Boolean(remote.muted),
+        deafened: Boolean(remote.deafened),
         volume: 1,
         connectionState: pc.connectionState,
+        screenSharing: Boolean(remote.screenSharing),
+        screenSourceName: remote.screenSourceName || null,
       },
       pendingIce: [],
+      micStreamId: null,
+      screenStreamId: remote.screenStreamId || null,
       remoteStream: null,
+      remoteScreenStream: null,
+      screenSenders: [],
+      pendingOffer: false,
       audioEl: null,
       analyser: null,
       sourceNode: null,
@@ -512,6 +615,15 @@ class VoiceEngine {
     if (this.localStream) {
       for (const track of this.localStream.getAudioTracks()) {
         pc.addTrack(track, this.localStream);
+      }
+    }
+
+    if (this.screenStream && this.isSharingScreen) {
+      for (const track of this.screenStream.getTracks()) {
+        if (track.readyState === 'live') {
+          const sender = pc.addTrack(track, this.screenStream);
+          runtime.screenSenders.push(sender);
+        }
       }
     }
 
@@ -530,6 +642,13 @@ class VoiceEngine {
         .catch(() => undefined);
     };
 
+    pc.onsignalingstatechange = () => {
+      if (pc.signalingState === 'stable' && runtime.pendingOffer) {
+        runtime.pendingOffer = false;
+        this.sendOffer(remote.userId).catch(() => undefined);
+      }
+    };
+
     pc.onconnectionstatechange = () => {
       runtime.state.connectionState = pc.connectionState;
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
@@ -540,8 +659,57 @@ class VoiceEngine {
     };
 
     pc.ontrack = (ev) => {
-      const stream = ev.streams?.[0] || new MediaStream([ev.track]);
-      runtime.remoteStream = stream;
+      const eventStream = ev.streams?.[0] || null;
+      const streamId = eventStream?.id || null;
+      const matchesExpectedScreen = Boolean(
+        runtime.screenStreamId && streamId && streamId === runtime.screenStreamId,
+      );
+      const isDifferentSecondaryStream = Boolean(
+        runtime.micStreamId && streamId && streamId !== runtime.micStreamId,
+      );
+      const isScreenTrack =
+        ev.track.kind === 'video' || matchesExpectedScreen || isDifferentSecondaryStream;
+
+      if (isScreenTrack) {
+        if (streamId) {
+          runtime.screenStreamId = streamId;
+        }
+        const target =
+          eventStream ||
+          runtime.remoteScreenStream ||
+          new MediaStream();
+        if (!target.getTracks().some((t) => t.id === ev.track.id)) {
+          target.addTrack(ev.track);
+        }
+        runtime.remoteScreenStream = target;
+        runtime.state.screenSharing = true;
+        if (!runtime.state.screenSourceName) {
+          runtime.state.screenSourceName = 'Shared Screen';
+        }
+
+        ev.track.onended = () => {
+          const activeRuntime = this.peers.get(remote.userId);
+          if (!activeRuntime || !activeRuntime.remoteScreenStream) return;
+          const stillHasVideo = activeRuntime.remoteScreenStream
+            .getVideoTracks()
+            .some((t) => t.readyState === 'live');
+          if (!stillHasVideo) {
+            activeRuntime.state.screenSharing = false;
+            activeRuntime.state.screenSourceName = null;
+            activeRuntime.remoteScreenStream = null;
+            this.emit();
+          }
+        };
+
+        this.emit();
+        return;
+      }
+
+      if (streamId) {
+        runtime.micStreamId = streamId;
+      }
+      const micStream = eventStream || new MediaStream([ev.track]);
+      runtime.remoteStream = micStream;
 
       if (!runtime.audioEl) {
         const audio = document.createElement('audio');
@@ -551,18 +719,29 @@ class VoiceEngine {
         document.body.appendChild(audio);
         runtime.audioEl = audio;
       }
-      runtime.audioEl.srcObject = stream;
+      runtime.audioEl.srcObject = micStream;
       runtime.audioEl.volume = Math.max(0, Math.min(1, runtime.state.volume));
       runtime.audioEl.muted = this.deafened;
       runtime.audioEl.play().catch(() => undefined);
 
-      this.attachRemoteAnalyser(runtime, stream);
+      this.attachRemoteAnalyser(runtime, micStream);
       this.emit();
     };
 
     this.peers.set(remote.userId, runtime);
     this.emit();
     return runtime;
+  }
+
+  private renegotiatePeer(targetUserId: string) {
+    const runtime = this.peers.get(targetUserId);
+    if (!runtime || !this.channel || !this.currentUser) return;
+    if (runtime.pc.signalingState === 'stable') {
+      runtime.pendingOffer = false;
+      this.sendOffer(targetUserId).catch(() => undefined);
+    } else {
+      runtime.pendingOffer = true;
+    }
   }
 
   private async flushPendingIce(runtime: PeerRuntime) {
@@ -577,7 +756,14 @@ class VoiceEngine {
   private async sendOffer(targetUserId: string) {
     const runtime = this.peers.get(targetUserId);
     if (!runtime || !this.channel || !this.currentUser) return;
-    const offer = await runtime.pc.createOffer({ offerToReceiveAudio: true });
+    if (runtime.pc.signalingState !== 'stable') {
+      runtime.pendingOffer = true;
+      return;
+    }
+    const offer = await runtime.pc.createOffer({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: true,
+    });
     const tunedSdp = tuneOpusSdp(offer.sdp || '');
     await runtime.pc.setLocalDescription({ type: 'offer', sdp: tunedSdp });
     await this.channel.send({
@@ -591,19 +777,193 @@ class VoiceEngine {
     });
   }
 
+  private async captureDesktopMediaStream(
+    sourceId?: string,
+    includeAudio = true,
+  ): Promise<MediaStream> {
+    if (!navigator.mediaDevices) {
+      throw new Error('Media capture API is unavailable in this environment.');
+    }
+
+    const isElectronDesktop = Boolean(window.electronAPI?.isElectron && sourceId);
+
+    if (isElectronDesktop && sourceId) {
+      const videoConstraint = {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: sourceId,
+          maxWidth: 1920,
+          maxHeight: 1080,
+          maxFrameRate: 60,
+        },
+      } as unknown as MediaTrackConstraints;
+
+      if (includeAudio) {
+        const audioConstraint = {
+          mandatory: {
+            chromeMediaSource: 'desktop',
+            chromeMediaSourceId: sourceId,
+          },
+        } as unknown as MediaTrackConstraints;
+
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraint,
+            video: videoConstraint,
+          });
+        } catch {
+        }
+      }
+
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: videoConstraint,
+      });
+    }
+
+    if (!navigator.mediaDevices.getDisplayMedia) {
+      throw new Error('Screen sharing is not supported in this runtime.');
+    }
+
+    return await navigator.mediaDevices.getDisplayMedia({
+      video: {
+        width: { ideal: 1920, max: 1920 },
+        height: { ideal: 1080, max: 1080 },
+        frameRate: { ideal: 60, max: 60 },
+      },
+      audio: includeAudio,
+    });
+  }
+
+  async startScreenShare(
+    sourceId?: string,
+    includeAudio = true,
+    sourceName?: string,
+  ): Promise<void> {
+    if (this.status !== 'connected' || !this.currentUser) {
+      throw new Error('Join an active voice call before sharing your screen.');
+    }
+
+    if (this.isSharingScreen || this.screenStream) {
+      await this.stopScreenShare();
+    }
+
+    this.error = null;
+    const stream = await this.captureDesktopMediaStream(sourceId, includeAudio);
+
+    if (!includeAudio) {
+      for (const audioTrack of stream.getAudioTracks()) {
+        audioTrack.stop();
+        stream.removeTrack(audioTrack);
+      }
+    }
+
+    if (this.status !== 'connected') {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    this.screenStream = stream;
+    this.isSharingScreen = true;
+    this.sharingWithAudio = stream.getAudioTracks().length > 0;
+    this.sharingSourceName =
+      sourceName?.trim() || stream.getVideoTracks()[0]?.label || 'Shared Screen';
+
+    for (const track of stream.getTracks()) {
+      track.onended = () => {
+        if (this.screenStream === stream) {
+          void this.stopScreenShare();
+        }
+      };
+    }
+
+    for (const [peerId, runtime] of this.peers.entries()) {
+      for (const track of stream.getTracks()) {
+        const sender = runtime.pc.addTrack(track, stream);
+        runtime.screenSenders.push(sender);
+      }
+      this.renegotiatePeer(peerId);
+    }
+
+    this.channel
+      ?.send({
+        type: 'broadcast',
+        event: 'screen-share-started',
+        payload: {
+          userId: this.currentUser.id,
+          sourceName: this.sharingSourceName,
+          streamId: stream.id,
+          withAudio: this.sharingWithAudio,
+        },
+      })
+      .catch(() => undefined);
+
+    this.emit();
+  }
+
+  private stopLocalScreenTracksOnly() {
+    if (this.screenStream) {
+      for (const track of this.screenStream.getTracks()) {
+        track.onended = null;
+        try {
+          track.stop();
+        } catch {
+        }
+      }
+      this.screenStream = null;
+    }
+    this.isSharingScreen = false;
+    this.sharingSourceName = null;
+    this.sharingWithAudio = false;
+  }
+
+  async stopScreenShare(): Promise<void> {
+    if (!this.isSharingScreen && !this.screenStream) return;
+
+    this.stopLocalScreenTracksOnly();
+
+    for (const [peerId, runtime] of this.peers.entries()) {
+      if (runtime.screenSenders.length > 0) {
+        for (const sender of runtime.screenSenders) {
+          try {
+            runtime.pc.removeTrack(sender);
+          } catch {
+          }
+        }
+        runtime.screenSenders = [];
+        this.renegotiatePeer(peerId);
+      }
+    }
+
+    if (this.channel && this.currentUser) {
+      this.channel
+        .send({
+          type: 'broadcast',
+          event: 'screen-share-stopped',
+          payload: {
+            userId: this.currentUser.id,
+          },
+        })
+        .catch(() => undefined);
+    }
+
+    this.emit();
+  }
+
   private removePeer(userId: string) {
     const runtime = this.peers.get(userId);
     if (!runtime) return;
+    runtime.screenSenders = [];
+    runtime.remoteScreenStream = null;
+    runtime.remoteStream = null;
     try {
       runtime.pc.close();
     } catch {
-      // ignore
     }
     try {
       runtime.sourceNode?.disconnect();
       runtime.analyser?.disconnect();
     } catch {
-      // ignore
     }
     if (runtime.audioEl) {
       runtime.audioEl.pause();
@@ -641,12 +1001,10 @@ class VoiceEngine {
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.45;
       source.connect(analyser);
-      // Do NOT connect analyser to ctx.destination to avoid local mic loopback!
       this.localSource = source;
       this.localAnalyser = analyser;
       this.localBuffer = new Uint8Array(analyser.frequencyBinCount);
     } catch {
-      // Non-fatal: VAD visuals degrade cleanly if AudioContext blocked
     }
   }
 
@@ -661,12 +1019,10 @@ class VoiceEngine {
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.45;
       source.connect(analyser);
-      // Playback uses <audio autoPlay> to preserve Windows Chromium hardware AEC.
       runtime.sourceNode = source;
       runtime.analyser = analyser;
       runtime.dataBuffer = new Uint8Array(analyser.frequencyBinCount);
     } catch {
-      // Ignore
     }
   }
 
@@ -798,6 +1154,18 @@ class VoiceEngine {
       this.vadTimer = null;
     }
 
+    if (this.isSharingScreen && this.channel && this.currentUser) {
+      await this.channel
+        .send({
+          type: 'broadcast',
+          event: 'screen-share-stopped',
+          payload: { userId: this.currentUser.id },
+        })
+        .catch(() => undefined);
+    }
+
+    this.stopLocalScreenTracksOnly();
+
     if (this.channel && this.currentUser) {
       await this.channel
         .send({
@@ -824,7 +1192,6 @@ class VoiceEngine {
       this.localSource?.disconnect();
       this.localAnalyser?.disconnect();
     } catch {
-      // ignore
     }
     this.localSource = null;
     this.localAnalyser = null;

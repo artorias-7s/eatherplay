@@ -25,7 +25,6 @@
   }
 }
 
-/* Custom sleek console scrollbar */
 .launcher-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -44,16 +43,21 @@
   background: rgba(148, 163, 184, 0.45);
 }
 
-/* PS5 glowing controller spatial focus ring */
 [data-controller-focused="true"] {
   outline: none !important;
   box-shadow:
-    0 0 0 2px rgba(255, 255, 255, 0.92),
-    0 0 26px rgba(96, 165, 250, 0.55) !important;
-  border-color: rgba(255, 255, 255, 0.85) !important;
+    0 0 0 2px rgba(255, 255, 255, 0.94),
+    0 0 28px rgba(96, 165, 250, 0.65) !important;
+  border-color: rgba(255, 255, 255, 0.9) !important;
+  transform: scale(1.02);
   transition:
     box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"][data-controller-focused="true"] {
+  transform: scale(1.01);
+  border-radius: 9999px;
 }
 
 input[type="checkbox"][data-controller-focused="true"] {
@@ -62,8 +66,32 @@ input[type="checkbox"][data-controller-focused="true"] {
     0 0 18px rgba(59, 130, 246, 0.6) !important;
 }
 
-/* Glossy PS5 cover one-shot light-sweep sheen animation on focus lock */
-@keyframes ps-sheen-sweep-once {
+input[type="range"].aether-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+input[type="range"].aether-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #38bdf8;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.65);
+  transition: transform 150ms ease;
+}
+
+input[type="range"].aether-slider:hover::-webkit-slider-thumb,
+input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+@keyframes aether-sheen-sweep-once {
   0% {
     opacity: 0;
     transform: translate3d(-145%, 0, 0) skewX(-22deg);
@@ -80,36 +108,34 @@ input[type="checkbox"][data-controller-focused="true"] {
   }
 }
 
-.ps-sheen-once {
-  animation: ps-sheen-sweep-once 780ms cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
+.aether-sheen-once {
+  animation: aether-sheen-sweep-once 780ms cubic-bezier(0.16, 1, 0.3, 1) 1 forwards;
   will-change: transform, opacity;
 }
 
-/* Pure GPU-composited spring track & card transitions (transform + opacity only) */
-.ps-carousel-track {
+.aether-carousel-track {
   transition: transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: transform;
 }
 
-.ps-spring-transition {
+.aether-spring-transition {
   transition:
     transform 380ms cubic-bezier(0.16, 1, 0.3, 1),
     opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: transform, opacity;
 }
 
-.ps-opacity-transition {
+.aether-opacity-transition {
   transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: opacity;
 }
 
-/* Dynamic Hero Backdrop 450ms opacity crossfade + Ken Burns settle */
-.ps-hero-layer {
+.aether-hero-layer {
   transition: opacity 450ms cubic-bezier(0.16, 1, 0.3, 1);
   will-change: opacity;
 }
 
-@keyframes ps-hero-kenburns {
+@keyframes aether-hero-kenburns {
   0% {
     transform: scale3d(1.04, 1.04, 1);
   }
@@ -118,18 +144,17 @@ input[type="checkbox"][data-controller-focused="true"] {
   }
 }
 
-.ps-hero-kenburns {
-  animation: ps-hero-kenburns 1600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+.aether-hero-kenburns {
+  animation: aether-hero-kenburns 1600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   will-change: transform;
 }
 
-.ps-hero-kenburns-paused {
+.aether-hero-kenburns-paused {
   animation: none !important;
   transform: scale3d(1, 1, 1);
 }
 
-/* Staggered GPU-composited title, badge, trophy & play bar reveal */
-@keyframes ps-stagger-reveal {
+@keyframes aether-stagger-reveal {
   0% {
     opacity: 0;
     transform: translate3d(0, 10px, 0);
@@ -140,27 +165,26 @@ input[type="checkbox"][data-controller-focused="true"] {
   }
 }
 
-.ps-stagger-reveal {
-  animation: ps-stagger-reveal 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+.aether-stagger-reveal {
+  animation: aether-stagger-reveal 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
   will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ps-carousel-track,
-  .ps-spring-transition,
-  .ps-opacity-transition,
-  .ps-hero-layer {
+  .aether-carousel-track,
+  .aether-spring-transition,
+  .aether-opacity-transition,
+  .aether-hero-layer {
     transition-duration: 1ms !important;
   }
 
-  .ps-sheen-once,
-  .ps-hero-kenburns,
-  .ps-stagger-reveal {
+  .aether-sheen-once,
+  .aether-hero-kenburns,
+  .aether-stagger-reveal {
     animation: none !important;
   }
 }
 
-/* Lightweight Game-Active Standby Mode: eliminate GPU backdrop-filter & shader passes */
 html[data-game-standby="true"] [class*="backdrop-blur"] {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -174,12 +198,12 @@ html[data-game-standby="true"] .bg-black\/80 {
   background-color: rgba(8, 12, 20, 0.92) !important;
 }
 
-html[data-game-standby="true"] .ps-sheen-once,
-html[data-game-standby="true"] .ps-hero-kenburns {
+html[data-game-standby="true"] .aether-sheen-once,
+html[data-game-standby="true"] .aether-hero-kenburns {
   animation: none !important;
   transform: scale3d(1, 1, 1);
 }
 
-html[data-game-standby="true"] .ps-card-ambient-glow {
+html[data-game-standby="true"] .aether-card-ambient-glow {
   display: none !important;
 }

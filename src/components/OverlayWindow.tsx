@@ -150,43 +150,28 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
       );
       setTrophies(report);
     } catch {
-      // Handled silently if invalid key/app
     } finally {
       setBusy(false);
     }
   };
 
-  const pos = settings.overlay.position;
-  const dockPositionClass =
-    pos === 'top'
-      ? 'items-start pt-4 px-4 md:px-8'
-      : pos === 'side'
-        ? 'items-stretch justify-end p-4'
-        : 'items-end pb-4 px-4 md:px-8';
-
-  const cardSizeClass =
-    pos === 'side'
-      ? 'w-full max-w-2xl h-full max-h-[94vh]'
-      : 'w-full max-w-6xl max-h-[82vh]';
-
   return (
     <div
       data-controller-scope="overlay"
       data-scope-id={tab}
-      className={`fixed inset-0 z-[65] flex justify-center bg-black/55 ${dockPositionClass}`}
+      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4 md:p-8"
       role="dialog"
       aria-modal="true"
       aria-label="In-Game Control Center Overlay"
     >
       <div
-        className={`${cardSizeClass} rounded-3xl border shadow-2xl overflow-hidden flex flex-col`}
+        className="w-full max-w-5xl max-h-[84vh] rounded-3xl border shadow-2xl overflow-hidden flex flex-col"
         style={{
           backgroundColor: `rgba(10, 15, 26, ${settings.overlay.opacity})`,
           backdropFilter: `blur(${settings.overlay.blurPx}px)`,
           borderColor: `${settings.overlay.accentColor}55`,
         }}
       >
-        {/* Top Overlay Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-b border-white/10">
           <div className="flex items-center gap-3">
             <span
@@ -195,7 +180,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
             />
             <div>
               <h2 className="font-display text-base font-semibold text-white">
-                PS5 Control Center Overlay
+                AetherPlay Control Center Overlay
               </h2>
               <p className="text-[11px] text-slate-300">
                 {activeGameTitle
@@ -240,7 +225,6 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
           </div>
         </div>
 
-        {/* Active Module Content — webview mounts ONLY when browser tab is selected */}
         <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-4">
           {currentUser && onAcceptVoiceInvite && onDeclineVoiceInvite && (
             <VoicePartyBar
@@ -422,7 +406,6 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
           )}
         </div>
 
-        {/* Bottom Prompt Bar */}
         <div className="px-6 py-2.5 border-t border-white/10 bg-black/40 flex items-center justify-between text-xs text-slate-300">
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">

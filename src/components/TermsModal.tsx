@@ -36,7 +36,6 @@ export const TermsModal: React.FC<TermsModalProps> = ({
       aria-labelledby="terms-modal-title"
     >
       <div className="w-full max-w-2xl rounded-2xl bg-[#0B0F18]/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
           <div className="flex items-center gap-2.5">
             <ShieldAlert className="w-5 h-5 text-blue-400" />
@@ -57,7 +56,6 @@ export const TermsModal: React.FC<TermsModalProps> = ({
           </button>
         </div>
 
-        {/* Scrollable Policy Body */}
         <div
           tabIndex={0}
           data-controller-focusable="true"
@@ -101,7 +99,6 @@ export const TermsModal: React.FC<TermsModalProps> = ({
           </section>
         </div>
 
-        {/* Consent & Actions */}
         <div className="px-6 py-4 border-t border-white/10 bg-[#080B12] space-y-4">
           <label className="flex items-center gap-3 cursor-pointer select-none">
             <input

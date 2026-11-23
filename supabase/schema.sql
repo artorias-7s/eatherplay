@@ -241,18 +241,22 @@ CREATE TABLE IF NOT EXISTS public.party_messages (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   group_id UUID NOT NULL REFERENCES public.party_groups(id) ON DELETE CASCADE,
   sender_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-  body TEXT NOT NULL DEFAULT '' CHECK (char_length(body) <= 1500),
-  message_type TEXT NOT NULL DEFAULT 'text' CHECK (message_type IN ('text', 'gif', 'screenshot')),
-  media_url TEXT DEFAULT NULL,
-  storage_path TEXT DEFAULT NULL,
-  reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  content TEXT NOT NULL DEFAULT '' CHECK (char_length(content) <= 1500),
+  gif_url TEXT DEFAULT NULL,
+  screenshot_url TEXT DEFAULT NULL,
   is_retracted BOOLEAN NOT NULL DEFAULT FALSE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  expires_at TIMESTAMPTZ NOT NULL DEFAULT (now() + interval '24 hours')
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Ensure pre-existing deployments align cleanly with PostgREST schema cache
+ALTER TABLE public.party_messages ADD COLUMN IF NOT EXISTS content TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.party_messages ADD COLUMN IF NOT EXISTS gif_url TEXT DEFAULT NULL;
+ALTER TABLE public.party_messages ADD COLUMN IF NOT EXISTS screenshot_url TEXT DEFAULT NULL;
+ALTER TABLE public.party_messages ADD COLUMN IF NOT EXISTS is_retracted BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.party_messages ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
 CREATE INDEX IF NOT EXISTS idx_party_messages_group ON public.party_messages (group_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_party_messages_expires ON public.party_messages (expires_at);
+CREATE INDEX IF NOT EXISTS idx_party_messages_created ON public.party_messages (created_at);
 
 ALTER TABLE public.party_groups REPLICA IDENTITY FULL;
 ALTER TABLE public.party_group_members REPLICA IDENTITY FULL;
@@ -414,11 +418,51 @@ BEFORE INSERT ON public.chat_messages
 FOR EACH ROW
 EXECUTE FUNCTION public.enforce_chat_safety();
 
+CREATE OR REPLACE FUNCTION public.enforce_party_message_safety()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  m_check RECORD;
+BEGIN
+  IF NEW.gif_url IS NOT NULL AND NOT (
+    NEW.gif_url ~ '^https://(media[0-9]*\.giphy\.com|c\.tenor\.com|media\.tenor\.com)/'
+  ) THEN
+    RAISE EXCEPTION 'External media URLs are blocked; only strictly filtered GIFs are permitted.';
+  END IF;
+
+  IF NEW.screenshot_url IS NOT NULL AND NEW.screenshot_url <> '' AND NOT (
+    NEW.screenshot_url ~ '^https://[a-z0-9.-]+/storage/v1/object/'
+  ) THEN
+    RAISE EXCEPTION 'Screenshots must originate from the built-in overlay capture.';
+  END IF;
+
+  SELECT * INTO m_check FROM public.check_text_safety(COALESCE(NEW.content, ''));
+  IF m_check.blocked THEN
+    INSERT INTO public.safety_incidents (user_id, severity, field_name)
+    VALUES (NEW.sender_id, m_check.severity, 'party_messages.content');
+
+    IF m_check.severity = 'csam_zero_tolerance' THEN
+      UPDATE public.profiles
+      SET is_banned = TRUE, ban_reason = 'Zero-tolerance child safety violation'
+      WHERE id = NEW.sender_id;
+    END IF;
+
+    RAISE EXCEPTION 'Message blocked by child safety & moderation policy (%)', m_check.severity;
+  END IF;
+
+  NEW.content := m_check.sanitized;
+  RETURN NEW;
+END;
+$$;
+
 DROP TRIGGER IF EXISTS trg_enforce_party_chat_safety ON public.party_messages;
 CREATE TRIGGER trg_enforce_party_chat_safety
-BEFORE INSERT ON public.party_messages
+BEFORE INSERT OR UPDATE OF content ON public.party_messages
 FOR EACH ROW
-EXECUTE FUNCTION public.enforce_chat_safety();
+EXECUTE FUNCTION public.enforce_party_message_safety();
 
 CREATE OR REPLACE FUNCTION public.enforce_party_group_safety()
 RETURNS TRIGGER
@@ -483,6 +527,19 @@ AS $$
   SELECT EXISTS (
     SELECT 1 FROM public.party_group_members
     WHERE group_id = target_group_id AND user_id = auth.uid()
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.is_party_creator(target_group_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.party_groups
+    WHERE id = target_group_id AND creator_id = auth.uid()
   );
 $$;
 
@@ -641,7 +698,14 @@ USING (creator_id = auth.uid() AND public.is_caller_active());
 DROP POLICY IF EXISTS "party_members_select" ON public.party_group_members;
 CREATE POLICY "party_members_select" ON public.party_group_members
 FOR SELECT TO authenticated
-USING (public.is_party_member(group_id) AND public.is_caller_active());
+USING (
+  (
+    user_id = auth.uid()
+    OR public.is_party_member(group_id)
+    OR public.is_party_creator(group_id)
+  )
+  AND public.is_caller_active()
+);
 
 DROP POLICY IF EXISTS "party_members_insert" ON public.party_group_members;
 CREATE POLICY "party_members_insert" ON public.party_group_members
@@ -650,10 +714,7 @@ WITH CHECK (
   public.is_caller_active()
   AND (
     public.is_party_member(group_id)
-    OR EXISTS (
-      SELECT 1 FROM public.party_groups g
-      WHERE g.id = group_id AND g.creator_id = auth.uid()
-    )
+    OR public.is_party_creator(group_id)
   )
 );
 
@@ -662,17 +723,14 @@ CREATE POLICY "party_members_delete" ON public.party_group_members
 FOR DELETE TO authenticated
 USING (
   user_id = auth.uid()
-  OR EXISTS (
-    SELECT 1 FROM public.party_groups g
-    WHERE g.id = group_id AND g.creator_id = auth.uid()
-  )
+  OR public.is_party_creator(group_id)
 );
 
 DROP POLICY IF EXISTS "party_messages_select" ON public.party_messages;
 CREATE POLICY "party_messages_select" ON public.party_messages
 FOR SELECT TO authenticated
 USING (
-  expires_at > now()
+  created_at > (now() - interval '24 hours')
   AND public.is_caller_active()
   AND public.is_party_member(group_id)
 );
@@ -690,7 +748,8 @@ DROP POLICY IF EXISTS "party_messages_update" ON public.party_messages;
 CREATE POLICY "party_messages_update" ON public.party_messages
 FOR UPDATE TO authenticated
 USING (
-  expires_at > now()
+  sender_id = auth.uid()
+  AND created_at > (now() - interval '24 hours')
   AND public.is_caller_active()
   AND public.is_party_member(group_id)
 );
@@ -869,16 +928,13 @@ BEGIN
     AND name IN (
       SELECT storage_path FROM public.chat_messages
       WHERE expires_at <= now() AND storage_path IS NOT NULL
-      UNION
-      SELECT storage_path FROM public.party_messages
-      WHERE expires_at <= now() AND storage_path IS NOT NULL
     );
 
   DELETE FROM public.chat_messages
   WHERE expires_at <= now();
 
   DELETE FROM public.party_messages
-  WHERE expires_at <= now();
+  WHERE created_at <= (now() - interval '24 hours');
 END;
 $$;
 
@@ -888,3 +944,5 @@ SELECT cron.schedule(
   '0 * * * *',
   $$SELECT public.purge_expired_ephemeral_data();$$
 );
+
+NOTIFY pgrst, 'reload schema';

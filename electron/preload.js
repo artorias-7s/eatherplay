@@ -5,19 +5,16 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('electronAPI', {
   isElectron: true,
 
-  // Persistence & Encrypted Secrets (Windows DPAPI via safeStorage)
   storeGet: () => ipcRenderer.invoke('store:get'),
   storeSet: (partialState) => ipcRenderer.invoke('store:set', partialState),
   secretGetAll: () => ipcRenderer.invoke('secrets:getAll'),
   secretSet: (key, value) => ipcRenderer.invoke('secrets:set', { key, value }),
   wipeAllData: () => ipcRenderer.invoke('store:wipeAll'),
 
-  // Window Focus & Email Confirmation Callback
   focusWindow: () => ipcRenderer.invoke('window:focus'),
   startEmailCallbackServer: () => ipcRenderer.invoke('auth:startEmailCallbackServer'),
   stopEmailCallbackServer: () => ipcRenderer.invoke('auth:stopEmailCallbackServer'),
 
-  // Local Media & .exe + Steam/Epic Library
   pickAndCopyMedia: (kind, previousUrl) =>
     ipcRenderer.invoke('media:pickAndCopy', { kind, previousUrl }),
   deleteMediaUrl: (mediaUrl) => ipcRenderer.invoke('media:delete', mediaUrl),
@@ -27,7 +24,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   forceQuitActiveGame: () => ipcRenderer.invoke('game:forceQuit'),
   getActiveGameState: () => ipcRenderer.invoke('game:activeState'),
 
-  // Artwork & Official Steam Web API
   fetchSteamGridArtwork: (payload) => ipcRenderer.invoke('steamgrid:fetch', payload),
   fetchSteamOwnedGames: (steamId64) => ipcRenderer.invoke('steam:ownedGames', steamId64),
   fetchSteamWishlist: (steamId64) => ipcRenderer.invoke('steam:wishlist', steamId64),
@@ -37,36 +33,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
   autoDetectSteamId: () => ipcRenderer.invoke('steam:autoDetectId'),
   connectSteamGuided: (payload) => ipcRenderer.invoke('steam:connectGuided', payload),
 
-  // Display & Window Settings
   applyDisplaySettings: (displaySettings) =>
     ipcRenderer.invoke('display:apply', displaySettings),
+  getAutoStart: () => ipcRenderer.invoke('system:getAutoStart'),
+  setAutoStart: (enabled) => ipcRenderer.invoke('system:setAutoStart', enabled),
   quitApp: () => ipcRenderer.invoke('app:quit'),
 
-  // Notifications, GIF Search & Screenshot
   notify: (payload) => ipcRenderer.invoke('notify:native', payload),
   notifyNative: (payload) => ipcRenderer.invoke('notify:native', payload),
   searchGifs: (payload) => ipcRenderer.invoke('gifs:search', payload),
   captureScreenshot: () => ipcRenderer.invoke('screenshot:capture'),
+  getScreenSources: () => ipcRenderer.invoke('screen:getSources'),
 
-  // Overlay & Shortcut
   toggleOverlay: () => ipcRenderer.invoke('overlay:toggle'),
+  sendToggleOverlay: () => ipcRenderer.send('overlay:toggle'),
   closeOverlay: () => ipcRenderer.invoke('overlay:close'),
   registerOverlayShortcut: (accelerator) =>
     ipcRenderer.invoke('overlay:setShortcut', accelerator),
 
-  // Download Manager
   getDownloads: () => ipcRenderer.invoke('download:list'),
   pauseDownload: (id) => ipcRenderer.invoke('download:pause', id),
   resumeDownload: (id) => ipcRenderer.invoke('download:resume', id),
   cancelDownload: (id) => ipcRenderer.invoke('download:cancel', id),
   revealDownload: (id) => ipcRenderer.invoke('download:reveal', id),
 
-  // System Auto-Updater
   getUpdaterState: () => ipcRenderer.invoke('updater:getState'),
   checkForSystemUpdate: () => ipcRenderer.invoke('updater:check'),
   restartAndInstallUpdate: () => ipcRenderer.invoke('updater:restartAndInstall'),
 
-  // Event Subscriptions
   onGameStateChange: (cb) => {
     const handler = (_e, data) => cb(data);
     ipcRenderer.on('game:stateChanged', handler);

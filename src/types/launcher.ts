@@ -1,10 +1,10 @@
 export type ThemeId =
-  | 'ps5-white-gold'
-  | 'ps5-midnight-black'
-  | 'ps4-flow-blue'
-  | 'ps4-20th-retro'
-  | 'ps5-cosmic-red'
-  | 'ps5-galactic-purple';
+  | 'aether-white-gold'
+  | 'aether-midnight-black'
+  | 'aether-flow-blue'
+  | 'aether-retro-grey'
+  | 'aether-cosmic-red'
+  | 'aether-galactic-purple';
 
 export type BackgroundMode = 'theme' | 'dynamic-game' | 'custom-image' | 'custom-video';
 
@@ -65,7 +65,7 @@ export interface PublicSteamSummary {
 export interface UserProfile {
   id: string;
   username: string;
-  tagCode: string; // #00001
+  tagCode: string;
   email?: string;
   avatarUrl: string;
   avatarIsVideo: boolean;
@@ -116,8 +116,11 @@ export interface PartyMessage {
   id: string;
   groupId: string;
   senderId: string;
+  content: string;
   body: string;
   messageType: 'text' | 'gif' | 'screenshot';
+  gifUrl?: string;
+  screenshotUrl?: string;
   mediaUrl?: string;
   storagePath?: string;
   reactions: Record<string, string[]>;
@@ -132,6 +135,13 @@ export interface VoiceCallInvite {
   mode: 'direct' | 'party';
   fromUser: UserProfile;
   createdAt: number;
+}
+
+export interface ScreenShareSource {
+  id: string;
+  name: string;
+  thumbnailDataUrl: string;
+  kind: 'screen' | 'window';
 }
 
 export interface DownloadItem {
@@ -244,7 +254,11 @@ export interface LauncherSettings {
   customBgImageUrl: string;
   customBgVideoUrl: string;
   soundEnabled: boolean;
-  masterVolume: number; // 0..1 (default 0.4)
+  sfxEnabled: boolean;
+  musicEnabled: boolean;
+  masterVolume: number;
+  sfxVolume: number;
+  musicVolume: number;
   customAudioUrl: string;
   customBgmUrl?: string;
   customAudioName: string;
@@ -259,15 +273,20 @@ export interface LauncherSettings {
   hasGiphyKey?: boolean;
   hasTenorKey?: boolean;
   steamId64: string;
+  autoStartOnBoot?: boolean;
 }
 
 export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
-  themeId: 'ps5-white-gold',
+  themeId: 'aether-white-gold',
   backgroundMode: 'theme',
   customBgImageUrl: '',
   customBgVideoUrl: '',
   soundEnabled: true,
-  masterVolume: 0.4,
+  sfxEnabled: true,
+  musicEnabled: true,
+  masterVolume: 0.65,
+  sfxVolume: 0.78,
+  musicVolume: 0.55,
   customAudioUrl: '',
   customBgmUrl: '',
   customAudioName: '',
@@ -275,6 +294,7 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   welcomeAudioName: '',
   hapticsEnabled: true,
   doNotDisturb: false,
+  autoStartOnBoot: false,
   display: {
     displayMode: 'borderless',
     resolution: '1920x1080',

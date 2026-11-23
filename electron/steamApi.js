@@ -115,7 +115,6 @@ async function fetchSteamWishlist(steamApiKey, steamId64) {
   const id = String(steamId64 || '').trim();
   if (!id) return [];
 
-  // 1. Try public store wishlistdata endpoint first (contains titles & capsule images)
   try {
     const legacyUrl = `${STEAM_STORE}/wishlist/profiles/${encodeURIComponent(
       id,
@@ -135,10 +134,8 @@ async function fetchSteamWishlist(steamApiKey, steamId64) {
       }
     }
   } catch {
-    // Fallback to official Steam Web API IWishlistService below
   }
 
-  // 2. Official IWishlistService endpoint (handles accounts where legacy wishlistdata is retired/empty)
   if (!key) return [];
   try {
     const url = `${STEAM_API}/IWishlistService/GetWishlist/v1/?key=${encodeURIComponent(
@@ -149,7 +146,6 @@ async function fetchSteamWishlist(steamApiKey, steamId64) {
     if (items.length === 0) return [];
 
     const topItems = items.slice(0, 30);
-    // Resolve app titles for top 12 items safely in parallel
     const titleMap = new Map();
     await Promise.all(
       topItems.slice(0, 12).map(async (item) => {
@@ -160,7 +156,6 @@ async function fetchSteamWishlist(steamApiKey, steamId64) {
           const name = detail?.[String(item.appid)]?.data?.name;
           if (name) titleMap.set(String(item.appid), name);
         } catch {
-          // Ignore individual store title lookup failures
         }
       }),
     );
@@ -177,7 +172,6 @@ async function fetchSteamWishlist(steamApiKey, steamId64) {
       };
     });
   } catch {
-    // Private or empty wishlist should not break profile sync
     return [];
   }
 }
@@ -262,16 +256,13 @@ async function syncSteamProfile({ apiKey, steamId }) {
   const cleanKey = String(apiKey || '').trim();
   const cleanId = String(steamId || '').trim();
 
-  // 1. Verify Steam API key & 17-digit SteamID64 via GetPlayerSummaries
   const player = await fetchSteamPlayerSummary(cleanKey, cleanId);
   let isPrivate = player.communityVisibilityState !== 3;
 
-  // 2. Fetch owned games
   let ownedGames = [];
   try {
     ownedGames = await fetchSteamOwnedGames(cleanKey, cleanId);
     if (ownedGames.length === 0) {
-      // Steam returns empty response when Game Details privacy is Private/Friends Only
       isPrivate = true;
     }
   } catch (err) {
@@ -280,7 +271,6 @@ async function syncSteamProfile({ apiKey, steamId }) {
     }
   }
 
-  // 3. Fetch real achievements/trophies for top played games (batched cleanly)
   const playedCandidates = ownedGames.filter((g) => g.playtimeHours > 0).slice(0, 12);
   const trophyTargets =
     playedCandidates.length > 0 ? playedCandidates : ownedGames.slice(0, 6);
@@ -334,7 +324,6 @@ async function syncSteamProfile({ apiKey, steamId }) {
     }
   }
 
-  // 4. Fetch Steam wishlist safely (never fails sync if private/empty)
   const wishlist = await fetchSteamWishlist(cleanKey, cleanId);
 
   return {
@@ -382,7 +371,6 @@ function parseLoginUsersVdf(vdfText) {
 async function autoDetectSteamId() {
   let activeSteamId64 = null;
 
-  // 1. Check Windows Registry ActiveProcess -> ActiveUser DWORD
   const activeUser = await queryWindowsRegistryDword(
     'HKCU\\Software\\Valve\\Steam\\ActiveProcess',
     'ActiveUser',
@@ -394,7 +382,6 @@ async function autoDetectSteamId() {
     }
   }
 
-  // 2. Parse loginusers.vdf from resolved Steam root and default Windows paths
   const steamRoot = await resolveSteamRoot().catch(() => null);
   const vdfCandidates = [
     steamRoot ? path.join(steamRoot, 'config', 'loginusers.vdf') : null,
@@ -411,7 +398,6 @@ async function autoDetectSteamId() {
         if (users.length > 0) break;
       }
     } catch {
-      // Ignore unreadable VDF and try next candidate
     }
   }
 

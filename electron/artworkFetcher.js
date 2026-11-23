@@ -88,7 +88,6 @@ async function downloadImageToArtwork(imageUrl, prefix) {
     try {
       fs.unlinkSync(fullPath);
     } catch {
-      // Ignore cleanup failure
     }
     return '';
   }
@@ -143,7 +142,6 @@ async function fetchGameArtwork({ title, steamAppId, apiKey }) {
       };
     }
 
-    // 1. Primary vertical 600x900 grid
     let gridsJson = await fetchSgdbJson(
       `/grids/game/${gameId}?dimensions=600x900&limit=5`,
       key,
@@ -152,7 +150,6 @@ async function fetchGameArtwork({ title, steamAppId, apiKey }) {
       return null;
     });
 
-    // 2. Fallback to any vertical static grid if 600x900 is empty
     if (!gridsJson?.data?.length) {
       const anyGrids = await fetchSgdbJson(
         `/grids/game/${gameId}?types=static&limit=10`,

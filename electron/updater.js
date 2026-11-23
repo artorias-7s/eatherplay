@@ -74,13 +74,11 @@ function restartAndInstall() {
     try {
       beforeInstallFn();
     } catch {
-      // Ignore cleanup errors prior to quitAndInstall
     }
   }
 
   setImmediate(() => {
     try {
-      // isSilent = true (oneClick NSIS /S), isForceRunAfter = true (auto-relaunch)
       autoUpdater.quitAndInstall(true, true);
     } catch (err) {
       installing = false;
@@ -174,7 +172,6 @@ function initAutoUpdater({ broadcast, onBeforeInstall } = {}) {
   try {
     autoUpdater.setFeedURL(GITHUB_FEED);
   } catch {
-    // Ignore if feed URL is already bound from packaged app-update.yml
   }
 
   autoUpdater.on('checking-for-update', () => {
@@ -240,7 +237,6 @@ function initAutoUpdater({ broadcast, onBeforeInstall } = {}) {
     });
   });
 
-  // Check GitHub Releases automatically 3 seconds after boot in packaged builds
   if (app.isPackaged) {
     startupTimer = setTimeout(() => {
       startupTimer = null;

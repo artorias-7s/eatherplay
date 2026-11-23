@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 const {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -30,6 +31,7 @@ const {
 const {
   toggleOverlay,
   hideOverlay,
+  destroyOverlay,
   getOverlayWindow,
 } = require('./overlay');
 const { captureActiveScreen } = require('./screenshot');
@@ -61,6 +63,7 @@ let mainWindow = null;
 let activeGameChild = null;
 let activeGameMeta = null;
 let currentShortcut = 'Shift+Tab';
+let lastOverlayToggleAt = 0;
 let authCallbackServer = null;
 let authCallbackIdleTimer = null;
 
@@ -78,7 +81,6 @@ function closeAuthCallbackServer() {
     }
     server.close();
   } catch {
-    // Ignore errors closing already closed callback server
   }
 }
 
@@ -360,7 +362,6 @@ function startAuthCallbackServer() {
 
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
-// Register media:// scheme privileges before app ready
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'media',
@@ -373,7 +374,6 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Apply hardware acceleration setting if persisted before ready
 const bootState = storage.loadState();
 if (bootState?.settings?.display?.hardwareAcceleration === false) {
   app.disableHardwareAcceleration();
@@ -411,26 +411,60 @@ function applyDisplayConfig(display) {
   }
 }
 
-function registerShortcut(accelerator) {
-  globalShortcut.unregisterAll();
-  const target = accelerator || 'Shift+Tab';
+function performOverlayToggle() {
+  if (!activeGameChild) {
+    hideOverlay();
+    broadcast('overlay:toggled', false);
+    return false;
+  }
+  const now = Date.now();
+  if (now - lastOverlayToggleAt < 350) {
+    const ov = getOverlayWindow();
+    return Boolean(ov && !ov.isDestroyed() && ov.isVisible());
+  }
+  lastOverlayToggleAt = now;
+  const open = toggleOverlay({
+    isDev: IS_DEV,
+    devServerUrl: DEV_SERVER_URL,
+    distIndexHtml: DIST_INDEX_HTML,
+  });
+  broadcast('overlay:toggled', open);
+  return open;
+}
+
+function unregisterOverlayShortcuts() {
   try {
-    const ok = globalShortcut.register(target, () => {
-      if (!activeGameChild) {
-        return;
-      }
-      const open = toggleOverlay({
-        isDev: IS_DEV,
-        devServerUrl: DEV_SERVER_URL,
-        distIndexHtml: DIST_INDEX_HTML,
-      });
-      broadcast('overlay:toggled', open);
+    globalShortcut.unregisterAll();
+  } catch {
+  }
+}
+
+function registerShortcut(accelerator) {
+  const target = accelerator || currentShortcut || 'Shift+Tab';
+  currentShortcut = target;
+  unregisterOverlayShortcuts();
+  if (!activeGameChild) {
+    return true;
+  }
+  let ok = false;
+  try {
+    ok = globalShortcut.register(target, () => {
+      performOverlayToggle();
     });
-    if (ok) currentShortcut = target;
-    return ok;
+    if (target.toLowerCase() !== 'alt+x') {
+      globalShortcut.register('Alt+X', () => {
+        performOverlayToggle();
+      });
+    }
+    if (target.toLowerCase() !== 'shift+tab') {
+      globalShortcut.register('Shift+Tab', () => {
+        performOverlayToggle();
+      });
+    }
   } catch {
     return false;
   }
+  return ok;
 }
 
 function createMainWindow() {
@@ -480,7 +514,8 @@ function createMainWindow() {
   mainWindow.on('restore', triggerLightweightRepaint);
 
   mainWindow.on('closed', () => {
-    hideOverlay();
+    unregisterOverlayShortcuts();
+    destroyOverlay();
     mainWindow = null;
   });
 }
@@ -488,17 +523,53 @@ function createMainWindow() {
 app.whenReady().then(() => {
   storage.ensureDirs();
 
-  // Grant microphone capture permissions cleanly for AetherPlay voice chat in Electron
   session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-    return permission === 'media' || permission === 'audioCapture' || permission === 'notifications';
+    return (
+      permission === 'media' ||
+      permission === 'audioCapture' ||
+      permission === 'desktopCapture' ||
+      permission === 'display-capture' ||
+      permission === 'notifications' ||
+      permission === 'hid'
+    );
   });
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
     const allowed =
-      permission === 'media' || permission === 'audioCapture' || permission === 'notifications';
+      permission === 'media' ||
+      permission === 'audioCapture' ||
+      permission === 'desktopCapture' ||
+      permission === 'display-capture' ||
+      permission === 'notifications' ||
+      permission === 'hid';
     callback(allowed);
   });
 
-  // Confined media:// protocol serving userData/media & userData/artwork safely
+  const ALLOWED_HID_VENDORS = new Set([0x054c, 0x045e]);
+  session.defaultSession.setDevicePermissionHandler((details) => {
+    if (details.deviceType === 'hid' && details.device) {
+      return ALLOWED_HID_VENDORS.has(Number(details.device.vendorId));
+    }
+    return false;
+  });
+
+  session.defaultSession.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    const list = Array.isArray(details?.deviceList) ? details.deviceList : [];
+    const preferred =
+      list.find((d) => {
+        const vid = Number(d.vendorId);
+        if (!ALLOWED_HID_VENDORS.has(vid)) return false;
+        return Array.isArray(d.collections)
+          ? d.collections.some(
+              (c) => Number(c.usagePage) === 1 && (Number(c.usage) === 5 || Number(c.usage) === 4),
+            )
+          : false;
+      }) ||
+      list.find((d) => ALLOWED_HID_VENDORS.has(Number(d.vendorId))) ||
+      list[0];
+    callback(preferred ? preferred.deviceId : '');
+  });
+
   protocol.handle('media', (request) => {
     const url = new URL(request.url);
     const relPath = path.posix.join(url.hostname, decodeURIComponent(url.pathname));
@@ -526,8 +597,8 @@ app.whenReady().then(() => {
     },
   });
 
-  const savedShortcut = bootState?.settings?.overlay?.shortcut || 'Shift+Tab';
-  registerShortcut(savedShortcut);
+  currentShortcut = bootState?.settings?.overlay?.shortcut || 'Shift+Tab';
+  unregisterOverlayShortcuts();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -539,7 +610,8 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   closeAuthCallbackServer();
   updater.clearTimers();
-  globalShortcut.unregisterAll();
+  unregisterOverlayShortcuts();
+  destroyOverlay();
 });
 
 app.on('window-all-closed', () => {
@@ -548,15 +620,13 @@ app.on('window-all-closed', () => {
   }
 });
 
-// -----------------------------------------------------------------------------
-// IPC Handlers
-// -----------------------------------------------------------------------------
 ipcMain.handle('store:get', () => storage.loadState());
 ipcMain.handle('store:set', (_e, partial) => storage.saveState(partial));
 ipcMain.handle('secrets:getAll', () => storage.getSecrets());
 ipcMain.handle('secrets:set', (_e, { key, value }) => storage.setSecret(key, value));
 ipcMain.handle('store:wipeAll', () => {
-  hideOverlay();
+  unregisterOverlayShortcuts();
+  destroyOverlay();
   return storage.wipeAllUserData();
 });
 
@@ -642,7 +712,6 @@ function isAllowedLaunchUri(uri) {
 }
 
 ipcMain.handle('game:launch', async (_e, game) => {
-  // Enforce Single-Game Launch Lock
   if (activeGameChild) {
     return {
       launched: false,
@@ -651,7 +720,6 @@ ipcMain.handle('game:launch', async (_e, game) => {
     };
   }
 
-  // Prefer direct .exe when available, or strictly allowlisted Steam/Epic protocol URI
   if (game?.exePath && path.extname(game.exePath).toLowerCase() === '.exe') {
     if (!fs.existsSync(game.exePath)) {
       throw new Error(`Executable not found: ${game.exePath}`);
@@ -667,6 +735,7 @@ ipcMain.handle('game:launch', async (_e, game) => {
 
     activeGameChild = child;
     activeGameMeta = { id: game.id, title: game.title, startedAt: Date.now() };
+    registerShortcut(currentShortcut);
     broadcast('game:stateChanged', { running: true, game: activeGameMeta });
 
     let released = false;
@@ -681,7 +750,9 @@ ipcMain.handle('game:launch', async (_e, game) => {
         activeGameChild = null;
         activeGameMeta = null;
       }
+      unregisterOverlayShortcuts();
       hideOverlay();
+      broadcast('overlay:toggled', false);
       broadcast('game:stateChanged', { running: false, elapsedHours, gameId: game.id });
     };
 
@@ -704,11 +775,12 @@ ipcMain.handle('game:forceQuit', () => {
     try {
       activeGameChild.kill('SIGTERM');
     } catch {
-      // Ignore already exited
     }
     activeGameChild = null;
     activeGameMeta = null;
+    unregisterOverlayShortcuts();
     hideOverlay();
+    broadcast('overlay:toggled', false);
     broadcast('game:stateChanged', { running: false });
     return true;
   }
@@ -870,7 +942,6 @@ ipcMain.handle('steam:connectGuided', async (_e, payload) => {
           authWin.loadURL(url);
         }
       } catch {
-        // Ignore malformed popup URLs
       }
       return { action: 'deny' };
     });
@@ -935,7 +1006,6 @@ ipcMain.handle('steam:connectGuided', async (_e, payload) => {
           }
         }
       } catch {
-        // Ignore transient navigation execution errors
       }
     };
 
@@ -959,7 +1029,53 @@ ipcMain.handle('display:apply', (_e, displaySettings) => {
   return true;
 });
 
+ipcMain.handle('system:getAutoStart', () => {
+  if (!app.isPackaged) {
+    const st = storage.loadState();
+    return {
+      enabled: Boolean(st?.settings?.autoStartOnBoot),
+      supported: false,
+    };
+  }
+  const login = app.getLoginItemSettings({ path: process.execPath });
+  return {
+    enabled: Boolean(login.openAtLogin),
+    supported: true,
+  };
+});
+
+ipcMain.handle('system:setAutoStart', (_e, enabled) => {
+  const nextEnabled = Boolean(enabled);
+  const current = storage.loadState();
+  storage.saveState({
+    settings: {
+      ...(current?.settings || {}),
+      autoStartOnBoot: nextEnabled,
+    },
+  });
+  if (!app.isPackaged) {
+    return {
+      enabled: nextEnabled,
+      supported: false,
+    };
+  }
+  app.setLoginItemSettings({
+    openAtLogin: nextEnabled,
+    path: process.execPath,
+    args: [],
+  });
+  const login = app.getLoginItemSettings({ path: process.execPath });
+  return {
+    enabled: Boolean(login.openAtLogin),
+    supported: true,
+  };
+});
+
 ipcMain.handle('app:quit', () => {
+  unregisterOverlayShortcuts();
+  destroyOverlay();
+  closeAuthCallbackServer();
+  updater.clearTimers();
   app.quit();
 });
 
@@ -981,20 +1097,32 @@ ipcMain.handle('gifs:search', async (_e, payload) => {
 
 ipcMain.handle('screenshot:capture', async () => captureActiveScreen());
 
-ipcMain.handle('overlay:toggle', () => {
-  if (!activeGameChild) {
-    hideOverlay();
-    broadcast('overlay:toggled', false);
-    return false;
+ipcMain.handle('screen:getSources', async () => {
+  try {
+    const sources = await desktopCapturer.getSources({
+      types: ['window', 'screen'],
+      thumbnailSize: { width: 320, height: 180 },
+      fetchWindowIcons: false,
+    });
+    return sources
+      .filter((src) => src && src.id && src.name)
+      .map((src) => ({
+        id: src.id,
+        name: src.name,
+        thumbnailDataUrl:
+          src.thumbnail && !src.thumbnail.isEmpty() ? src.thumbnail.toDataURL() : '',
+        kind: String(src.id).startsWith('screen:') ? 'screen' : 'window',
+      }));
+  } catch {
+    return [];
   }
-  const open = toggleOverlay({
-    isDev: IS_DEV,
-    devServerUrl: DEV_SERVER_URL,
-    distIndexHtml: DIST_INDEX_HTML,
-  });
-  broadcast('overlay:toggled', open);
-  return open;
 });
+
+ipcMain.on('overlay:toggle', () => {
+  performOverlayToggle();
+});
+
+ipcMain.handle('overlay:toggle', () => performOverlayToggle());
 
 ipcMain.handle('overlay:close', () => {
   hideOverlay();
@@ -1010,7 +1138,6 @@ ipcMain.handle('download:resume', (_e, id) => resumeDownload(id));
 ipcMain.handle('download:cancel', (_e, id) => cancelDownload(id));
 ipcMain.handle('download:reveal', (_e, id) => revealDownload(id));
 
-// System Auto-Updater
 ipcMain.handle('updater:getState', () => updater.getUpdaterState());
 ipcMain.handle('updater:check', () => updater.checkForUpdates());
 ipcMain.handle('updater:restartAndInstall', () => updater.restartAndInstall());

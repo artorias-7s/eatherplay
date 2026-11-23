@@ -5,11 +5,11 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const IGNORED_STEAM_APPIDS = new Set([
-  '228980', // Steamworks Common Redistributables
-  '1070560', // Steam Linux Runtime
-  '1391110', // Steam Linux Runtime - Soldier
-  '1493710', // Proton Experimental
-  '1628350', // Steam Linux Runtime - Sniper
+  '228980',
+  '1070560',
+  '1391110',
+  '1493710',
+  '1628350',
   '1826330',
   '2805730',
 ]);
@@ -94,14 +94,12 @@ async function resolveSteamRoot() {
 
 function parseVdfLibraryPaths(vdfText, defaultRoot) {
   const libraries = new Set([path.normalize(defaultRoot)]);
-  // Modern libraryfolders.vdf: "path" "D:\\SteamLibrary"
   const pathRegex = /"path"\s+"([^"]+)"/gi;
   let match;
   while ((match = pathRegex.exec(vdfText)) !== null) {
     const clean = match[1].replace(/\\\\/g, '\\').trim();
     if (clean) libraries.add(path.normalize(clean));
   }
-  // Legacy libraryfolders.vdf: "1" "D:\\SteamLibrary"
   const legacyRegex = /"\d+"\s+"([A-Za-z]:\\\\[^"]+)"/g;
   while ((match = legacyRegex.exec(vdfText)) !== null) {
     const clean = match[1].replace(/\\\\/g, '\\').trim();
@@ -185,7 +183,6 @@ async function scanSteamGames() {
           addedAt: Date.now(),
         });
       } catch {
-        // Skip unreadable manifest
       }
     }
   }
@@ -255,7 +252,6 @@ function scanEpicGames() {
         addedAt: Date.now(),
       });
     } catch {
-      // Skip malformed .item manifest
     }
   }
 

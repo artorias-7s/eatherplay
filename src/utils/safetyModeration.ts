@@ -1,5 +1,3 @@
-// Non-bypassable client-side child safety & content moderation layer
-// Mirrors the Supabase PostgreSQL triggers (enforce_profile_safety / enforce_chat_safety).
 import { APP_CONFIG } from '../config';
 
 export interface SafetyCheckResult {
@@ -256,7 +254,7 @@ export interface SafeEmojiEntry {
 }
 
 export const SAFE_EMOJI_ENTRIES: SafeEmojiEntry[] = [
-  { emoji: '🎮', name: 'Controller', keywords: ['game', 'play', 'controller', 'ps5', 'gaming'] },
+  { emoji: '🎮', name: 'Controller', keywords: ['game', 'play', 'controller', 'console', 'gaming'] },
   { emoji: '🏆', name: 'Trophy', keywords: ['win', 'trophy', 'platinum', 'champion', 'gg'] },
   { emoji: '🥇', name: 'Gold Medal', keywords: ['first', 'gold', 'winner', 'rank'] },
   { emoji: '🔥', name: 'Fire', keywords: ['lit', 'hot', 'streak', 'clutch', 'hype'] },
@@ -291,7 +289,7 @@ export const SAFE_EMOJI_ENTRIES: SafeEmojiEntry[] = [
   { emoji: '🤝', name: 'Handshake', keywords: ['gg', 'coop', 'team', 'deal'] },
   { emoji: '💪', name: 'Flex', keywords: ['strong', 'carry', 'clutch'] },
   { emoji: '❤️', name: 'Heart', keywords: ['love', 'heart', 'like', 'favorite'] },
-  { emoji: '💙', name: 'Blue Heart', keywords: ['blue', 'ps5', 'aether', 'heart'] },
+  { emoji: '💙', name: 'Blue Heart', keywords: ['blue', 'horizon', 'aether', 'heart'] },
   { emoji: '💜', name: 'Purple Heart', keywords: ['purple', 'heart', 'love'] },
   { emoji: '🍕', name: 'Pizza', keywords: ['food', 'snack', 'break', 'pizza'] },
   { emoji: '☕', name: 'Coffee', keywords: ['drink', 'break', 'chill', 'coffee'] },
@@ -381,7 +379,6 @@ export async function searchSafePgGifs(rawQuery: string): Promise<SafeGifItem[]>
   const cleanTerm = safety.sanitizedText.trim();
   const cleanLower = cleanTerm.toLowerCase();
 
-  // Primary path: Electron Main Process IPC handler (zero browser CORS or CSP blocks)
   if (typeof window !== 'undefined' && window.electronAPI?.searchGifs) {
     try {
       const ipcResults = await window.electronAPI.searchGifs({
@@ -395,11 +392,9 @@ export async function searchSafePgGifs(rawQuery: string): Promise<SafeGifItem[]>
         );
       }
     } catch {
-      // Fall through gracefully
     }
   }
 
-  // Web-preview path when configured with GIPHY/Tenor keys directly
   if (APP_CONFIG.giphyApiKey) {
     try {
       const controller = new AbortController();
@@ -444,7 +439,6 @@ export async function searchSafePgGifs(rawQuery: string): Promise<SafeGifItem[]>
         if (items.length > 0) return items;
       }
     } catch {
-      // Ignore transient network errors
     }
   }
 
@@ -496,7 +490,6 @@ export async function searchSafePgGifs(rawQuery: string): Promise<SafeGifItem[]>
         if (items.length > 0) return items;
       }
     } catch {
-      // Ignore transient network errors
     }
   }
 

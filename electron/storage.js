@@ -74,7 +74,6 @@ function saveState(nextState) {
   return merged;
 }
 
-// Windows DPAPI encrypted secret storage via Electron safeStorage
 function getSecrets() {
   const { secretsFile } = ensureDirs();
   const vault = readJsonSafe(secretsFile, {});
@@ -114,7 +113,6 @@ function setSecret(key, plainValue) {
       payload: encryptedBuf.toString('base64'),
     };
   } else {
-    // Fallback only if OS keyring unavailable in headless test environments
     vault[key] = {
       encrypted: false,
       payload: Buffer.from(String(plainValue), 'utf8').toString('base64'),
@@ -182,11 +180,9 @@ function wipeAllUserData() {
         fs.unlinkSync(file);
       }
     } catch {
-      // Fallback: overwrite with empty JSON if file handle is momentarily busy
       try {
         fs.writeFileSync(file, '{}', 'utf8');
       } catch {
-        // Ignore
       }
     }
   }
@@ -196,7 +192,6 @@ function wipeAllUserData() {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     } catch {
-      // Ignore busy media locks on Windows
     }
   }
   ensureDirs();

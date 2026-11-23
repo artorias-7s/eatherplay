@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Gamepad2,
   ImagePlus,
-  LayoutGrid,
   Play,
   Plus,
+  Power,
   RefreshCw,
   ScanSearch,
+  Search,
   Settings,
+  SlidersHorizontal,
   Trash2,
   Trophy,
   Users,
@@ -17,6 +19,7 @@ import { ControllerGlyph } from './components/ControllerGlyph';
 import { ControllerGuideModal } from './components/ControllerGuideModal';
 import { ControllerPromptBar } from './components/ControllerPromptBar';
 import { FriendsSidebar } from './components/FriendsSidebar';
+import { GameOptionsModal } from './components/GameOptionsModal';
 import { LauncherStage } from './components/LauncherStage';
 import { NotificationHost } from './components/NotificationHost';
 import { OverlayWindow } from './components/OverlayWindow';
@@ -26,7 +29,11 @@ import { SteamStatusBadge } from './components/SteamStatusBadge';
 import { ThemeBackdrop } from './components/ThemeBackdrop';
 import { VoicePartyBar } from './components/VoicePartyBar';
 import { WelcomeScreen } from './components/WelcomeScreen';
-import { useController, useControllerScopeActions } from './context/ControllerContext';
+import {
+  useController,
+  useControllerScopeActions,
+  useGlobalControllerShortcuts,
+} from './context/ControllerContext';
 import { useLauncherInput } from './hooks/useLauncherInput';
 import {
   DEFAULT_LAUNCHER_SETTINGS,
@@ -56,11 +63,15 @@ import {
   fetchFriendsAndInvites,
   fetchUserProfileById,
   initAutoSupabaseConnection,
+  markProfileOfflineKeepalive,
   restoreCloudSession,
+  subscribeToAetherPresence,
   subscribeToGlobalNotifications,
   subscribeToProfilesUpdates,
   syncUserPinnedGamesToCloud,
   syncUserWishlistToCloud,
+  teardownAetherPresence,
+  updateAetherPresence,
   updateCloudProfile,
 } from './utils/supabaseClient';
 import { CONSOLE_THEMES } from './utils/themes';
@@ -86,17 +97,20 @@ export default function App() {
   const [gameRunning, setGameRunning] = useState(false);
   const [activeGameTitle, setActiveGameTitle] = useState<string | null>(null);
 
-  // Modals / Drawers
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] =
-    useState<SettingsTab>('appearance');
+    useState<SettingsTab>('general');
   const [profileOpen, setProfileOpen] = useState(false);
+  const [profileInitialTab, setProfileInitialTab] =
+    useState<'overview' | 'wishlist' | 'trophies'>('overview');
   const [viewedFriendProfile, setViewedFriendProfile] = useState<UserProfile | null>(
     null,
   );
   const [friendsOpen, setFriendsOpen] = useState(false);
   const [addGameOpen, setAddGameOpen] = useState(false);
+  const [gameOptionsOpen, setGameOptionsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [powerMenuOpen, setPowerMenuOpen] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(isStandaloneOverlay);
   const [notifications, setNotifications] = useState<LauncherNotification[]>([]);
   const [scanningGames, setScanningGames] = useState(false);
@@ -127,11 +141,12 @@ export default function App() {
     gamepadName,
     layout,
     toggleLayout,
+    pulseNav,
+    pulseNotification,
     setHapticsEnabled,
     setStandbyMode,
   } = useController();
 
-  // Load persisted clean-slate state + auto-connect Supabase + optional first-boot scan
   useEffect(() => {
     let mounted = true;
     let disposeSupabase: (() => void) | null = null;
@@ -144,6 +159,12 @@ export default function App() {
         setWishlist(loaded.wishlist);
         const normalizedSettings: LauncherSettings = {
           ...loaded.settings,
+          sfxEnabled:
+            loaded.settings.sfxEnabled ?? loaded.settings.soundEnabled ?? true,
+          musicEnabled:
+            loaded.settings.musicEnabled ?? loaded.settings.soundEnabled ?? true,
+          sfxVolume: loaded.settings.sfxVolume ?? 0.78,
+          musicVolume: loaded.settings.musicVolume ?? 0.55,
           customAudioUrl:
             loaded.settings.customAudioUrl || loaded.settings.customBgmUrl || '',
           customBgmUrl:
@@ -163,10 +184,17 @@ export default function App() {
         }
         setHapticsEnabled(normalizedSettings.hapticsEnabled);
 
-        // Pre-seed audio engine with saved custom .mp3 defaults immediately on boot
         audioEngine.setTheme(normalizedSettings.themeId);
         audioEngine.setMasterVolume(normalizedSettings.masterVolume);
-        audioEngine.setEnabled(normalizedSettings.soundEnabled);
+        audioEngine.setSfxEnabled(normalizedSettings.sfxEnabled);
+        audioEngine.setSfxVolume(normalizedSettings.sfxVolume);
+        audioEngine.setMusicEnabled(normalizedSettings.musicEnabled);
+        audioEngine.setMusicVolume(normalizedSettings.musicVolume);
+        audioEngine.setEnabled(
+          normalizedSettings.soundEnabled ||
+            normalizedSettings.sfxEnabled ||
+            normalizedSettings.musicEnabled,
+        );
         audioEngine.setCustomAudio(
           normalizedSettings.customAudioUrl || normalizedSettings.customBgmUrl || '',
         );
@@ -182,7 +210,6 @@ export default function App() {
         }
         setBooted(true);
 
-        // Automatic zero-setup Supabase initialization & session restore
         disposeSupabase = await initAutoSupabaseConnection({
           savedRefreshToken: secrets.supabaseRefreshToken,
           onRefreshTokenChanged: (nextToken, userId) => {
@@ -215,7 +242,6 @@ export default function App() {
           },
         });
 
-        // Optional first-launch auto-scan for Steam & Epic Games on Windows
         if (
           isElectronRuntime() &&
           window.electronAPI &&
@@ -229,7 +255,6 @@ export default function App() {
               setGames(scanned);
               setSelectedId(scanned[0].id);
               await savePersistedState({ games: scanned, initialScanDone: true });
-              // Fetch SteamGridDB artwork asynchronously in background when API key exists
               for (const g of scanned) {
                 if (!mounted) break;
                 const art = await window.electronAPI
@@ -261,7 +286,6 @@ export default function App() {
               await savePersistedState({ initialScanDone: true });
             }
           } catch {
-            // Ignore first-boot scan errors
           }
         }
       },
@@ -273,11 +297,16 @@ export default function App() {
     };
   }, [isStandaloneOverlay, setHapticsEnabled]);
 
-  // Keep Web Audio engine synchronized with settings, theme & active scene
   useEffect(() => {
+    const sfxOn = settings.sfxEnabled ?? settings.soundEnabled ?? true;
+    const musicOn = settings.musicEnabled ?? settings.soundEnabled ?? true;
     audioEngine.setTheme(settings.themeId);
     audioEngine.setMasterVolume(settings.masterVolume);
-    audioEngine.setEnabled(settings.soundEnabled);
+    audioEngine.setSfxEnabled(sfxOn);
+    audioEngine.setSfxVolume(settings.sfxVolume ?? 0.78);
+    audioEngine.setMusicEnabled(musicOn);
+    audioEngine.setMusicVolume(settings.musicVolume ?? 0.55);
+    audioEngine.setEnabled(settings.soundEnabled || sfxOn || musicOn);
     audioEngine.setCustomAudio(settings.customAudioUrl || settings.customBgmUrl || '');
     audioEngine.setWelcomeCustomAudio(settings.welcomeAudioUrl);
     audioEngine.setMusicScene(activeProfile ? 'dashboard' : 'welcome');
@@ -286,6 +315,10 @@ export default function App() {
     settings.themeId,
     settings.masterVolume,
     settings.soundEnabled,
+    settings.sfxEnabled,
+    settings.sfxVolume,
+    settings.musicEnabled,
+    settings.musicVolume,
     settings.customAudioUrl,
     settings.customBgmUrl,
     settings.welcomeAudioUrl,
@@ -295,7 +328,6 @@ export default function App() {
     setHapticsEnabled(settings.hapticsEnabled);
   }, [settings.hapticsEnabled, setHapticsEnabled]);
 
-  // Game-Active Standby Mode: eliminate GPU blur/video/particle overhead while a game runs
   useEffect(() => {
     const activeStandby = gameRunning && !isStandaloneOverlay;
     setStandbyMode(activeStandby);
@@ -346,6 +378,7 @@ export default function App() {
       };
       if (!settings.doNotDisturb || Boolean(action)) {
         audioEngine.playNotification();
+        pulseNotification();
         setNotifications((prev) => [note, ...prev].slice(0, 4));
         if (!settings.doNotDisturb && !isStandaloneOverlay) {
           triggerNativeToast(title, body, settings.doNotDisturb);
@@ -355,7 +388,7 @@ export default function App() {
         }, action ? 6500 : 4200);
       }
     },
-    [isStandaloneOverlay, settings.doNotDisturb],
+    [isStandaloneOverlay, pulseNotification, settings.doNotDisturb],
   );
 
   const pushNotificationRef = useRef(pushNotification);
@@ -378,10 +411,14 @@ export default function App() {
     activeOverlayChatFriendIdRef.current = friendId;
   }, []);
 
-  const handleOpenOwnProfile = useCallback(() => {
-    setViewedFriendProfile(null);
-    setProfileOpen(true);
-  }, []);
+  const handleOpenOwnProfile = useCallback(
+    (tab: 'overview' | 'wishlist' | 'trophies' = 'overview') => {
+      setViewedFriendProfile(null);
+      setProfileInitialTab(tab);
+      setProfileOpen(true);
+    },
+    [],
+  );
 
   const handleViewFriendProfile = useCallback((friend: UserProfile) => {
     setViewedFriendProfile(friend);
@@ -486,7 +523,6 @@ export default function App() {
     setIncomingVoiceInvite(null);
   }, []);
 
-  // Keep cloud showcased games & wishlist synced so friends can inspect them live
   useEffect(() => {
     if (!booted || isStandaloneOverlay || !activeProfile?.isCloudAccount) return;
     const timer = window.setTimeout(() => {
@@ -496,7 +532,41 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, games, isStandaloneOverlay, wishlist]);
 
-  // Global Supabase Realtime + Broadcast listener while logged in (PS5 popup with avatar + chime + Windows 11 toast + unread badges)
+  useEffect(() => {
+    if (!booted || !activeProfile?.isCloudAccount) return;
+    const unsubPresence = subscribeToAetherPresence(
+      activeProfile.id,
+      () => undefined,
+      { trackSelf: !isStandaloneOverlay },
+    );
+
+    const handleBeforeUnload = () => {
+      markProfileOfflineKeepalive(activeProfile.id);
+      void teardownAetherPresence();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      unsubPresence();
+    };
+  }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, isStandaloneOverlay]);
+
+  useEffect(() => {
+    if (!booted || isStandaloneOverlay || !activeProfile?.isCloudAccount) return;
+    void updateAetherPresence(
+      gameRunning ? 'in-game' : 'online',
+      gameRunning ? activeGameTitle : null,
+    );
+  }, [
+    activeGameTitle,
+    activeProfile?.id,
+    activeProfile?.isCloudAccount,
+    booted,
+    gameRunning,
+    isStandaloneOverlay,
+  ]);
+
   useEffect(() => {
     if (!booted || !activeProfile?.isCloudAccount) {
       setUnreadByFriend({});
@@ -584,7 +654,6 @@ export default function App() {
     };
   }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, isStandaloneOverlay]);
 
-  // Global live profile sync + incoming WebRTC voice call ring listener
   useEffect(() => {
     if (!booted || !activeProfile?.isCloudAccount) {
       setIncomingVoiceInvite(null);
@@ -685,7 +754,6 @@ export default function App() {
     };
   }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, isStandaloneOverlay]);
 
-  // Subscribe to Electron game lifecycle, live artwork downloads & overlay toggle events
   useEffect(() => {
     const api = window.electronAPI;
     if (!api) return;
@@ -766,6 +834,10 @@ export default function App() {
     });
 
     const unsubOverlay = api.onOverlayToggled((open) => {
+      if (open) {
+        audioEngine.unlockAndStart();
+        audioEngine.playNotification();
+      }
       if (!isStandaloneOverlay) {
         setOverlayOpen((prev) => (open ? prev : false));
       }
@@ -809,7 +881,6 @@ export default function App() {
     [persistUpdate],
   );
 
-  // Sort pinned games first
   const sortedGames = useMemo(() => {
     return [...games].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
   }, [games]);
@@ -846,9 +917,10 @@ export default function App() {
       if (target && target.id !== selectedId) {
         setSelectedId(target.id);
         audioEngine.playNavigate();
+        pulseNav();
       }
     },
-    [sortedGames, selectedId],
+    [pulseNav, sortedGames, selectedId],
   );
 
   const handleScanInstalledGames = useCallback(async () => {
@@ -1066,7 +1138,6 @@ export default function App() {
       return;
     }
 
-    // Browser preview fallback: native file picker for .exe
     exeFallbackInputRef.current?.click();
   }, [persistUpdate, pushNotification]);
 
@@ -1155,7 +1226,6 @@ export default function App() {
   const handleLaunchGame = useCallback(async () => {
     if (!selectedGame) return;
 
-    // Enforce Single-Game Launch Lock
     if (gameRunning) {
       showRunningGameWarning(activeGameTitle);
       return;
@@ -1226,13 +1296,40 @@ export default function App() {
     if (!gameRunning) {
       return;
     }
-    audioEngine.playSelect();
+    audioEngine.unlockAndStart();
+    audioEngine.playNotification();
     if (window.electronAPI) {
-      window.electronAPI.toggleOverlay();
+      if (window.electronAPI.sendToggleOverlay) {
+        window.electronAPI.sendToggleOverlay();
+      } else {
+        window.electronAPI.toggleOverlay();
+      }
     } else {
       setOverlayOpen((o) => !o);
     }
   }, [gameRunning]);
+
+  const handleSaveSelectedGameSteamAppId = useCallback(
+    (steamAppId: string) => {
+      if (!selectedGame) return;
+      const cleanId = steamAppId.trim() || undefined;
+      setGames((prev) => {
+        const next = prev.map((g) =>
+          g.id === selectedGame.id ? { ...g, steamAppId: cleanId } : g,
+        );
+        persistUpdate({ games: next });
+        return next;
+      });
+      pushNotification(
+        'Steam App ID Saved',
+        cleanId
+          ? `Linked ${selectedGame.title} to Steam AppID ${cleanId}.`
+          : `Cleared Steam App ID for ${selectedGame.title}.`,
+        'trophy',
+      );
+    },
+    [persistUpdate, pushNotification, selectedGame],
+  );
 
   const handleTogglePinGame = useCallback(
     (gameId: string) => {
@@ -1261,6 +1358,7 @@ export default function App() {
 
   const handleDeleteAccount = useCallback(async () => {
     const deletingUserId = activeProfile?.id;
+    await teardownAetherPresence().catch(() => undefined);
     await voiceEngine.leaveRoom().catch(() => undefined);
     if (activeProfile?.isCloudAccount) {
       await deleteOwnCloudAccount();
@@ -1289,9 +1387,39 @@ export default function App() {
     setFriendsOpen(false);
     setAddGameOpen(false);
     setGuideOpen(false);
+    setPowerMenuOpen(false);
     setOverlayOpen(false);
     audioEngine.setMusicScene('welcome');
   }, [activeProfile]);
+
+  const handleExitApp = useCallback(async () => {
+    audioEngine.playBack();
+    setPowerMenuOpen(false);
+    setSettingsOpen(false);
+    if (activeProfile?.isCloudAccount) {
+      markProfileOfflineKeepalive(activeProfile.id);
+      await Promise.all([
+        updateCloudProfile(activeProfile.id, {
+          status: 'offline',
+          current_game: null,
+        }).catch(() => undefined),
+        teardownAetherPresence().catch(() => undefined),
+      ]);
+    } else {
+      await teardownAetherPresence().catch(() => undefined);
+    }
+    await voiceEngine.leaveRoom().catch(() => undefined);
+    audioEngine.setEnabled(false);
+    if (window.electronAPI?.quitApp) {
+      await window.electronAPI.quitApp();
+      return;
+    }
+    pushNotification(
+      'Exit Ready',
+      'Presence set offline. Close the browser tab or run Electron desktop build to quit.',
+      'trophy',
+    );
+  }, [activeProfile, pushNotification]);
 
   const handleOpenSettingsAtTab = useCallback((nextTab: SettingsTab) => {
     setProfileOpen(false);
@@ -1407,7 +1535,6 @@ export default function App() {
 
       setConnectingSteam(true);
       try {
-        // 1. Auto-detect 17-digit SteamID64 from Windows Registry / loginusers.vdf
         const detected = await window.electronAPI
           .autoDetectSteamId()
           .catch(() => ({ steamId64: null, personaName: null, source: null }));
@@ -1424,7 +1551,6 @@ export default function App() {
           handleUpdateSettings({ steamId64: candidateId });
         }
 
-        // 2. Open guided modal Steam Auth window & auto-capture key
         const res = await window.electronAPI.connectSteamGuided({
           steamId: candidateId || undefined,
         });
@@ -1442,7 +1568,6 @@ export default function App() {
           handleUpdateSettings({ hasSteamWebKey: true });
         }
 
-        // 3. Immediately trigger Steam profile, trophy & wishlist sync when connected
         if (res.connected && finalSteamId) {
           await handleSyncSteamProfile({ steamId: finalSteamId }).catch((err) => {
             pushNotification(
@@ -1481,11 +1606,15 @@ export default function App() {
     profileOpen ||
     friendsOpen ||
     addGameOpen ||
+    gameOptionsOpen ||
     guideOpen ||
+    powerMenuOpen ||
     overlayOpen;
 
   const handleCloseTopModal = useCallback(() => {
-    if (profileOpen) {
+    if (powerMenuOpen) setPowerMenuOpen(false);
+    else if (gameOptionsOpen) setGameOptionsOpen(false);
+    else if (profileOpen) {
       setProfileOpen(false);
       setViewedFriendProfile(null);
     } else if (addGameOpen) setAddGameOpen(false);
@@ -1493,7 +1622,102 @@ export default function App() {
     else if (overlayOpen) setOverlayOpen(false);
     else if (friendsOpen) setFriendsOpen(false);
     else if (settingsOpen) setSettingsOpen(false);
-  }, [addGameOpen, friendsOpen, guideOpen, overlayOpen, profileOpen, settingsOpen]);
+  }, [
+    addGameOpen,
+    friendsOpen,
+    gameOptionsOpen,
+    guideOpen,
+    overlayOpen,
+    powerMenuOpen,
+    profileOpen,
+    settingsOpen,
+  ]);
+
+  useGlobalControllerShortcuts(
+    {
+      onLt: () => {
+        audioEngine.playConfirm();
+        setProfileOpen(false);
+        setViewedFriendProfile(null);
+        setFriendsOpen(false);
+        setAddGameOpen(false);
+        setGameOptionsOpen(false);
+        setGuideOpen(false);
+        setPowerMenuOpen(false);
+        setOverlayOpen(false);
+        setSettingsInitialTab('general');
+        setSettingsOpen((prev) => !prev);
+      },
+      onRt: () => {
+        audioEngine.playConfirm();
+        setSettingsOpen(false);
+        setFriendsOpen(false);
+        setAddGameOpen(false);
+        setGameOptionsOpen(false);
+        setGuideOpen(false);
+        setPowerMenuOpen(false);
+        setOverlayOpen(false);
+        if (profileOpen && !viewedFriendProfile) {
+          setProfileOpen(false);
+        } else {
+          handleOpenOwnProfile('overview');
+        }
+      },
+      onX: () => {
+        audioEngine.playConfirm();
+        setPowerMenuOpen(false);
+        setGameOptionsOpen(false);
+        setAddGameOpen((prev) => !prev);
+      },
+      onY: () => {
+        audioEngine.playConfirm();
+        setSettingsOpen(false);
+        setProfileOpen(false);
+        setViewedFriendProfile(null);
+        setAddGameOpen(false);
+        setGameOptionsOpen(false);
+        setGuideOpen(false);
+        setPowerMenuOpen(false);
+        setOverlayOpen(false);
+        setFriendsOpen((prev) => !prev);
+      },
+      onSelect: () => {
+        audioEngine.playConfirm();
+        setSettingsOpen(false);
+        setProfileOpen(false);
+        setViewedFriendProfile(null);
+        setAddGameOpen(false);
+        setGameOptionsOpen(false);
+        setGuideOpen(false);
+        setPowerMenuOpen(false);
+        setOverlayOpen(false);
+        setFriendsOpen((prev) => !prev);
+      },
+      onStart: () => {
+        audioEngine.playConfirm();
+        setProfileOpen(false);
+        setViewedFriendProfile(null);
+        setFriendsOpen(false);
+        setAddGameOpen(false);
+        setGameOptionsOpen(false);
+        setGuideOpen(false);
+        setPowerMenuOpen(false);
+        setOverlayOpen(false);
+        setSettingsInitialTab('general');
+        setSettingsOpen((prev) => !prev);
+      },
+      onGuide: handleToggleOverlay,
+    },
+    booted && Boolean(activeProfile) && !isStandaloneOverlay,
+  );
+
+  useControllerScopeActions(
+    'modal',
+    {
+      onBack: () => setPowerMenuOpen(false),
+    },
+    powerMenuOpen,
+  );
 
   useControllerScopeActions(
     'launcher',
@@ -1501,15 +1725,8 @@ export default function App() {
       onPrev: () => selectByIndex(selectedIndex - 1),
       onNext: () => selectByIndex(selectedIndex + 1),
       onLaunch: handleLaunchGame,
-      onX: () => setAddGameOpen(true),
-      onY: handleOpenOwnProfile,
-      onStart: () => setSettingsOpen((s) => !s),
-      onSelect: () => setFriendsOpen((s) => !s),
-      onGuide: () => {
-        if (gameRunning) {
-          handleToggleOverlay();
-        }
-      },
+      onLb: () => handleOpenSettingsAtTab('general'),
+      onRb: () => handleOpenOwnProfile('trophies'),
     },
     booted && Boolean(activeProfile) && !anyModalOpen && !isStandaloneOverlay,
   );
@@ -1527,7 +1744,6 @@ export default function App() {
     return <div className="w-screen h-screen bg-[#06080D]" />;
   }
 
-  // Dedicated standalone transparent Electron #/overlay window
   if (isStandaloneOverlay) {
     return (
       <div className="w-screen h-screen bg-transparent select-none">
@@ -1588,7 +1804,6 @@ export default function App() {
     );
   }
 
-  // Daily PS5-style Welcome Screen & Circular Aether Account Switcher
   if (!activeProfile) {
     return (
       <WelcomeScreen
@@ -1654,7 +1869,7 @@ export default function App() {
     );
   }
 
-  const theme = CONSOLE_THEMES[settings.themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const theme = CONSOLE_THEMES[settings.themeId] || CONSOLE_THEMES['aether-white-gold'];
   const totalUnreadMessages = Object.values(unreadByFriend).reduce(
     (sum, count) => sum + count,
     0,
@@ -1666,7 +1881,6 @@ export default function App() {
       onPointerDown={() => audioEngine.unlockAndStart()}
       className="relative w-screen h-screen overflow-hidden bg-[#06080D] select-none"
     >
-      {/* Hidden browser preview .exe picker */}
       <input
         ref={exeFallbackInputRef}
         type="file"
@@ -1675,17 +1889,19 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Layer 0: Dynamic PS4/PS5 Theme Backdrop (pauses during active game) */}
       <ThemeBackdrop
         themeId={settings.themeId}
         backgroundMode={settings.backgroundMode}
-        dynamicHeroUrl={selectedGame?.heroUrl || selectedGame?.coverUrl}
+        dynamicHeroUrl={
+          settings.backgroundMode === 'dynamic-game'
+            ? selectedGame?.heroUrl || selectedGame?.coverUrl
+            : undefined
+        }
         customImageUrl={settings.customBgImageUrl}
         customVideoUrl={settings.customBgVideoUrl}
         paused={gameRunning}
       />
 
-      {/* Layer 1: Sleek 2D PS5 Game Card Carousel or Clean Empty State */}
       <main className="absolute inset-0 z-10">
         {sortedGames.length > 0 ? (
           <LauncherStage
@@ -1740,7 +1956,6 @@ export default function App() {
         )}
       </main>
 
-      {/* Layer 2: Modern Top PS5 Control Bar */}
       <header
         data-controller-zone="header"
         className="relative z-20 flex items-center justify-between gap-4 px-[clamp(16px,2.8vw,48px)] pt-[clamp(14px,2.2vh,26px)]"
@@ -1755,6 +1970,17 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAddGameOpen(true)}
+            title="Quick Search & Add Game"
+            aria-label="Quick Search Library"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+          >
+            <Search className="w-3.5 h-3.5 text-sky-300" />
+            <span className="hidden xl:inline">Search</span>
+          </button>
+
           <button
             type="button"
             disabled={scanningGames}
@@ -1810,16 +2036,16 @@ export default function App() {
                     (settings.steamId64 || activeProfile.steamId64 || '').trim(),
                   ))
               ) {
-                handleOpenOwnProfile();
+                handleOpenOwnProfile('trophies');
               } else {
-                handleOpenSettingsAtTab('integrations');
+                handleOpenSettingsAtTab('account');
               }
             }}
           />
 
           <button
             type="button"
-            onClick={handleOpenOwnProfile}
+            onClick={() => handleOpenOwnProfile('overview')}
             className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
           >
             {activeProfile.avatarUrl ? (
@@ -1870,42 +2096,54 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => handleOpenSettingsAtTab('appearance')}
+            onClick={() => handleOpenSettingsAtTab('general')}
             aria-label="Open Settings"
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
           >
             <Settings className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Settings</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              audioEngine.playSelect();
+              setPowerMenuOpen(true);
+            }}
+            title="Power & Exit"
+            aria-label="Power & Exit"
+            className="p-2 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 hover:border-rose-400/40 text-slate-200 hover:text-rose-100 transition-colors"
+          >
+            <Power className="w-4 h-4" />
+          </button>
         </div>
       </header>
 
-      {/* Layer 3: Selected Game Hero Metadata & 1-Click Actions (Bottom-Left) */}
       {selectedGame && (
         <footer
           data-controller-zone="footer"
           className="pointer-events-none absolute inset-x-0 bottom-12 z-20 px-[clamp(16px,2.8vw,48px)] flex items-end justify-start"
         >
-          <div key={selectedGame.id} className="pointer-events-auto max-w-xl">
+          <div key={selectedGame.id} className="pointer-events-auto max-w-[min(92vw,72rem)]">
             <div className="space-y-1.5">
               <div
-                className="ps-stagger-reveal flex flex-wrap items-center gap-2 text-xs text-slate-300 tabular-nums"
+                className="aether-stagger-reveal flex flex-nowrap items-center gap-2 text-xs text-slate-300 tabular-nums whitespace-nowrap min-w-0"
                 style={{ animationDelay: '0ms' }}
               >
-                <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-semibold uppercase text-[10px] tracking-wider text-white">
+                <span className="shrink-0 px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-semibold uppercase text-[10px] tracking-wider text-white">
                   {selectedGame.source === 'steam'
                     ? 'Steam'
                     : selectedGame.source === 'epic'
                       ? 'Epic Games'
                       : 'PC'}
                 </span>
-                <span className="font-mono text-slate-200">
+                <span className="shrink-0 font-mono text-slate-200">
                   {selectedGame.playtimeHours.toFixed(1)} hrs played
                 </span>
-                <span aria-hidden="true" className="text-slate-500">
+                <span aria-hidden="true" className="shrink-0 text-slate-500">
                   ·
                 </span>
-                <span className="inline-flex items-center gap-1 font-mono text-amber-200">
+                <span className="shrink-0 inline-flex items-center gap-1 font-mono text-amber-200">
                   <Trophy className="w-3.5 h-3.5 text-amber-300" />
                   <span>
                     {selectedGameTrophy
@@ -1913,28 +2151,28 @@ export default function App() {
                       : '0 Trophies'}
                   </span>
                 </span>
-                <span aria-hidden="true" className="text-slate-500">
+                <span aria-hidden="true" className="shrink-0 text-slate-500">
                   ·
                 </span>
-                <span className="truncate max-w-xs text-slate-400">
+                <span className="min-w-0 truncate max-w-md text-slate-400">
                   {selectedGame.directory}
                 </span>
               </div>
 
               <h1
-                className="ps-stagger-reveal font-display text-[clamp(1.75rem,3.4vw,3.1rem)] font-semibold tracking-tight text-white [text-wrap:balance]"
+                className="aether-stagger-reveal font-display text-[clamp(1.75rem,3.4vw,3.1rem)] font-semibold tracking-tight text-white [text-wrap:balance]"
                 style={{ animationDelay: '45ms' }}
               >
                 {selectedGame.title}
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-4">
+            <div className="flex flex-nowrap items-center gap-2.5 pt-4 whitespace-nowrap">
               <button
                 type="button"
                 onClick={handleLaunchGame}
                 style={{ animationDelay: '90ms' }}
-                className="ps-stagger-reveal inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-transform active:scale-95"
+                className="aether-stagger-reveal shrink-0 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-transform active:scale-95"
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Play</span>
@@ -1945,13 +2183,13 @@ export default function App() {
 
               <div
                 style={{ animationDelay: '130ms' }}
-                className="ps-stagger-reveal flex flex-wrap items-center gap-2.5"
+                className="aether-stagger-reveal flex flex-nowrap items-center gap-2.5"
               >
                 <button
                   type="button"
                   disabled={refreshingArt}
                   onClick={handleRefreshSelectedArtwork}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${refreshingArt ? 'animate-spin' : ''}`} />
                   <span>{refreshingArt ? 'Fetching...' : 'Refresh Artwork'}</span>
@@ -1960,28 +2198,29 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleSetManualCover}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
                   <span>Set Cover</span>
                 </button>
 
-                {gameRunning && (
-                  <button
-                    type="button"
-                    onClick={handleToggleOverlay}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    <span>Overlay</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.playConfirm();
+                    setGameOptionsOpen(true);
+                  }}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>Options</span>
+                </button>
 
                 <button
                   type="button"
                   onClick={handleRemoveSelectedGame}
                   aria-label={`Remove ${selectedGame.title}`}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Remove</span>
@@ -1992,19 +2231,11 @@ export default function App() {
         </footer>
       )}
 
-      {/* Dynamic Bottom Controller Prompt Bar */}
       <ControllerPromptBar
-        hints={[
-          { button: 'confirm', label: selectedGame ? 'Play' : 'Select' },
-          { button: 'x', label: 'Add / Scan' },
-          { button: 'y', label: 'Profile' },
-          { button: 'select', label: 'Friends' },
-          { button: 'start', label: 'Settings' },
-          ...(gameRunning ? [{ button: 'guide' as const, label: 'Overlay' }] : []),
-        ]}
+        hasSelectedGame={Boolean(selectedGame)}
+        gameRunning={gameRunning}
       />
 
-      {/* Modals & Overlay */}
       <SettingsSidebar
         isOpen={settingsOpen}
         initialTab={settingsInitialTab}
@@ -2020,9 +2251,18 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onSwitchAccount={() => {
+          if (activeProfile?.isCloudAccount) {
+            markProfileOfflineKeepalive(activeProfile.id);
+            updateCloudProfile(activeProfile.id, {
+              status: 'offline',
+              current_game: null,
+            }).catch(() => undefined);
+          }
+          teardownAetherPresence().catch(() => undefined);
           voiceEngine.leaveRoom().catch(() => undefined);
           setSettingsOpen(false);
           setProfileOpen(false);
+          setPowerMenuOpen(false);
           setViewedFriendProfile(null);
           setUnreadByFriend({});
           setInitialChatFriend(null);
@@ -2031,6 +2271,7 @@ export default function App() {
           audioEngine.setMusicScene('welcome');
         }}
         onDeleteAccount={handleDeleteAccount}
+        onExitApp={handleExitApp}
       />
 
       <FriendsSidebar
@@ -2053,9 +2294,30 @@ export default function App() {
       <AddGameModal
         isOpen={addGameOpen}
         scanningGames={scanningGames}
+        games={sortedGames}
         onClose={() => setAddGameOpen(false)}
         onPickExe={handleAddGameExe}
         onScanInstalled={handleScanInstalledGames}
+        onSelectLibraryGame={(gameId) => {
+          setSelectedId(gameId);
+          pulseNav();
+        }}
+      />
+
+      <GameOptionsModal
+        isOpen={gameOptionsOpen}
+        game={selectedGame}
+        refreshingArt={refreshingArt}
+        gameRunning={gameRunning}
+        onClose={() => setGameOptionsOpen(false)}
+        onPlay={handleLaunchGame}
+        onChangeCover={handleSetManualCover}
+        onRefreshArt={handleRefreshSelectedArtwork}
+        onTogglePin={() => {
+          if (selectedGame) handleTogglePinGame(selectedGame.id);
+        }}
+        onSaveSteamAppId={handleSaveSelectedGameSteamAppId}
+        onRemoveGame={handleRemoveSelectedGame}
       />
 
       <OverlayWindow
@@ -2082,6 +2344,7 @@ export default function App() {
         profile={activeProfile}
         viewedUserId={viewedFriendProfile?.id ?? null}
         viewedProfileHint={viewedFriendProfile}
+        initialTab={profileInitialTab}
         settings={settings}
         steamSync={steamSync}
         syncingSteam={syncingSteam}
@@ -2093,7 +2356,7 @@ export default function App() {
           setProfileOpen(false);
           setViewedFriendProfile(null);
         }}
-        onOpenSteamSettings={() => handleOpenSettingsAtTab('integrations')}
+        onOpenSteamSettings={() => handleOpenSettingsAtTab('account')}
         onConnectSteam={() => handleConnectSteamGuided()}
         onSyncSteamProfile={handleSyncSteamProfile}
         onUpdateProfile={handleUpdateProfile}
@@ -2138,6 +2401,99 @@ export default function App() {
         onAcceptInvite={handleAcceptVoiceInvite}
         onDeclineInvite={handleDeclineVoiceInvite}
       />
+
+      {powerMenuOpen && (
+        <div
+          data-controller-scope="modal"
+          data-scope-id="power-menu"
+          data-controller-trap="strict"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-6 pb-16"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="power-menu-title"
+          onClick={() => setPowerMenuOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl bg-[#0A0E18]/95 border border-white/15 p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-center shrink-0">
+                <Power className="w-5 h-5 text-rose-300" />
+              </div>
+              <div>
+                <h2
+                  id="power-menu-title"
+                  className="font-display text-lg font-semibold text-white"
+                >
+                  Power &amp; Session
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Switch active user or close AetherPlay cleanly
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                data-focusable="true"
+                data-controller-focusable="true"
+                data-controller-default="true"
+                onClick={() => void handleExitApp()}
+                className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-xs font-semibold text-rose-100 transition-colors"
+              >
+                <span>Close AetherPlay (Exit to Windows)</span>
+                <Power className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                data-focusable="true"
+                data-controller-focusable="true"
+                onClick={() => {
+                  audioEngine.playSelect();
+                  if (activeProfile?.isCloudAccount) {
+                    markProfileOfflineKeepalive(activeProfile.id);
+                    updateCloudProfile(activeProfile.id, {
+                      status: 'offline',
+                      current_game: null,
+                    }).catch(() => undefined);
+                  }
+                  teardownAetherPresence().catch(() => undefined);
+                  voiceEngine.leaveRoom().catch(() => undefined);
+                  setPowerMenuOpen(false);
+                  setSettingsOpen(false);
+                  setProfileOpen(false);
+                  setViewedFriendProfile(null);
+                  setUnreadByFriend({});
+                  setInitialChatFriend(null);
+                  setIncomingVoiceInvite(null);
+                  setActiveProfile(null);
+                  audioEngine.setMusicScene('welcome');
+                }}
+                className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
+              >
+                <span>Switch Aether Account</span>
+                <Users className="w-4 h-4 text-sky-300" />
+              </button>
+
+              <button
+                type="button"
+                data-focusable="true"
+                data-controller-focusable="true"
+                onClick={() => {
+                  audioEngine.playBack();
+                  setPowerMenuOpen(false);
+                }}
+                className="w-full py-2.5 rounded-xl bg-black/40 hover:bg-white/10 border border-white/10 text-xs text-slate-300 transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <NotificationHost
         notifications={notifications}

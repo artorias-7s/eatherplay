@@ -1,6 +1,3 @@
-// AetherPlay Configuration Template
-// Copy this file to `src/config.js` and fill in your Supabase project credentials.
-// `src/config.js` is gitignored so your API keys stay private when pushing to GitHub.
 
 const SUPABASE_URL =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || '';

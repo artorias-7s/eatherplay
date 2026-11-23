@@ -34,10 +34,13 @@ import {
 } from '../utils/platformBridge';
 import { evaluateTextSafety } from '../utils/safetyModeration';
 import {
+  LivePresenceSnapshot,
+  applyLivePresenceToProfile,
   fetchUserPinnedGames,
   fetchUserProfileById,
   fetchUserWishlist,
   removeFriendRelation,
+  subscribeToAetherPresence,
   subscribeToProfilesUpdates,
   updateCloudProfile,
   uploadProfileMediaToCloud,
@@ -50,6 +53,7 @@ interface ProfilePageProps {
   profile: UserProfile;
   viewedUserId?: string | null;
   viewedProfileHint?: UserProfile | null;
+  initialTab?: 'overview' | 'wishlist' | 'trophies';
   settings: LauncherSettings;
   steamSync: SteamSyncData | null;
   syncingSteam: boolean;
@@ -92,6 +96,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   profile,
   viewedUserId = null,
   viewedProfileHint = null,
+  initialTab = 'overview',
   settings,
   steamSync,
   syncingSteam,
@@ -139,10 +144,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [uploadingMedia, setUploadingMedia] = useState<'avatar' | 'banner' | null>(null);
   const [confirmRemoveFriend, setConfirmRemoveFriend] = useState(false);
   const [removingFriend, setRemovingFriend] = useState(false);
+  const [presenceSnapshot, setPresenceSnapshot] = useState<LivePresenceSnapshot>({
+    ready: false,
+    map: {},
+  });
   const autoSyncedOnOpenRef = useRef(false);
 
   const { layout, pulseNav } = useController();
   const syncing = syncingSteam || localSyncing;
+
+  useEffect(() => {
+    if (isOpen && !isViewingFriend) {
+      setTab(initialTab);
+    }
+  }, [initialTab, isOpen, isViewingFriend]);
 
   const profileTabs = ['overview', 'wishlist', 'trophies'] as const;
   const cycleProfileTab = (dir: -1 | 1) => {
@@ -258,7 +273,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     [onNotify, onSyncSteamProfile, resolveCredentials, selectedSyncedGame, syncing],
   );
 
-  // Fetch friend profile, pinned games, wishlist, and public Steam data in Friend View Mode
   useEffect(() => {
     if (!isOpen || !isViewingFriend || !viewedUserId) {
       setFriendProfile(null);
@@ -357,13 +371,25 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       }
     })();
 
+    const unsubscribePresence = subscribeToAetherPresence(
+      profile.id,
+      setPresenceSnapshot,
+    );
+
     return () => {
       cancelled = true;
       unsubscribeLive();
+      unsubscribePresence();
     };
-  }, [isOpen, isViewingFriend, settings.hasSteamWebKey, viewedProfileHint, viewedUserId]);
+  }, [
+    isOpen,
+    isViewingFriend,
+    profile.id,
+    settings.hasSteamWebKey,
+    viewedProfileHint,
+    viewedUserId,
+  ]);
 
-  // Sync credential readiness & auto-load Steam data when own Profile opens
   useEffect(() => {
     if (!isOpen) {
       autoSyncedOnOpenRef.current = false;
@@ -410,9 +436,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   if (!isOpen) return null;
 
-  const displayProfile = isViewingFriend
+  const rawDisplayProfile = isViewingFriend
     ? friendProfile || viewedProfileHint || profile
     : profile;
+  const displayProfile = isViewingFriend
+    ? applyLivePresenceToProfile(rawDisplayProfile, presenceSnapshot)
+    : rawDisplayProfile;
   const displayGames = isViewingFriend ? friendGames : games;
   const displayWishlist = isViewingFriend ? friendWishlist : wishlist;
   const displaySteamSync = isViewingFriend ? friendSteamSync : steamSync;
@@ -679,13 +708,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     <div
       data-controller-scope="profile-page"
       data-scope-id={`profile-${tab}-${isViewingFriend ? 'friend' : 'self'}`}
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 md:p-6"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 pb-16 md:p-6 md:pb-16"
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-page-title"
     >
-      <div className="w-full max-w-4xl max-h-[90vh] rounded-2xl bg-[#0B0F18]/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col">
-        {/* Custom Cover Banner Header */}
+      <div className="w-full max-w-4xl max-h-[86vh] rounded-2xl bg-[#0B0F18]/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col">
         <div className="relative h-40 bg-gradient-to-r from-[#0F172A] to-[#1E293B] overflow-hidden shrink-0">
           {displayProfile.bannerUrl && (
             <img
@@ -708,18 +736,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <span
                   className={`w-2 h-2 rounded-full ${
                     displayProfile.status === 'in_game'
-                      ? 'bg-emerald-400'
+                      ? 'bg-sky-400'
                       : displayProfile.status === 'online'
-                        ? 'bg-sky-400'
+                        ? 'bg-emerald-400'
                         : 'bg-slate-500'
                   }`}
                 />
                 <span>
-                  {displayProfile.currentGame
+                  {displayProfile.status === 'in_game' && displayProfile.currentGame
                     ? `Playing ${displayProfile.currentGame}`
                     : displayProfile.status === 'online'
                       ? 'Online Friend'
-                      : 'Offline Friend'}
+                      : 'Disconnected / Offline'}
                 </span>
               </span>
             ) : (
@@ -952,7 +980,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         </div>
 
-        {/* Sub-Tabs with L1 / R1 Bumper Navigation */}
         <div className="flex items-center justify-between gap-2 px-4 pt-2 pb-0 border-b border-white/10 bg-[#080B12] shrink-0">
           <button
             type="button"
@@ -1005,7 +1032,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </button>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-6">
           {statusError && (
             <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2">
@@ -1072,7 +1098,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     </div>
                   </div>
 
-                  {/* Friend Quick Actions */}
                   <div className="p-4 rounded-2xl bg-[#06080D] border border-white/10 space-y-2.5">
                     <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                       Quick Actions
@@ -1417,7 +1442,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
           {tab === 'trophies' && (
             <div className="space-y-4">
-              {/* Aggregate Steam Trophy Cabinet */}
               {effectiveTrophyTotals && (
                 <div className="p-4 rounded-xl bg-[#06080D] border border-sky-400/25 flex flex-wrap items-center justify-between gap-4">
                   <div>
@@ -1602,7 +1626,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
         </div>
 
-        {/* Footer */}
         <div className="px-6 py-3.5 border-t border-white/10 bg-[#080B12] flex items-center justify-between text-xs text-slate-400 shrink-0">
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
@@ -1625,7 +1648,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         </div>
       </div>
 
-      {/* Full Uncropped Avatar Lightbox Modal */}
       {avatarLightboxOpen && displayProfile.avatarUrl && (
         <div
           className="fixed inset-0 z-[80] bg-black/90 backdrop-blur-lg flex items-center justify-center p-6"

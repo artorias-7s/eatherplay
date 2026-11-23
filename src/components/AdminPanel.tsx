@@ -66,7 +66,6 @@ export const AdminPanel: React.FC = () => {
         </div>
       </div>
 
-      {/* Aggregate Counters */}
       <div className="grid grid-cols-2 gap-4">
         <div className="p-4 rounded-xl bg-[#06080D] border border-white/10 space-y-1">
           <p className="text-xs text-slate-400">Total Registered Accounts</p>
@@ -86,7 +85,6 @@ export const AdminPanel: React.FC = () => {
         <p className="p-2.5 rounded-xl bg-white/10 text-xs text-slate-200">{statusMsg}</p>
       )}
 
-      {/* Search & Ban / Unban */}
       <form onSubmit={handleSearch} className="flex items-center gap-2">
         <div className="relative flex-1">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />

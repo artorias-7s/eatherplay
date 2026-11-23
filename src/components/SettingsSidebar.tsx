@@ -1,19 +1,26 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BellOff,
+  Bluetooth,
   Check,
   Cpu,
   Download,
+  Gamepad2,
+  Info,
   KeyRound,
   Monitor,
   Music,
   Palette,
+  Pause,
+  Play,
+  Power,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sliders,
   Trash2,
   Upload,
+  UserCheck,
   Vibrate,
   Volume2,
   X,
@@ -24,31 +31,184 @@ import {
   DisplayMode,
   LauncherSettings,
   OverlayPosition,
+  SteamSyncData,
   SystemUpdaterState,
   UserProfile,
 } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import {
+  getAutoStartEnabled,
   getEncryptedSecrets,
   isElectronRuntime,
   pickLocalMediaFile,
   saveEncryptedSecret,
+  setAutoStartEnabled,
 } from '../utils/platformBridge';
 import { CONSOLE_THEMES, THEME_LIST } from '../utils/themes';
 import { AdminPanel } from './AdminPanel';
 import { ControllerGlyph } from './ControllerGlyph';
 import { SteamIconSvg } from './SteamStatusBadge';
-import { SteamSyncData } from '../types/launcher';
 
 export type SettingsTab =
+  | 'general'
   | 'appearance'
   | 'audio'
   | 'display'
+  | 'controller'
   | 'overlay'
   | 'integrations'
   | 'system'
+  | 'about'
   | 'account'
   | 'admin';
+
+type ConsoleSettingsCategory =
+  | 'general'
+  | 'audio'
+  | 'controller'
+  | 'account'
+  | 'system'
+  | 'about'
+  | 'admin';
+
+function resolveCategory(tab?: SettingsTab): ConsoleSettingsCategory {
+  if (!tab || tab === 'general' || tab === 'appearance' || tab === 'display' || tab === 'overlay') {
+    return 'general';
+  }
+  if (tab === 'audio') return 'audio';
+  if (tab === 'controller') return 'controller';
+  if (tab === 'account' || tab === 'integrations') return 'account';
+  if (tab === 'system') return 'system';
+  if (tab === 'about') return 'about';
+  if (tab === 'admin') return 'admin';
+  return 'general';
+}
+
+interface ToggleSwitchProps {
+  label: string;
+  description?: string;
+  checked: boolean;
+  disabled?: boolean;
+  icon?: React.ReactNode;
+  onToggle: (next: boolean) => void;
+}
+
+const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
+  label,
+  description,
+  checked,
+  disabled = false,
+  icon,
+  onToggle,
+}) => {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      data-focusable="true"
+      data-controller-focusable="true"
+      onClick={() => {
+        const next = !checked;
+        if (next) audioEngine.playConfirm();
+        else audioEngine.playBack();
+        onToggle(next);
+      }}
+      className="w-full p-4 rounded-2xl bg-white/[0.03] hover:bg-white/[0.06] border border-white/10 flex items-center justify-between gap-4 text-left transition-all disabled:opacity-50"
+    >
+      <div className="flex items-start gap-3 min-w-0">
+        {icon && <div className="mt-0.5 text-slate-300 shrink-0">{icon}</div>}
+        <div className="min-w-0 space-y-0.5">
+          <p className="text-sm font-medium text-white truncate">{label}</p>
+          {description && (
+            <p className="text-xs text-slate-400 leading-relaxed">{description}</p>
+          )}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2.5 shrink-0">
+        <span
+          className={`text-[11px] font-mono font-semibold uppercase tracking-wider ${
+            checked ? 'text-emerald-300' : 'text-slate-400'
+          }`}
+        >
+          {checked ? 'ON' : 'OFF'}
+        </span>
+        <span
+          aria-hidden="true"
+          className={`relative inline-flex h-6 w-11 items-center rounded-full border transition-colors duration-200 ${
+            checked
+              ? 'bg-emerald-500/85 border-emerald-300/60'
+              : 'bg-white/10 border-white/15'
+          }`}
+        >
+          <span
+            className={`inline-block h-4 w-4 rounded-full bg-white shadow-md transition-transform duration-200 ${
+              checked ? 'translate-x-5.5' : 'translate-x-1'
+            }`}
+          />
+        </span>
+      </div>
+    </button>
+  );
+};
+
+interface RangeSliderRowProps {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  unit?: string;
+  icon?: React.ReactNode;
+  accentHex?: string;
+  onChange: (value: number) => void;
+}
+
+const RangeSliderRow: React.FC<RangeSliderRowProps> = ({
+  label,
+  value,
+  min,
+  max,
+  step = 1,
+  unit = '%',
+  icon,
+  accentHex = '#38BDF8',
+  onChange,
+}) => {
+  const clamped = Math.max(min, Math.min(max, value));
+  const pct = max > min ? ((clamped - min) / (max - min)) * 100 : 0;
+
+  return (
+    <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <span className="inline-flex items-center gap-2 text-sm font-medium text-white">
+          {icon && <span className="text-slate-300">{icon}</span>}
+          <span>{label}</span>
+        </span>
+        <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10 font-mono text-xs font-semibold text-white tabular-nums">
+          {clamped}
+          {unit}
+        </span>
+      </div>
+
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={clamped}
+        onChange={(e) => onChange(Number(e.target.value))}
+        aria-label={label}
+        className="w-full aether-slider"
+        style={{
+          background: `linear-gradient(to right, ${accentHex} 0%, ${accentHex} ${pct}%, rgba(255,255,255,0.12) ${pct}%, rgba(255,255,255,0.12) 100%)`,
+        }}
+      />
+    </div>
+  );
+};
 
 interface SettingsSidebarProps {
   isOpen: boolean;
@@ -78,6 +238,7 @@ interface SettingsSidebarProps {
   onUpdateSettings: (partial: Partial<LauncherSettings>) => void;
   onSwitchAccount: () => void;
   onDeleteAccount: () => Promise<void>;
+  onExitApp?: () => Promise<void> | void;
 }
 
 const ACCENT_SWATCHES = [
@@ -108,8 +269,11 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   onUpdateSettings,
   onSwitchAccount,
   onDeleteAccount,
+  onExitApp,
 }) => {
-  const [tab, setTab] = useState<SettingsTab>(initialTab || 'appearance');
+  const [category, setCategory] = useState<ConsoleSettingsCategory>(() =>
+    resolveCategory(initialTab),
+  );
   const [steamGridKey, setSteamGridKey] = useState('');
   const [steamWebKey, setSteamWebKey] = useState('');
   const [steamId64, setSteamId64] = useState(settings.steamId64);
@@ -117,32 +281,92 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const [tenorKey, setTenorKey] = useState('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [savedError, setSavedError] = useState<string | null>(null);
+  const [savingKeys, setSavingKeys] = useState(false);
   const [vibrationStatus, setVibrationStatus] = useState<string | null>(null);
+  const [autoStartEnabledState, setAutoStartEnabledState] = useState(
+    Boolean(settings.autoStartOnBoot),
+  );
+  const [autoStartSupported, setAutoStartSupported] = useState(false);
+  const [autoStartBusy, setAutoStartBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingAccount, setDeletingAccount] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pairingBtRumble, setPairingBtRumble] = useState(false);
+  const [musicPlaying, setMusicPlaying] = useState(() => audioEngine.isMusicPlaying());
 
-  const { layout, gamepadConnected, gamepadName, pulseNav, pulseTest } = useController();
+  const apiVaultRef = useRef<HTMLFormElement | null>(null);
+  const overlaySectionRef = useRef<HTMLDivElement | null>(null);
+  const displaySectionRef = useRef<HTMLDivElement | null>(null);
+
+  const {
+    layout,
+    toggleLayout,
+    gamepadConnected,
+    gamepadName,
+    pulseNav,
+    pulseTestDetailed,
+    pairBluetoothController,
+  } = useController();
+
   const isStaff = Boolean(profile?.isDev || profile?.isAdmin);
 
-  const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'appearance', label: 'Themes & BG', icon: <Palette className="w-4 h-4" /> },
-    { id: 'audio', label: 'Audio', icon: <Music className="w-4 h-4" /> },
-    { id: 'display', label: 'Display', icon: <Monitor className="w-4 h-4" /> },
-    { id: 'overlay', label: 'Overlay', icon: <Sliders className="w-4 h-4" /> },
-    { id: 'integrations', label: 'API Vault', icon: <KeyRound className="w-4 h-4" /> },
-    { id: 'system', label: 'System', icon: <Cpu className="w-4 h-4" /> },
-    { id: 'account', label: 'Account', icon: <Trash2 className="w-4 h-4" /> },
+  const categories: {
+    id: ConsoleSettingsCategory;
+    label: string;
+    subtitle: string;
+    icon: React.ReactNode;
+  }[] = [
+    {
+      id: 'general',
+      label: 'General & Appearance',
+      subtitle: 'Themes, Display & Overlay',
+      icon: <Palette className="w-4 h-4" />,
+    },
+    {
+      id: 'audio',
+      label: 'Audio & Music',
+      subtitle: 'Volumes, SFX & .mp3 Tracks',
+      icon: <Music className="w-4 h-4" />,
+    },
+    {
+      id: 'controller',
+      label: 'Controller & Haptics',
+      subtitle: 'Glyphs & Dual-Rumble',
+      icon: <Gamepad2 className="w-4 h-4" />,
+    },
+    {
+      id: 'account',
+      label: 'Account & Privacy',
+      subtitle: 'Session, API Vault & Keys',
+      icon: <KeyRound className="w-4 h-4" />,
+    },
+    {
+      id: 'system',
+      label: 'System & Updates',
+      subtitle: 'OTA Software & Startup',
+      icon: <Cpu className="w-4 h-4" />,
+    },
+    {
+      id: 'about',
+      label: 'About',
+      subtitle: 'Version & Independence',
+      icon: <Info className="w-4 h-4" />,
+    },
     ...(isStaff
       ? [
           {
             id: 'admin' as const,
             label: 'Dev & Safety',
+            subtitle: 'Moderation & Staff Tools',
             icon: <ShieldCheck className="w-4 h-4" />,
           },
         ]
       : []),
   ];
+
+  useEffect(() => {
+    return audioEngine.subscribePlayback(setMusicPlaying);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -151,29 +375,48 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       setDeleteError(null);
       return;
     }
-    if (initialTab) {
-      setTab(initialTab);
-    }
+
+    const nextCategory = resolveCategory(initialTab);
+    setCategory(nextCategory);
     setSteamId64(settings.steamId64);
     setSavedNotice(null);
     setSavedError(null);
     setConfirmDelete(false);
     setDeleteError(null);
+
     getEncryptedSecrets().then((s) => {
       setSteamGridKey(s.steamGridDbApiKey || '');
       setSteamWebKey(s.steamWebApiKey || '');
       setGiphyKey(s.giphyApiKey || '');
       setTenorKey(s.tenorApiKey || '');
     });
+    getAutoStartEnabled()
+      .then((res) => {
+        setAutoStartEnabledState(Boolean(res.enabled));
+        setAutoStartSupported(Boolean(res.supported));
+      })
+      .catch(() => undefined);
+
+    const timer = window.setTimeout(() => {
+      if (initialTab === 'integrations') {
+        apiVaultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (initialTab === 'overlay') {
+        overlaySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else if (initialTab === 'display') {
+        displaySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+
+    return () => window.clearTimeout(timer);
   }, [isOpen, initialTab, settings.steamId64]);
 
-  const cycleSettingsTab = (dir: -1 | 1) => {
+  const cycleCategory = (dir: -1 | 1) => {
     if (confirmDelete) return;
-    const idx = tabs.findIndex((t) => t.id === tab);
-    const nextIdx = (idx + dir + tabs.length) % tabs.length;
+    const idx = categories.findIndex((c) => c.id === category);
+    const nextIdx = (idx + dir + categories.length) % categories.length;
     audioEngine.playNavigate();
     pulseNav();
-    setTab(tabs[nextIdx].id);
+    setCategory(categories[nextIdx].id);
   };
 
   useControllerScopeActions(
@@ -192,8 +435,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       onStart: () => {
         if (!confirmDelete) onClose();
       },
-      onLb: () => cycleSettingsTab(-1),
-      onRb: () => cycleSettingsTab(1),
+      onLb: () => cycleCategory(-1),
+      onRb: () => cycleCategory(1),
     },
     isOpen,
   );
@@ -205,6 +448,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       kind === 'image' ? settings.customBgImageUrl : settings.customBgVideoUrl;
     const picked = await pickLocalMediaFile(kind, prev);
     if (!picked) return;
+    audioEngine.playConfirm();
     if (kind === 'image') {
       onUpdateSettings({
         backgroundMode: 'custom-image',
@@ -224,7 +468,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       settings.customAudioUrl || settings.customBgmUrl,
     );
     if (!picked) return;
+    audioEngine.playConfirm();
     onUpdateSettings({
+      soundEnabled: true,
+      musicEnabled: true,
       customAudioUrl: picked.mediaUrl,
       customBgmUrl: picked.mediaUrl,
       customAudioName: picked.fileName,
@@ -235,7 +482,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const handlePickWelcomeMusic = async () => {
     const picked = await pickLocalMediaFile('audio', settings.welcomeAudioUrl);
     if (!picked) return;
+    audioEngine.playConfirm();
     onUpdateSettings({
+      soundEnabled: true,
+      musicEnabled: true,
       welcomeAudioUrl: picked.mediaUrl,
       welcomeAudioName: picked.fileName,
     });
@@ -244,1092 +494,1351 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
   const handleSaveApiKeys = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingKeys) return;
+    setSavingKeys(true);
     setSavedNotice(null);
     setSavedError(null);
 
-    const cleanGridKey = steamGridKey.trim();
-    const cleanWebKey = steamWebKey.trim();
-    const cleanSteamId = steamId64.trim();
-    const cleanGiphyKey = giphyKey.trim();
-    const cleanTenorKey = tenorKey.trim();
+    try {
+      const cleanGridKey = steamGridKey.trim();
+      const cleanWebKey = steamWebKey.trim();
+      const cleanSteamId = steamId64.trim();
+      const cleanGiphyKey = giphyKey.trim();
+      const cleanTenorKey = tenorKey.trim();
 
-    await saveEncryptedSecret('steamGridDbApiKey', cleanGridKey);
-    await saveEncryptedSecret('steamWebApiKey', cleanWebKey);
-    await saveEncryptedSecret('giphyApiKey', cleanGiphyKey);
-    await saveEncryptedSecret('tenorApiKey', cleanTenorKey);
-    onUpdateSettings({
-      steamId64: cleanSteamId,
-      hasSteamGridKey: Boolean(cleanGridKey),
-      hasSteamWebKey: Boolean(cleanWebKey),
-      hasGiphyKey: Boolean(cleanGiphyKey),
-      hasTenorKey: Boolean(cleanTenorKey),
-    });
+      await saveEncryptedSecret('steamGridDbApiKey', cleanGridKey);
+      await saveEncryptedSecret('steamWebApiKey', cleanWebKey);
+      await saveEncryptedSecret('giphyApiKey', cleanGiphyKey);
+      await saveEncryptedSecret('tenorApiKey', cleanTenorKey);
+      onUpdateSettings({
+        steamId64: cleanSteamId,
+        hasSteamGridKey: Boolean(cleanGridKey),
+        hasSteamWebKey: Boolean(cleanWebKey),
+        hasGiphyKey: Boolean(cleanGiphyKey),
+        hasTenorKey: Boolean(cleanTenorKey),
+      });
 
-    if (cleanWebKey && /^\d{17}$/.test(cleanSteamId) && onSyncSteamProfile) {
-      try {
+      if (cleanWebKey && /^\d{17}$/.test(cleanSteamId) && onSyncSteamProfile) {
         const synced = await onSyncSteamProfile({
           apiKey: cleanWebKey,
           steamId: cleanSteamId,
         });
         if (synced?.linked) {
+          audioEngine.playConfirm();
           setSavedNotice(
             `Keys saved & Steam Linked as ${synced.personaName} (${synced.ownedGames.length} games).`,
           );
           return;
         }
-      } catch (err) {
-        setSavedError(
-          err instanceof Error
-            ? err.message
-            : 'Keys saved, but Steam verification failed.',
-        );
-        return;
       }
-    }
 
-    setSavedNotice(
-      isElectronRuntime()
-        ? 'Encrypted via Windows DPAPI safeStorage.'
-        : 'Saved for current browser session.',
-    );
+      audioEngine.playConfirm();
+      setSavedNotice(
+        isElectronRuntime()
+          ? 'Encrypted via Windows DPAPI safeStorage.'
+          : 'Saved for current browser session.',
+      );
+    } catch (err) {
+      audioEngine.playError();
+      setSavedError(
+        err instanceof Error
+          ? err.message
+          : 'Keys saved, but Steam verification failed.',
+      );
+    } finally {
+      setSavingKeys(false);
+    }
   };
 
-  const activeTheme = CONSOLE_THEMES[settings.themeId] || CONSOLE_THEMES['ps5-white-gold'];
+  const activeTheme = CONSOLE_THEMES[settings.themeId] || CONSOLE_THEMES['aether-white-gold'];
+  const sfxEnabled = settings.sfxEnabled ?? settings.soundEnabled ?? true;
+  const musicEnabled = settings.musicEnabled ?? settings.soundEnabled ?? true;
+  const sfxVolume = settings.sfxVolume ?? 0.78;
+  const musicVolume = settings.musicVolume ?? 0.55;
+  const activeCatMeta = categories.find((c) => c.id === category) || categories[0];
 
   return (
     <div
       data-controller-scope="modal"
-      data-scope-id={confirmDelete ? 'settings-delete-confirm' : `settings-${tab}`}
-      className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-sm"
+      data-scope-id={`settings-${category}`}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-3 md:p-6 pb-16"
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-drawer-title"
     >
-      <div className="w-full max-w-3xl h-full bg-[#0A0E18]/95 border-l border-white/15 shadow-2xl flex flex-col">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
-          <div>
-            <h2
-              id="settings-drawer-title"
-              className="font-display text-xl font-semibold text-white"
+      <div className="w-full max-w-5xl h-[min(86vh,760px)] rounded-3xl bg-[#090D16]/96 border border-white/15 shadow-[0_32px_90px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col">
+        <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-white/10 bg-[#060911] shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="w-9 h-9 rounded-xl border border-white/15 flex items-center justify-center shrink-0"
+              style={{ backgroundColor: `${activeTheme.accentHex}22`, color: activeTheme.accentHex }}
             >
-              Console Settings
-            </h2>
-            <p className="text-xs text-slate-400">
-              Themes, soothing audio, display scaling, overlay & encrypted vault
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Settings"
-            className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Navigation Tabs with L1 / R1 Bumper Badges */}
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-white/10 bg-[#070A12]">
-          <button
-            type="button"
-            onClick={() => cycleSettingsTab(-1)}
-            aria-label="Previous Settings Tab"
-            className="shrink-0 p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 transition-colors"
-            title="Previous Tab (L1 / LB)"
-          >
-            <ControllerGlyph button="lb" layout={layout} />
-          </button>
-
-          <div className="flex flex-wrap items-center justify-center gap-1.5 flex-1">
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                data-controller-default={t.id === tab ? 'true' : undefined}
-                onClick={() => {
-                  audioEngine.playNavigate();
-                  setTab(t.id);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium transition-colors ${
-                  tab === t.id
-                    ? 'bg-white text-[#06080D] font-semibold'
-                    : 'text-slate-300 hover:text-white hover:bg-white/10'
-                }`}
-              >
-                {t.icon}
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => cycleSettingsTab(1)}
-            aria-label="Next Settings Tab"
-            className="shrink-0 p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 transition-colors"
-            title="Next Tab (R1 / RB)"
-          >
-            <ControllerGlyph button="rb" layout={layout} />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-6">
-          {tab === 'appearance' && (
-            <div className="space-y-6">
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  6 Curated PS4 & PS5 Console Themes
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {THEME_LIST.map((t) => {
-                    const active = settings.themeId === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          audioEngine.playSelect();
-                          onUpdateSettings({ themeId: t.id });
-                        }}
-                        className={`p-3.5 rounded-2xl border text-left transition-all ${
-                          active
-                            ? 'border-white/60 bg-white/10'
-                            : 'border-white/10 bg-black/35 hover:border-white/25'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                          <span className="text-xs font-semibold text-white">
-                            {t.name}
-                          </span>
-                          {active && <Check className="w-4 h-4 text-emerald-400" />}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="h-3 flex-1 rounded-full border border-white/15"
-                            style={{
-                              background: `linear-gradient(90deg, ${t.bgBaseHex}, ${t.secondaryHex}, ${t.accentHex})`,
-                            }}
-                          />
-                          <span className="text-[10px] uppercase text-slate-400">
-                            {t.generation} Case
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Background Mode
-                </h3>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {(
-                    [
-                      { id: 'theme', label: 'Theme Waves & Particles' },
-                      { id: 'dynamic-game', label: 'Dynamic Game Key Art' },
-                      { id: 'custom-image', label: 'Custom Wallpaper Image' },
-                      { id: 'custom-video', label: 'Custom Video (.mp4 / .webm)' },
-                    ] as { id: BackgroundMode; label: string }[]
-                  ).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => onUpdateSettings({ backgroundMode: m.id })}
-                      className={`p-3 rounded-xl border text-xs font-medium text-left transition-colors ${
-                        settings.backgroundMode === m.id
-                          ? 'bg-white/15 border-white/40 text-white'
-                          : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => handlePickCustomBg('image')}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-white"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Background Image</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handlePickCustomBg('video')}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-white"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload Background Video</span>
-                  </button>
-                </div>
-              </div>
+              {activeCatMeta.icon}
             </div>
-          )}
+            <div className="min-w-0">
+              <h2
+                id="settings-drawer-title"
+                className="font-display text-lg font-semibold text-white truncate"
+              >
+                Console Settings
+              </h2>
+              <p className="text-xs text-slate-400 truncate">
+                {activeCatMeta.label} · {activeCatMeta.subtitle}
+              </p>
+            </div>
+          </div>
 
-          {tab === 'audio' && (
-            <div className="space-y-5">
-              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-semibold text-white">
-                      Soothing Console Audio
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      Warm reverb pads capped below 2.2 kHz ({activeTheme.name});
-                      auto-fades while playing games
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateSettings({ soundEnabled: !settings.soundEnabled })
-                    }
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold ${
-                      settings.soundEnabled
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                        : 'bg-white/10 text-slate-300'
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300">
+              <ControllerGlyph button="lb" layout={layout} />
+              <ControllerGlyph button="rb" layout={layout} />
+              <span>Categories</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Settings"
+              className="h-9 w-9 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row">
+          <nav
+            aria-label="Settings Categories"
+            className="w-full md:w-[260px] shrink-0 bg-[#060911]/85 border-b md:border-b-0 md:border-r border-white/10 p-3 md:p-4 flex flex-row md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto launcher-scroll"
+          >
+            {categories.map((cat) => {
+              const active = cat.id === category;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  data-focusable="true"
+                  data-controller-default={active ? 'true' : undefined}
+                  onClick={() => {
+                    audioEngine.playNavigate();
+                    pulseNav();
+                    setCategory(cat.id);
+                  }}
+                  className={`relative shrink-0 md:w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-left transition-all ${
+                    active
+                      ? 'bg-white text-[#06080D] shadow-lg'
+                      : 'text-slate-300 hover:text-white hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <span
+                    className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                      active
+                        ? 'bg-[#06080D]/10 text-[#06080D]'
+                        : 'bg-white/[0.06] text-slate-300'
                     }`}
                   >
-                    {settings.soundEnabled ? 'Audio On' : 'Muted'}
-                  </button>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between text-xs text-slate-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Volume2 className="w-4 h-4" />
-                      <span>Master Volume</span>
-                    </span>
-                    <span className="font-mono tabular-nums">
-                      {Math.round(settings.masterVolume * 100)}%
-                    </span>
+                    {cat.icon}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-xs font-semibold truncate ${
+                        active ? 'text-[#06080D]' : 'text-white'
+                      }`}
+                    >
+                      {cat.label}
+                    </p>
+                    <p
+                      className={`hidden md:block text-[10px] truncate ${
+                        active ? 'text-slate-700' : 'text-slate-400'
+                      }`}
+                    >
+                      {cat.subtitle}
+                    </p>
                   </div>
-                  <div className="flex items-center gap-3">
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex-1 min-h-0 overflow-y-auto launcher-scroll p-5 md:p-7 space-y-6">
+            {category === 'general' && (
+              <div className="space-y-6">
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Console Color Themes
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Switch lighting accents, waves backdrop, and harmonic chord palette
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {THEME_LIST.map((t) => {
+                      const active = settings.themeId === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => {
+                            audioEngine.playConfirm();
+                            onUpdateSettings({ themeId: t.id });
+                          }}
+                          className={`p-3.5 rounded-2xl border text-left transition-all ${
+                            active
+                              ? 'border-white/75 bg-white/12 shadow-lg'
+                              : 'border-white/10 bg-black/35 hover:border-white/30'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 mb-2">
+                            <span className="text-xs font-semibold text-white truncate">
+                              {t.name}
+                            </span>
+                            {active && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="h-3 flex-1 rounded-full border border-white/15"
+                              style={{
+                                background: `linear-gradient(90deg, ${t.bgBaseHex}, ${t.secondaryHex}, ${t.accentHex})`,
+                              }}
+                            />
+                            <span className="text-[10px] uppercase text-slate-400 shrink-0">
+                              {t.generation}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Dashboard Background Mode
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Dynamic Game Art only renders behind the carousel when selected
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        { id: 'theme', label: 'Theme Waves & Particles' },
+                        { id: 'dynamic-game', label: 'Dynamic Game Art' },
+                        { id: 'custom-image', label: 'Custom Wallpaper Image' },
+                        { id: 'custom-video', label: 'Custom Video (.mp4 / .webm)' },
+                      ] as { id: BackgroundMode; label: string }[]
+                    ).map((m) => {
+                      const active = settings.backgroundMode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => {
+                            audioEngine.playConfirm();
+                            onUpdateSettings({ backgroundMode: m.id });
+                          }}
+                          className={`h-10 px-4 rounded-xl border text-xs font-medium flex items-center justify-between transition-colors ${
+                            active
+                              ? 'bg-white/15 border-white/45 text-white'
+                              : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span>{m.label}</span>
+                          {active && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          masterVolume: Math.max(0, Number((settings.masterVolume - 0.1).toFixed(2))),
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white"
+                      data-focusable="true"
+                      onClick={() => handlePickCustomBg('image')}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
-                      -10%
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Wallpaper Image</span>
                     </button>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={Math.round(settings.masterVolume * 100)}
-                      onChange={(e) =>
-                        onUpdateSettings({ masterVolume: Number(e.target.value) / 100 })
-                      }
-                      aria-label="Master Volume"
-                      className="flex-1 accent-blue-400"
-                    />
                     <button
                       type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          masterVolume: Math.min(1, Number((settings.masterVolume + 0.1).toFixed(2))),
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-white"
+                      data-focusable="true"
+                      onClick={() => handlePickCustomBg('video')}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
-                      +10%
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Looping Video</span>
                     </button>
                   </div>
-                </div>
-              </div>
+                </section>
 
-              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3">
-                <p className="text-sm font-semibold text-white">
-                  Dashboard Background Track (.mp3, .wav, .ogg)
-                </p>
-                <p className="text-xs text-slate-400">
-                  {settings.customAudioName
-                    ? `Active Dashboard Track: ${settings.customAudioName}`
-                    : 'Using built-in procedural PS4/PS5 warm ambient chords.'}
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handlePickCustomMusic}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Choose Dashboard Track</span>
-                  </button>
-                  {(settings.customAudioUrl || settings.customBgmUrl) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onUpdateSettings({
-                          customAudioUrl: '',
-                          customBgmUrl: '',
-                          customAudioName: '',
-                        });
-                        audioEngine.setCustomAudio('', true);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Reset to Built-In PS5 Synth</span>
-                    </button>
-                  )}
-                </div>
-              </div>
+                <section
+                  ref={displaySectionRef}
+                  className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4"
+                >
+                  <div className="flex items-center gap-2">
+                    <Monitor className="w-4 h-4 text-sky-300" />
+                    <h3 className="text-sm font-semibold text-white">
+                      Display &amp; Notifications
+                    </h3>
+                  </div>
 
-              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3">
-                <p className="text-sm font-semibold text-white">
-                  Welcome &amp; Account Screen Music (.mp3, .wav, .ogg)
-                </p>
-                <p className="text-xs text-slate-400">
-                  {settings.welcomeAudioName
-                    ? `Active Login Track: ${settings.welcomeAudioName}`
-                    : 'Using built-in Welcome & Account Selection ambient pads.'}
-                </p>
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handlePickWelcomeMusic}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Choose Login Track</span>
-                  </button>
-                  {settings.welcomeAudioUrl && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({ welcomeAudioUrl: '', welcomeAudioName: '' })
-                      }
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs text-slate-200"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Use Built-In Login Audio</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          )}
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {(
+                      [
+                        { id: 'borderless', label: 'Borderless' },
+                        { id: 'fullscreen', label: 'Fullscreen' },
+                        { id: 'windowed', label: 'Windowed' },
+                      ] as { id: DisplayMode; label: string }[]
+                    ).map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playConfirm();
+                          const nextDisplay = { ...settings.display, displayMode: d.id };
+                          onUpdateSettings({ display: nextDisplay });
+                          window.electronAPI?.applyDisplaySettings(nextDisplay);
+                        }}
+                        className={`h-10 rounded-xl border text-xs font-medium transition-colors ${
+                          settings.display.displayMode === d.id
+                            ? 'bg-white/15 border-white/45 text-white'
+                            : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
+                        }`}
+                      >
+                        {d.label}
+                      </button>
+                    ))}
+                  </div>
 
-          {tab === 'display' && (
-            <div className="space-y-4">
-              <div className="space-y-2">
-                <span className="block text-xs text-slate-300">Display Mode</span>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      { id: 'borderless', label: 'Borderless' },
-                      { id: 'fullscreen', label: 'Fullscreen' },
-                      { id: 'windowed', label: 'Windowed' },
-                    ] as { id: DisplayMode; label: string }[]
-                  ).map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      onClick={() => {
-                        const nextDisplay = { ...settings.display, displayMode: d.id };
+                  <div className="space-y-1.5">
+                    <label htmlFor="disp-res" className="block text-xs text-slate-300">
+                      Target Windowed Resolution
+                    </label>
+                    <select
+                      id="disp-res"
+                      value={settings.display.resolution}
+                      onChange={(e) => {
+                        const nextDisplay = {
+                          ...settings.display,
+                          resolution: e.target.value as LauncherSettings['display']['resolution'],
+                        };
                         onUpdateSettings({ display: nextDisplay });
                         window.electronAPI?.applyDisplaySettings(nextDisplay);
                       }}
-                      className={`py-2.5 rounded-xl border text-xs font-medium ${
-                        settings.display.displayMode === d.id
-                          ? 'bg-white/15 border-white/40 text-white'
-                          : 'bg-black/35 border-white/10 text-slate-300'
-                      }`}
+                      className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-4 text-xs text-white"
                     >
-                      {d.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="disp-res" className="block text-xs text-slate-300">
-                  Target Windowed Resolution
-                </label>
-                <select
-                  id="disp-res"
-                  value={settings.display.resolution}
-                  onChange={(e) => {
-                    const nextDisplay = {
-                      ...settings.display,
-                      resolution: e.target.value as LauncherSettings['display']['resolution'],
-                    };
-                    onUpdateSettings({ display: nextDisplay });
-                    window.electronAPI?.applyDisplaySettings(nextDisplay);
-                  }}
-                  className="w-full bg-[#06080D] border border-white/15 rounded-xl px-4 py-2.5 text-xs text-white"
-                >
-                  <option value="1280x720">1280 × 720 (720p HD)</option>
-                  <option value="1920x1080">1920 × 1080 (1080p Full HD)</option>
-                  <option value="2560x1440">2560 × 1440 (1440p QHD)</option>
-                  <option value="3840x2160">3840 × 2160 (4K UHD)</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      display: { ...settings.display, vsync: !settings.display.vsync },
-                    })
-                  }
-                  className="p-3.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between text-xs text-white"
-                >
-                  <span>V-Sync</span>
-                  <span className="font-mono text-blue-300">
-                    {settings.display.vsync ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({
-                      display: {
-                        ...settings.display,
-                        hardwareAcceleration: !settings.display.hardwareAcceleration,
-                      },
-                    })
-                  }
-                  className="p-3.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between text-xs text-white"
-                >
-                  <span>Hardware Accel (Restart)</span>
-                  <span className="font-mono text-blue-300">
-                    {settings.display.hardwareAcceleration ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ hapticsEnabled: !settings.hapticsEnabled })
-                  }
-                  className="p-3.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between text-xs text-white"
-                >
-                  <span>Controller Haptics</span>
-                  <span className="font-mono text-blue-300">
-                    {settings.hapticsEnabled ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ doNotDisturb: !settings.doNotDisturb })
-                  }
-                  className="p-3.5 rounded-xl bg-black/35 border border-white/10 flex items-center justify-between text-xs text-white"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <BellOff className="w-3.5 h-3.5" />
-                    <span>Do Not Disturb</span>
-                  </span>
-                  <span className="font-mono text-blue-300">
-                    {settings.doNotDisturb ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-              </div>
-
-              {/* XInput Vibration Tester */}
-              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-white">
-                      Controller Vibration & Library Scan
-                    </p>
-                    <p className="text-xs text-slate-400">
-                      {gamepadConnected
-                        ? `Active: ${gamepadName || 'XInput / Gamepad'}`
-                        : 'Press any button on your controller to wake XInput polling'}
-                    </p>
+                      <option value="1280x720">1280 × 720 (720p HD)</option>
+                      <option value="1920x1080">1920 × 1080 (1080p Full HD)</option>
+                      <option value="2560x1440">2560 × 1440 (1440p QHD)</option>
+                      <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+                    </select>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await window.electronAPI?.focusWindow?.();
-                        if (!settings.hapticsEnabled) {
-                          setVibrationStatus('Enable Controller Haptics above first.');
-                          return;
-                        }
-                        const fired = pulseTest();
-                        setVibrationStatus(
-                          fired
-                            ? 'Dual-rumble vibration pulse sent!'
-                            : 'No vibration-capable controller detected. Press a controller button first.',
-                        );
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
-                    >
-                      <Vibrate className="w-3.5 h-3.5" />
-                      <span>Test Controller Vibration</span>
-                    </button>
 
-                    {onScanInstalledGames && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <ToggleSwitch
+                      label="V-Sync"
+                      description="Synchronize frames with display refresh"
+                      checked={settings.display.vsync}
+                      onToggle={(val) =>
+                        onUpdateSettings({
+                          display: { ...settings.display, vsync: val },
+                        })
+                      }
+                    />
+                    <ToggleSwitch
+                      label="Hardware Acceleration"
+                      description="Requires restart to apply"
+                      checked={settings.display.hardwareAcceleration}
+                      onToggle={(val) =>
+                        onUpdateSettings({
+                          display: { ...settings.display, hardwareAcceleration: val },
+                        })
+                      }
+                    />
+                  </div>
+
+                  <ToggleSwitch
+                    label="Do Not Disturb"
+                    description="Silence non-urgent popups and Windows toasts while gaming"
+                    icon={<BellOff className="w-4 h-4" />}
+                    checked={settings.doNotDisturb}
+                    onToggle={(val) => onUpdateSettings({ doNotDisturb: val })}
+                  />
+
+                  {onScanInstalledGames && (
+                    <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-xs text-slate-400">
+                        Scan Steam and Epic Games manifests on Windows 11
+                      </p>
                       <button
                         type="button"
+                        data-focusable="true"
                         disabled={scanningGames}
                         onClick={() => onScanInstalledGames()}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-45 text-xs font-medium text-white"
+                        className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-45 border border-white/10 text-xs font-medium text-white transition-colors"
                       >
                         <RefreshCw
                           className={`w-3.5 h-3.5 ${scanningGames ? 'animate-spin' : ''}`}
                         />
                         <span>
-                          {scanningGames ? 'Scanning...' : 'Scan Steam & Epic Games'}
+                          {scanningGames ? 'Scanning Library...' : 'Scan Installed Games'}
                         </span>
+                      </button>
+                    </div>
+                  )}
+                </section>
+
+                <section
+                  ref={overlaySectionRef}
+                  className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4"
+                >
+                  <div className="flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-sky-300" />
+                    <h3 className="text-sm font-semibold text-white">
+                      Control Center Overlay
+                    </h3>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {(['bottom', 'top', 'side'] as OverlayPosition[]).map((pos) => (
+                      <button
+                        key={pos}
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playConfirm();
+                          onUpdateSettings({
+                            overlay: { ...settings.overlay, position: pos },
+                          });
+                        }}
+                        className={`h-10 rounded-xl border text-xs font-medium capitalize transition-colors ${
+                          settings.overlay.position === pos
+                            ? 'bg-white/15 border-white/45 text-white'
+                            : 'bg-black/35 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {pos} Dock
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <RangeSliderRow
+                      label="Backdrop Blur"
+                      value={settings.overlay.blurPx}
+                      min={8}
+                      max={40}
+                      unit="px"
+                      accentHex={settings.overlay.accentColor}
+                      onChange={(val) =>
+                        onUpdateSettings({
+                          overlay: { ...settings.overlay, blurPx: val },
+                        })
+                      }
+                    />
+                    <RangeSliderRow
+                      label="Overlay Opacity"
+                      value={Math.round(settings.overlay.opacity * 100)}
+                      min={45}
+                      max={96}
+                      unit="%"
+                      accentHex={settings.overlay.accentColor}
+                      onChange={(val) =>
+                        onUpdateSettings({
+                          overlay: { ...settings.overlay, opacity: val / 100 },
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <span className="block text-xs text-slate-300">Overlay Accent</span>
+                      <div className="flex items-center gap-2.5">
+                        {ACCENT_SWATCHES.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => {
+                              audioEngine.playConfirm();
+                              onUpdateSettings({
+                                overlay: { ...settings.overlay, accentColor: hex },
+                              });
+                            }}
+                            aria-label={`Overlay accent ${hex}`}
+                            className={`w-7 h-7 rounded-full border-2 transition-transform ${
+                              settings.overlay.accentColor === hex
+                                ? 'border-white scale-110'
+                                : 'border-transparent opacity-70 hover:opacity-100'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 min-w-[200px]">
+                      <label htmlFor="overlay-shortcut" className="block text-xs text-slate-300">
+                        Global Keyboard Shortcut
+                      </label>
+                      <select
+                        id="overlay-shortcut"
+                        value={settings.overlay.shortcut}
+                        onChange={(e) => {
+                          const shortcut = e.target.value;
+                          onUpdateSettings({
+                            overlay: { ...settings.overlay, shortcut },
+                          });
+                          window.electronAPI?.registerOverlayShortcut(shortcut);
+                        }}
+                        className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-4 text-xs text-white"
+                      >
+                        <option value="Shift+Tab">Shift + Tab</option>
+                        <option value="Alt+O">Alt + O</option>
+                        <option value="Ctrl+Shift+O">Ctrl + Shift + O</option>
+                        <option value="F9">F9</option>
+                      </select>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            )}
+
+            {category === 'audio' && (
+              <div className="space-y-5">
+                <section className="space-y-3">
+                  <ToggleSwitch
+                    label="UI Sound Effects"
+                    description="Crisp spatial clicks, harmonic chimes, and notification tones"
+                    icon={<Volume2 className="w-4 h-4" />}
+                    checked={sfxEnabled}
+                    onToggle={(val) =>
+                      onUpdateSettings({
+                        sfxEnabled: val,
+                        soundEnabled: val || musicEnabled,
+                      })
+                    }
+                  />
+
+                  <ToggleSwitch
+                    label="Background Music"
+                    description={`Ambient ${activeTheme.name} pads or custom .mp3 track (auto-fades in games)`}
+                    icon={<Music className="w-4 h-4" />}
+                    checked={musicEnabled}
+                    onToggle={(val) => {
+                      onUpdateSettings({
+                        musicEnabled: val,
+                        soundEnabled: val || sfxEnabled,
+                      });
+                      audioEngine.setMusicPaused(!val);
+                    }}
+                  />
+                </section>
+
+                <section className="space-y-3">
+                  <RangeSliderRow
+                    label="Master Volume"
+                    value={Math.round(settings.masterVolume * 100)}
+                    min={0}
+                    max={100}
+                    icon={<Volume2 className="w-4 h-4" />}
+                    accentHex={activeTheme.accentHex}
+                    onChange={(val) => onUpdateSettings({ masterVolume: val / 100 })}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <RangeSliderRow
+                      label="UI SFX Volume"
+                      value={Math.round(sfxVolume * 100)}
+                      min={0}
+                      max={100}
+                      accentHex="#38BDF8"
+                      onChange={(val) =>
+                        onUpdateSettings({
+                          sfxEnabled: val > 0 ? true : sfxEnabled,
+                          sfxVolume: val / 100,
+                        })
+                      }
+                    />
+                    <RangeSliderRow
+                      label="Music Volume"
+                      value={Math.round(musicVolume * 100)}
+                      min={0}
+                      max={100}
+                      accentHex="#A855F7"
+                      onChange={(val) =>
+                        onUpdateSettings({
+                          musicEnabled: val > 0 ? true : musicEnabled,
+                          musicVolume: val / 100,
+                        })
+                      }
+                    />
+                  </div>
+                </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white">
+                        Dashboard Music Player (.mp3, .wav, .ogg)
+                      </p>
+                      <p className="text-xs text-slate-400 truncate mt-0.5">
+                        {settings.customAudioName
+                          ? `Track: ${settings.customAudioName}`
+                          : `Built-In Procedural ${activeTheme.name} Synth`}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => {
+                        audioEngine.unlockAndStart();
+                        const playing = audioEngine.toggleMusicPlayback();
+                        if (playing && !musicEnabled) {
+                          onUpdateSettings({ musicEnabled: true, soundEnabled: true });
+                        }
+                        audioEngine.playConfirm();
+                      }}
+                      className={`h-9 inline-flex items-center gap-2 px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        musicPlaying
+                          ? 'bg-emerald-500/20 border border-emerald-400/45 text-emerald-100'
+                          : 'bg-white text-[#06080D] hover:bg-slate-100'
+                      }`}
+                    >
+                      {musicPlaying ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>Pause Music</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Play Music</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={handlePickCustomMusic}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Upload Custom .mp3</span>
+                    </button>
+
+                    {(settings.customAudioUrl || settings.customBgmUrl) && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playBack();
+                          onUpdateSettings({
+                            customAudioUrl: '',
+                            customBgmUrl: '',
+                            customAudioName: '',
+                          });
+                          audioEngine.setCustomAudio('', true);
+                        }}
+                        className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Reset to Built-In Synth</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => audioEngine.playConfirm()}
+                      className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>Test UI Sound</span>
+                    </button>
+                  </div>
+                </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold text-white">
+                      Welcome &amp; Account Screen Track (.mp3, .wav, .ogg)
+                    </p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {settings.welcomeAudioName
+                        ? `Active Login Track: ${settings.welcomeAudioName}`
+                        : 'Using built-in Welcome & Account Selection ambient pads'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={handlePickWelcomeMusic}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Choose Login Track</span>
+                    </button>
+                    {settings.welcomeAudioUrl && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playBack();
+                          onUpdateSettings({ welcomeAudioUrl: '', welcomeAudioName: '' });
+                        }}
+                        className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Use Built-In Login Audio</span>
                       </button>
                     )}
                   </div>
-                </div>
-                {vibrationStatus && (
-                  <p className="text-xs text-blue-300">{vibrationStatus}</p>
-                )}
+                </section>
               </div>
-            </div>
-          )}
+            )}
 
-          {tab === 'overlay' && (
-            <div className="space-y-5">
-              <div className="space-y-2">
-                <span className="block text-xs text-slate-300">Overlay Dock Position</span>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(['bottom', 'top', 'side'] as OverlayPosition[]).map((pos) => (
-                    <button
-                      key={pos}
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          overlay: { ...settings.overlay, position: pos },
-                        })
-                      }
-                      className={`py-2.5 rounded-xl border text-xs font-medium capitalize ${
-                        settings.overlay.position === pos
-                          ? 'bg-white/15 border-white/40 text-white'
-                          : 'bg-black/35 border-white/10 text-slate-300'
-                      }`}
-                    >
-                      {pos}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-slate-300">
-                  <span>Backdrop Blur</span>
-                  <span className="font-mono">{settings.overlay.blurPx}px</span>
-                </div>
-                <input
-                  type="range"
-                  min={8}
-                  max={40}
-                  value={settings.overlay.blurPx}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      overlay: { ...settings.overlay, blurPx: Number(e.target.value) },
-                    })
-                  }
-                  aria-label="Overlay Blur"
-                  className="w-full accent-blue-400"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex justify-between text-xs text-slate-300">
-                  <span>Background Opacity</span>
-                  <span className="font-mono">
-                    {Math.round(settings.overlay.opacity * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={45}
-                  max={96}
-                  value={Math.round(settings.overlay.opacity * 100)}
-                  onChange={(e) =>
-                    onUpdateSettings({
-                      overlay: {
-                        ...settings.overlay,
-                        opacity: Number(e.target.value) / 100,
-                      },
-                    })
-                  }
-                  aria-label="Overlay Opacity"
-                  className="w-full accent-blue-400"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <span className="block text-xs text-slate-300">Overlay Accent</span>
-                <div className="flex items-center gap-2.5">
-                  {ACCENT_SWATCHES.map((hex) => (
-                    <button
-                      key={hex}
-                      type="button"
-                      onClick={() =>
-                        onUpdateSettings({
-                          overlay: { ...settings.overlay, accentColor: hex },
-                        })
-                      }
-                      aria-label={`Overlay accent ${hex}`}
-                      className={`w-7 h-7 rounded-full border-2 ${
-                        settings.overlay.accentColor === hex
-                          ? 'border-white scale-110'
-                          : 'border-transparent opacity-70'
-                      }`}
-                      style={{ backgroundColor: hex }}
-                    />
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="overlay-shortcut" className="block text-xs text-slate-300">
-                  Global Shortcut
-                </label>
-                <select
-                  id="overlay-shortcut"
-                  value={settings.overlay.shortcut}
-                  onChange={(e) => {
-                    const shortcut = e.target.value;
-                    onUpdateSettings({
-                      overlay: { ...settings.overlay, shortcut },
-                    });
-                    window.electronAPI?.registerOverlayShortcut(shortcut);
-                  }}
-                  className="w-full bg-[#06080D] border border-white/15 rounded-xl px-4 py-2.5 text-xs text-white"
-                >
-                  <option value="Shift+Tab">Shift + Tab</option>
-                  <option value="Alt+O">Alt + O</option>
-                  <option value="Ctrl+Shift+O">Ctrl + Shift + O</option>
-                  <option value="F9">F9</option>
-                </select>
-              </div>
-            </div>
-          )}
-
-          {tab === 'integrations' && (
-            <form onSubmit={handleSaveApiKeys} className="space-y-4">
-              <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-400/25 text-xs text-slate-200 leading-relaxed flex flex-wrap items-center justify-between gap-3">
-                <span>
-                  API keys are encrypted on disk with Windows DPAPI (
-                  <code className="font-mono">safeStorage</code>) and never written in
-                  plaintext.
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
-                    steamSync?.linked
-                      ? 'bg-sky-500/15 border-sky-400/45 text-sky-100'
-                      : 'bg-white/5 border-white/10 text-slate-400'
-                  }`}
-                >
-                  <SteamIconSvg className="w-3.5 h-3.5" />
-                  <span>
-                    {steamSync?.linked
-                      ? `Steam Linked • ${steamSync.personaName}`
-                      : 'Steam Not Linked'}
-                  </span>
-                </span>
-              </div>
-
-              {savedNotice && (
-                <p className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
-                  {savedNotice}
-                </p>
-              )}
-
-              {savedError && (
-                <p className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
-                  {savedError}
-                </p>
-              )}
-
-              {/* 1-Click Guided Steam Connect Card */}
-              <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5 min-w-0">
-                  <p className="text-sm font-semibold text-white">
-                    1-Click Steam Account Link
-                  </p>
-                  <p className="text-xs text-slate-300">
-                    Auto-detects your 17-digit SteamID64 from Windows and captures your
-                    Steam Web API Key automatically.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-focusable="true"
-                  data-controller-focusable="true"
-                  disabled={connectingSteam || syncingSteam}
-                  onClick={async () => {
-                    setSavedNotice(null);
-                    setSavedError(null);
-                    if (!isElectronRuntime()) {
-                      setSavedError(
-                        'Guided Steam sign-in runs inside the Windows 11 Electron app.',
-                      );
-                      return;
-                    }
-                    try {
-                      // Pre-populate SteamID64 input immediately via Windows Registry / loginusers.vdf
-                      const auto = await window.electronAPI?.autoDetectSteamId?.();
-                      if (auto?.steamId64) {
-                        setSteamId64(auto.steamId64);
-                      }
-                      const res = await onConnectSteam?.(
-                        auto?.steamId64 || steamId64.trim() || undefined,
-                      );
-                      const updatedSecrets = await getEncryptedSecrets();
-                      if (updatedSecrets.steamWebApiKey) {
-                        setSteamWebKey(updatedSecrets.steamWebApiKey);
-                      }
-                      if (res?.steamId64) {
-                        setSteamId64(res.steamId64);
-                      }
-                      if (res?.connected) {
-                        setSavedNotice(
-                          `Steam Connected! Encrypted API Key${
-                            res.steamId64 ? ` & SteamID64 (${res.steamId64})` : ''
-                          } saved and synced.`,
-                        );
-                      } else if (res?.cancelled) {
-                        setSavedNotice(
-                          res.steamId64
-                            ? `Detected SteamID64 (${res.steamId64}). Sign-in window closed before key capture.`
-                            : 'Steam sign-in window closed before capturing key.',
-                        );
-                      }
-                    } catch (err) {
-                      setSavedError(
-                        err instanceof Error ? err.message : 'Unable to connect Steam.',
-                      );
-                    }
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-xs font-semibold text-[#06080D] shadow-lg cursor-pointer transition-colors"
-                >
-                  <SteamIconSvg className="w-4 h-4" />
-                  <span>
-                    {connectingSteam
-                      ? 'Waiting for Steam...'
-                      : steamSync?.linked
-                        ? 'Reconnect Steam Account'
-                        : 'Connect Steam Account'}
-                  </span>
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="sgdb-key" className="block text-xs text-slate-300">
-                  SteamGridDB API Key (Vertical 600×900 & Hero Art)
-                </label>
-                <input
-                  id="sgdb-key"
-                  type="password"
-                  value={steamGridKey}
-                  onChange={(e) => setSteamGridKey(e.target.value)}
-                  placeholder="Enter SteamGridDB Bearer API Key..."
-                  className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="steam-web-key" className="block text-xs text-slate-300">
-                  Steam Web API Key (Owned Games, Wishlist & Trophies)
-                </label>
-                <input
-                  id="steam-web-key"
-                  type="password"
-                  value={steamWebKey}
-                  onChange={(e) => setSteamWebKey(e.target.value)}
-                  placeholder="Enter Steam Web API Key..."
-                  className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label htmlFor="steam-id64" className="block text-xs text-slate-300">
-                  Default SteamID64 (17 digits)
-                </label>
-                <input
-                  id="steam-id64"
-                  type="text"
-                  value={steamId64}
-                  onChange={(e) => setSteamId64(e.target.value)}
-                  placeholder="76561198000000000"
-                  className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <div className="space-y-1.5">
-                  <label htmlFor="giphy-key" className="block text-xs text-slate-300">
-                    GIPHY API Key (Optional Override)
-                  </label>
-                  <input
-                    id="giphy-key"
-                    type="password"
-                    value={giphyKey}
-                    onChange={(e) => setGiphyKey(e.target.value)}
-                    placeholder="Uses built-in search if empty..."
-                    className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label htmlFor="tenor-key" className="block text-xs text-slate-300">
-                    Tenor v2 API Key (Optional Override)
-                  </label>
-                  <input
-                    id="tenor-key"
-                    type="password"
-                    value={tenorKey}
-                    onChange={(e) => setTenorKey(e.target.value)}
-                    placeholder="Uses built-in search if empty..."
-                    className="w-full bg-[#06080D] border border-white/15 rounded-xl px-3.5 py-2.5 text-xs font-mono text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="submit"
-                  data-focusable="true"
-                  className="px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
-                >
-                  Save Encrypted Keys
-                </button>
-
-                {onSyncSteamProfile && (
+            {category === 'controller' && (
+              <div className="space-y-5">
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-sm font-semibold text-white">
+                      Connected Wireless / USB Controller
+                    </p>
+                    <p className="text-xs text-slate-400 truncate">
+                      {gamepadConnected
+                        ? `Active: ${gamepadName || 'Wireless Controller'}`
+                        : 'Press any button on your controller to activate full navigation'}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     data-focusable="true"
                     data-controller-focusable="true"
-                    disabled={syncingSteam}
-                    onClick={async () => {
-                      setSavedNotice(null);
-                      setSavedError(null);
-                      const cleanWebKey = steamWebKey.trim();
-                      const cleanSteamId = steamId64.trim();
-                      try {
-                        if (cleanWebKey) {
-                          await saveEncryptedSecret('steamWebApiKey', cleanWebKey);
-                        }
-                        if (cleanSteamId) {
-                          onUpdateSettings({
-                            steamId64: cleanSteamId,
-                            hasSteamWebKey: Boolean(cleanWebKey || settings.hasSteamWebKey),
-                          });
-                        }
-                        const res = await onSyncSteamProfile({
-                          apiKey: cleanWebKey || undefined,
-                          steamId: cleanSteamId || undefined,
-                        });
-                        if (res?.linked) {
-                          setSavedNotice(
-                            `Synced Steam: ${res.personaName} · ${res.ownedGames.length} games, ${res.trophyTotals.unlockedCount} achievements.`,
-                          );
-                        }
-                      } catch (err) {
-                        setSavedError(
-                          err instanceof Error ? err.message : 'Steam sync failed.',
-                        );
-                      }
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      toggleLayout();
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/40 text-xs font-semibold text-sky-100"
+                    className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
                   >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${syncingSteam ? 'animate-spin' : ''}`}
-                    />
+                    <ControllerGlyph button="confirm" layout={layout} />
                     <span>
-                      {syncingSteam ? 'Syncing Steam...' : 'Sync Steam Trophies & Games'}
+                      Prompt Style: {layout === 'xbox' ? 'A / B / X / Y' : 'Geometric Symbols'}
                     </span>
                   </button>
-                )}
-              </div>
-            </form>
-          )}
+                </section>
 
-          {tab === 'system' && (
-            <div className="space-y-5">
-              <div className="p-5 rounded-2xl bg-black/35 border border-white/10 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-semibold text-white">
-                      AetherPlay System Software
-                    </h3>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Installed Version:{' '}
-                      <span className="font-mono text-white font-semibold">
-                        v{updaterState?.currentVersion || '1.0.1'}
-                      </span>
+                <ToggleSwitch
+                  label="Controller Dual-Rumble Vibration"
+                  description="Tactile micro-pulses on carousel scrolling, confirmations, and notifications over USB & Bluetooth"
+                  icon={<Vibrate className="w-4 h-4" />}
+                  checked={settings.hapticsEnabled}
+                  onToggle={(val) => onUpdateSettings({ hapticsEnabled: val })}
+                />
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-white">
+                      USB &amp; Bluetooth HID Rumble Calibration
+                    </p>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      Standard XInput controllers vibrate automatically over USB and Bluetooth. For wireless HID controllers where Windows hides standard rumble, authorize Bluetooth HID output once below.
                     </p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
-                    github.com/artorias-7s/AetherPlay-
-                  </span>
-                </div>
 
-                {updaterState?.status === 'downloading' && (
-                  <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/35 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-sky-100 font-medium">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={pairingBtRumble}
+                      onClick={async () => {
+                        setPairingBtRumble(true);
+                        setVibrationStatus(null);
+                        try {
+                          const res = await pairBluetoothController();
+                          setVibrationStatus(res.message);
+                          audioEngine.playConfirm();
+                        } finally {
+                          setPairingBtRumble(false);
+                        }
+                      }}
+                      className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/45 text-xs font-semibold text-sky-100 transition-colors"
+                    >
+                      <Bluetooth className="w-4 h-4" />
                       <span>
-                        Downloading System Update{' '}
-                        {updaterState.latestVersion ? `v${updaterState.latestVersion}` : ''}
-                        ...
+                        {pairingBtRumble
+                          ? 'Pairing Bluetooth HID...'
+                          : 'Pair / Calibrate Bluetooth Rumble'}
                       </span>
-                      <span className="font-mono tabular-nums">{updaterState.percent}%</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={async () => {
+                        await window.electronAPI?.focusWindow?.();
+                        if (!settings.hapticsEnabled) {
+                          audioEngine.playError();
+                          setVibrationStatus('Enable Controller Vibration above first.');
+                          return;
+                        }
+                        const res = await pulseTestDetailed();
+                        if (res.fired) audioEngine.playConfirm();
+                        else audioEngine.playError();
+                        setVibrationStatus(
+                          res.fired
+                            ? `Dual-rumble vibration pulse sent via ${res.transport}!`
+                            : 'No vibration-capable controller detected. Press a controller button or pair Bluetooth HID.',
+                        );
+                      }}
+                      className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
+                    >
+                      <Vibrate className="w-4 h-4" />
+                      <span>Test Controller Vibration</span>
+                    </button>
+                  </div>
+
+                  {vibrationStatus && (
+                    <p className="p-3 rounded-xl bg-sky-500/10 border border-sky-400/30 text-xs text-sky-200 leading-relaxed">
+                      {vibrationStatus}
+                    </p>
+                  )}
+                </section>
+              </div>
+            )}
+
+            {category === 'account' && (
+              <div className="space-y-6">
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="w-11 h-11 rounded-full overflow-hidden border border-white/20 bg-[#06080D] flex items-center justify-center shrink-0">
+                      {profile?.avatarUrl && !profile.avatarIsVideo ? (
+                        <img
+                          src={profile.avatarUrl}
+                          alt={profile.username}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <UserCheck className="w-5 h-5 text-sky-300" />
+                      )}
                     </div>
-                    <div className="h-2 rounded-full bg-black/50 overflow-hidden">
-                      <div
-                        className="h-full bg-sky-400 transition-all duration-300"
-                        style={{ width: `${updaterState.percent}%` }}
-                      />
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-white truncate">
+                        {profile ? `${profile.username} ${profile.tagCode}` : 'No Active Profile'}
+                      </p>
+                      <p className="text-xs text-slate-400 truncate">
+                        {profile?.email || 'Return to account switcher or manage session'}
+                      </p>
                     </div>
                   </div>
-                )}
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    data-controller-focusable="true"
+                    onClick={onSwitchAccount}
+                    className="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
+                  >
+                    Switch Aether Account
+                  </button>
+                </section>
 
-                {updaterState?.status === 'downloaded' && (
-                  <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex flex-wrap items-center justify-between gap-3">
-                    <div className="text-xs text-emerald-100">
-                      <p className="font-semibold">
-                        System Update{' '}
-                        {updaterState.latestVersion ? `v${updaterState.latestVersion} ` : ''}
-                        Ready
+                <form
+                  ref={apiVaultRef}
+                  onSubmit={handleSaveApiKeys}
+                  className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        Encrypted API Vault &amp; Steam Sync
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Encrypted on disk with Windows DPAPI safeStorage
                       </p>
-                      <p className="text-emerald-200/80 mt-0.5">
-                        {updaterState.restartCountdown !== null
-                          ? `Restarting silently and relaunching in ${updaterState.restartCountdown}s...`
-                          : 'Click Restart Now to apply update silently.'}
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
+                        steamSync?.linked
+                          ? 'bg-sky-500/15 border-sky-400/45 text-sky-100'
+                          : 'bg-white/5 border-white/10 text-slate-400'
+                      }`}
+                    >
+                      <SteamIconSvg className="w-3.5 h-3.5" />
+                      <span>
+                        {steamSync?.linked
+                          ? `Steam Linked • ${steamSync.personaName}`
+                          : 'Steam Not Linked'}
+                      </span>
+                    </span>
+                  </div>
+
+                  {savedNotice && (
+                    <p className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
+                      {savedNotice}
+                    </p>
+                  )}
+
+                  {savedError && (
+                    <p className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
+                      {savedError}
+                    </p>
+                  )}
+
+                  <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 min-w-0">
+                      <p className="text-xs font-semibold text-white">
+                        1-Click Steam Account Link
+                      </p>
+                      <p className="text-[11px] text-slate-300">
+                        Auto-detects SteamID64 from Windows &amp; captures your Web API key
                       </p>
                     </div>
                     <button
                       type="button"
                       data-focusable="true"
                       data-controller-focusable="true"
-                      onClick={() => onRestartAndInstall?.()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-xs font-semibold text-[#06080D]"
+                      disabled={connectingSteam || syncingSteam}
+                      onClick={async () => {
+                        setSavedNotice(null);
+                        setSavedError(null);
+                        if (!isElectronRuntime()) {
+                          audioEngine.playError();
+                          setSavedError(
+                            'Guided Steam sign-in runs inside the Windows 11 Electron app.',
+                          );
+                          return;
+                        }
+                        try {
+                          const auto = await window.electronAPI?.autoDetectSteamId?.();
+                          if (auto?.steamId64) {
+                            setSteamId64(auto.steamId64);
+                          }
+                          const res = await onConnectSteam?.(
+                            auto?.steamId64 || steamId64.trim() || undefined,
+                          );
+                          const updatedSecrets = await getEncryptedSecrets();
+                          if (updatedSecrets.steamWebApiKey) {
+                            setSteamWebKey(updatedSecrets.steamWebApiKey);
+                          }
+                          if (res?.steamId64) {
+                            setSteamId64(res.steamId64);
+                          }
+                          if (res?.connected) {
+                            audioEngine.playConfirm();
+                            setSavedNotice(
+                              `Steam Connected! Encrypted API Key${
+                                res.steamId64 ? ` & SteamID64 (${res.steamId64})` : ''
+                              } saved and synced.`,
+                            );
+                          } else if (res?.cancelled) {
+                            setSavedNotice(
+                              res.steamId64
+                                ? `Detected SteamID64 (${res.steamId64}). Sign-in window closed before key capture.`
+                                : 'Steam sign-in window closed before capturing key.',
+                            );
+                          }
+                        } catch (err) {
+                          audioEngine.playError();
+                          setSavedError(
+                            err instanceof Error ? err.message : 'Unable to connect Steam.',
+                          );
+                        }
+                      }}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-xs font-semibold text-[#06080D] shadow-lg cursor-pointer transition-colors"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Restart Now</span>
+                      <SteamIconSvg className="w-4 h-4" />
+                      <span>
+                        {connectingSteam
+                          ? 'Waiting for Steam...'
+                          : steamSync?.linked
+                            ? 'Reconnect Steam'
+                            : 'Connect Steam Account'}
+                      </span>
                     </button>
                   </div>
-                )}
 
-                {updaterState?.message &&
-                  updaterState.status !== 'downloading' &&
-                  updaterState.status !== 'downloaded' && (
-                    <p
-                      className={`p-3 rounded-xl text-xs border ${
-                        updaterState.status === 'error'
-                          ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
-                          : updaterState.status === 'up-to-date'
-                            ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
-                            : 'bg-white/5 border-white/10 text-slate-300'
-                      }`}
+                  <div className="space-y-3">
+                    <div className="space-y-1.5">
+                      <label htmlFor="sgdb-key" className="block text-xs text-slate-300">
+                        SteamGridDB API Key (Vertical 600×900 &amp; Hero Art)
+                      </label>
+                      <input
+                        id="sgdb-key"
+                        type="password"
+                        value={steamGridKey}
+                        onChange={(e) => setSteamGridKey(e.target.value)}
+                        placeholder="Enter SteamGridDB Bearer API Key..."
+                        className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label htmlFor="steam-web-key" className="block text-xs text-slate-300">
+                          Steam Web API Key
+                        </label>
+                        <input
+                          id="steam-web-key"
+                          type="password"
+                          value={steamWebKey}
+                          onChange={(e) => setSteamWebKey(e.target.value)}
+                          placeholder="Enter Steam Web API Key..."
+                          className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label htmlFor="steam-id64" className="block text-xs text-slate-300">
+                          Default SteamID64 (17 digits)
+                        </label>
+                        <input
+                          id="steam-id64"
+                          type="text"
+                          value={steamId64}
+                          onChange={(e) => setSteamId64(e.target.value)}
+                          placeholder="76561198000000000"
+                          className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label htmlFor="giphy-key" className="block text-xs text-slate-300">
+                          GIPHY API Key (Optional Override)
+                        </label>
+                        <input
+                          id="giphy-key"
+                          type="password"
+                          value={giphyKey}
+                          onChange={(e) => setGiphyKey(e.target.value)}
+                          placeholder="Built-in search if empty..."
+                          className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label htmlFor="tenor-key" className="block text-xs text-slate-300">
+                          Tenor v2 API Key (Optional Override)
+                        </label>
+                        <input
+                          id="tenor-key"
+                          type="password"
+                          value={tenorKey}
+                          onChange={(e) => setTenorKey(e.target.value)}
+                          placeholder="Built-in search if empty..."
+                          className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                    <button
+                      type="submit"
+                      data-focusable="true"
+                      disabled={savingKeys}
+                      className="h-9 px-5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] inline-flex items-center gap-2 transition-colors"
                     >
-                      {updaterState.message}
-                    </p>
-                  )}
+                      {savingKeys && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{savingKeys ? 'Saving Keys...' : 'Save Encrypted Keys'}</span>
+                    </button>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-                    Updates install silently without setup wizards and relaunch AetherPlay
-                    automatically when ready.
+                    {onSyncSteamProfile && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        data-controller-focusable="true"
+                        disabled={syncingSteam}
+                        onClick={async () => {
+                          setSavedNotice(null);
+                          setSavedError(null);
+                          const cleanWebKey = steamWebKey.trim();
+                          const cleanSteamId = steamId64.trim();
+                          try {
+                            if (cleanWebKey) {
+                              await saveEncryptedSecret('steamWebApiKey', cleanWebKey);
+                            }
+                            if (cleanSteamId) {
+                              onUpdateSettings({
+                                steamId64: cleanSteamId,
+                                hasSteamWebKey: Boolean(cleanWebKey || settings.hasSteamWebKey),
+                              });
+                            }
+                            const res = await onSyncSteamProfile({
+                              apiKey: cleanWebKey || undefined,
+                              steamId: cleanSteamId || undefined,
+                            });
+                            if (res?.linked) {
+                              audioEngine.playConfirm();
+                              setSavedNotice(
+                                `Synced Steam: ${res.personaName} · ${res.ownedGames.length} games, ${res.trophyTotals.unlockedCount} achievements.`,
+                              );
+                            }
+                          } catch (err) {
+                            audioEngine.playError();
+                            setSavedError(
+                              err instanceof Error ? err.message : 'Steam sync failed.',
+                            );
+                          }
+                        }}
+                        className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/40 text-xs font-semibold text-sky-100 transition-colors"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${syncingSteam ? 'animate-spin' : ''}`}
+                        />
+                        <span>
+                          {syncingSteam ? 'Syncing Steam...' : 'Sync Steam Trophies & Games'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </form>
+
+                <section className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/30 space-y-3">
+                  <h3 className="text-sm font-semibold text-rose-200">
+                    Delete Aether Account &amp; Local Vault
+                  </h3>
+                  <p className="text-xs text-rose-100/80 leading-relaxed">
+                    Permanently deletes your Aether Account, profile, trophies, friends,
+                    and all chat messages from cloud and local{' '}
+                    <code className="font-mono">%APPDATA%</code> storage.
                   </p>
+
                   <button
                     type="button"
                     data-focusable="true"
                     data-controller-focusable="true"
-                    disabled={
-                      updaterState?.status === 'checking' ||
-                      updaterState?.status === 'downloading'
-                    }
-                    onClick={() => onCheckSystemUpdate?.()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] transition-colors"
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      setDeleteError(null);
+                      setConfirmDelete(true);
+                    }}
+                    className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-rose-600/80 hover:bg-rose-500 border border-rose-400/45 text-xs font-semibold text-white transition-colors"
                   >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${
-                        updaterState?.status === 'checking' ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>
-                      {updaterState?.status === 'checking'
-                        ? 'Checking GitHub...'
-                        : 'Check for System Update'}
-                    </span>
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Aether Account</span>
                   </button>
-                </div>
+                </section>
               </div>
-            </div>
-          )}
+            )}
 
-          {tab === 'account' && (
-            <div className="space-y-5">
-              <div className="p-4 rounded-2xl bg-black/35 border border-white/10 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-white">Switch Aether Account</p>
-                  <p className="text-xs text-slate-400">
-                    Return to &quot;Who&apos;s using this controller?&quot;
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-focusable="true"
-                  data-controller-focusable="true"
-                  onClick={onSwitchAccount}
-                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
-                >
-                  Switch Aether Account
-                </button>
-              </div>
+            {category === 'system' && (
+              <div className="space-y-5">
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        AetherPlay System Software
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Installed Version:{' '}
+                        <span className="font-mono text-white font-semibold">
+                          v{updaterState?.currentVersion || '1.0.1'}
+                        </span>
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
+                      github.com/artorias-7s/AetherPlay-
+                    </span>
+                  </div>
 
-              <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/30 space-y-3">
-                <h3 className="text-sm font-semibold text-rose-200">
-                  Delete Aether Account &amp; Local Vault
-                </h3>
-                <p className="text-xs text-rose-100/80 leading-relaxed">
-                  Permanently deletes your Aether Account, profile, trophies, friends,
-                  and all chat messages from cloud and local{' '}
-                  <code className="font-mono">%APPDATA%</code> storage.
-                </p>
+                  {updaterState?.status === 'downloading' && (
+                    <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/35 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-sky-100 font-medium">
+                        <span>
+                          Downloading System Update{' '}
+                          {updaterState.latestVersion ? `v${updaterState.latestVersion}` : ''}
+                          ...
+                        </span>
+                        <span className="font-mono tabular-nums">{updaterState.percent}%</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-black/50 overflow-hidden">
+                        <div
+                          className="h-full bg-sky-400 transition-all duration-300"
+                          style={{ width: `${updaterState.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
-                <button
-                  type="button"
-                  data-focusable="true"
-                  data-controller-focusable="true"
-                  onClick={() => {
-                    audioEngine.playSelect();
-                    setDeleteError(null);
-                    setConfirmDelete(true);
+                  {updaterState?.status === 'downloaded' && (
+                    <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs text-emerald-100">
+                        <p className="font-semibold">
+                          System Update{' '}
+                          {updaterState.latestVersion ? `v${updaterState.latestVersion} ` : ''}
+                          Ready
+                        </p>
+                        <p className="text-emerald-200/80 mt-0.5">
+                          {updaterState.restartCountdown !== null
+                            ? `Restarting silently and relaunching in ${updaterState.restartCountdown}s...`
+                            : 'Click Restart Now to apply update silently.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        data-controller-focusable="true"
+                        onClick={() => onRestartAndInstall?.()}
+                        className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-xs font-semibold text-[#06080D]"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Restart Now</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {updaterState?.message &&
+                    updaterState.status !== 'downloading' &&
+                    updaterState.status !== 'downloaded' && (
+                      <p
+                        className={`p-3 rounded-xl text-xs border ${
+                          updaterState.status === 'error'
+                            ? 'bg-rose-500/15 border-rose-400/35 text-rose-200'
+                            : updaterState.status === 'up-to-date'
+                              ? 'bg-emerald-500/10 border-emerald-400/30 text-emerald-200'
+                              : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {updaterState.message}
+                      </p>
+                    )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <p className="text-xs text-slate-400 max-w-md leading-relaxed">
+                      Updates install silently without setup wizards and relaunch AetherPlay automatically when ready.
+                    </p>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      data-controller-focusable="true"
+                      disabled={
+                        updaterState?.status === 'checking' ||
+                        updaterState?.status === 'downloading'
+                      }
+                      onClick={() => onCheckSystemUpdate?.()}
+                      className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${
+                          updaterState?.status === 'checking' ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {updaterState?.status === 'checking'
+                          ? 'Checking GitHub...'
+                          : 'Check for System Update'}
+                      </span>
+                    </button>
+                  </div>
+                </section>
+
+                <ToggleSwitch
+                  label="Launch AetherPlay at PC Startup"
+                  description={
+                    autoStartSupported || !isElectronRuntime()
+                      ? 'Automatically start AetherPlay in console mode when Windows boots.'
+                      : 'Packaged Windows build registers startup automatically; preference is saved for release builds.'
+                  }
+                  disabled={autoStartBusy}
+                  checked={autoStartEnabledState}
+                  onToggle={async (nextVal) => {
+                    setAutoStartBusy(true);
+                    try {
+                      const res = await setAutoStartEnabled(nextVal);
+                      setAutoStartEnabledState(Boolean(res.enabled));
+                      setAutoStartSupported(Boolean(res.supported));
+                      onUpdateSettings({ autoStartOnBoot: Boolean(res.enabled) });
+                    } finally {
+                      setAutoStartBusy(false);
+                    }
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/40 text-xs font-semibold text-rose-100 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Aether Account</span>
-                </button>
-              </div>
-            </div>
-          )}
+                />
 
-          {tab === 'admin' && isStaff && <AdminPanel />}
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div className="max-w-md space-y-1">
+                    <p className="text-sm font-semibold text-white">Power &amp; Exit</p>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      Cleanly disconnect Aether presence, leave active voice rooms, and close AetherPlay to Windows.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    data-controller-focusable="true"
+                    onClick={() => {
+                      audioEngine.playBack();
+                      void onExitApp?.();
+                    }}
+                    className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-rose-600/80 hover:bg-rose-500 border border-rose-400/45 text-xs font-semibold text-white transition-colors"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>Close AetherPlay</span>
+                  </button>
+                </section>
+              </div>
+            )}
+
+            {category === 'about' && (
+              <div className="space-y-5">
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-base font-semibold text-white">
+                        AetherPlay
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Version{' '}
+                        <span className="font-mono text-white font-semibold">
+                          v{updaterState?.currentVersion || '1.0.1'}
+                        </span>
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
+                      github.com/artorias-7s/AetherPlay-
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    High-FPS desktop game launcher featuring a controller-driven 2D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with 1080p60 screen sharing.
+                  </p>
+                </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/15 space-y-2">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    Independence &amp; Trademark Notice
+                  </h4>
+                  <p className="text-xs text-slate-200 leading-relaxed">
+                    AetherPlay is an independent PC game launcher and is not affiliated with or endorsed by any console manufacturer or storefront.
+                  </p>
+                </section>
+              </div>
+            )}
+
+            {category === 'admin' && isStaff && <AdminPanel />}
+          </div>
         </div>
 
-        {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-white/10 bg-[#070A12] flex items-center justify-between text-xs text-slate-400">
+        <div className="px-6 py-3 border-t border-white/10 bg-[#060911] flex items-center justify-between text-xs text-slate-400 shrink-0">
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
-              <span>Select</span>
+              <span>Toggle / Edit</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <ControllerGlyph button="dpad" layout={layout} />
+              <span>Navigate &amp; Sliders</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="back" layout={layout} />
@@ -1339,16 +1848,18 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10"
+            className="h-8 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-medium text-white transition-colors"
           >
             Done
           </button>
         </div>
       </div>
 
-      {/* Controller-Friendly 2-Step Account Deletion Confirmation Dialog */}
       {confirmDelete && (
         <div
+          data-controller-scope="modal"
+          data-controller-trap="strict"
+          data-scope-id="settings-delete-confirm"
           className="fixed inset-0 z-[75] flex items-center justify-center bg-black/80 backdrop-blur-md p-6"
           role="alertdialog"
           aria-modal="true"
@@ -1395,7 +1906,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   setConfirmDelete(false);
                   setDeleteError(null);
                 }}
-                className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 text-xs font-medium text-white transition-colors"
+                className="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 text-xs font-medium text-white transition-colors"
               >
                 Cancel
               </button>
@@ -1419,7 +1930,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     setDeletingAccount(false);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white shadow-lg transition-colors"
+                className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-xs font-semibold text-white shadow-lg transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>

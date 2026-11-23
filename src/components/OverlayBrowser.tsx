@@ -24,7 +24,6 @@ function sanitizeBrowserUrl(rawInput: string): string | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return DEFAULT_HOME_URL;
 
-  // Reject dangerous URL schemes explicitly
   if (/^(javascript|data|file|vbscript|about|chrome):/i.test(trimmed)) {
     return null;
   }
@@ -44,7 +43,6 @@ function sanitizeBrowserUrl(rawInput: string): string | null {
       return null;
     }
 
-    // Enforce SafeSearch parameters on major search engines
     const host = parsed.hostname.toLowerCase();
     if (host.includes('google.')) {
       parsed.searchParams.set('safe', 'active');
@@ -140,7 +138,6 @@ export const OverlayBrowser: React.FC = () => {
 
   return (
     <div className="h-full flex flex-col gap-3 min-h-[420px]">
-      {/* Navigation Bar */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -211,7 +208,6 @@ export const OverlayBrowser: React.FC = () => {
         </span>
       </form>
 
-      {/* Quick Bookmarks */}
       <div className="flex flex-wrap items-center gap-2">
         {SAFE_BOOKMARKS.map((bm) => (
           <button
@@ -236,7 +232,6 @@ export const OverlayBrowser: React.FC = () => {
         </p>
       )}
 
-      {/* Chromium <webview> surface in Electron; safe preview panel in browser dev */}
       {inElectron ? (
         <div className="flex-1 rounded-xl overflow-hidden border border-white/15 bg-white min-h-[340px]">
           {React.createElement('webview', {

@@ -86,13 +86,12 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
   return (
     <div
       data-controller-scope="vk"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 md:p-6"
+      className="fixed inset-0 z-[90] flex items-center justify-center bg-black/80 p-4 md:p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="controller-vk-title"
     >
       <div className="w-full max-w-2xl rounded-2xl bg-[#0B0F18] border border-white/15 shadow-2xl overflow-hidden">
-        {/* Header & Live Preview */}
         <div className="px-6 py-4 border-b border-white/10 space-y-3">
           <div className="flex items-center justify-between gap-4">
             <h2
@@ -126,7 +125,6 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
           </div>
         </div>
 
-        {/* Key Grid */}
         <div className="p-5 space-y-2">
           {rows.map((row, rIdx) => (
             <div key={rIdx} className="grid grid-cols-10 gap-1.5">
@@ -143,7 +141,6 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
             </div>
           ))}
 
-          {/* Bottom Utility Row */}
           <div className="grid grid-cols-12 gap-1.5 pt-2">
             <button
               type="button"
@@ -194,7 +191,6 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
           </div>
         </div>
 
-        {/* Controller Legend Footer */}
         <div className="px-6 py-3 border-t border-white/10 bg-[#080B12] flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
           <div className="flex flex-wrap items-center gap-4">
             <span className="inline-flex items-center gap-1.5">

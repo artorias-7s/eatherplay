@@ -5,9 +5,11 @@ import {
   ExeGame,
   GameSource,
   LauncherSettings,
+  ScreenShareSource,
   SteamSyncData,
   SteamTrophyReport,
   SystemUpdaterState,
+  ThemeId,
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
@@ -90,6 +92,8 @@ interface ElectronBridge {
     detectedSource: 'registry' | 'loginusers' | null;
   }>;
   applyDisplaySettings: (display: LauncherSettings['display']) => Promise<boolean>;
+  getAutoStart?: () => Promise<{ enabled: boolean; supported: boolean }>;
+  setAutoStart?: (enabled: boolean) => Promise<{ enabled: boolean; supported: boolean }>;
   quitApp: () => Promise<void>;
   notify?: (payload: { title: string; body: string }) => Promise<boolean>;
   notifyNative: (payload: { title: string; body: string }) => Promise<boolean>;
@@ -113,7 +117,9 @@ interface ElectronBridge {
     fileName: string;
     byteLength: number;
   }>;
+  getScreenSources?: () => Promise<ScreenShareSource[]>;
   toggleOverlay: () => Promise<boolean>;
+  sendToggleOverlay?: () => void;
   closeOverlay: () => Promise<boolean>;
   registerOverlayShortcut: (accelerator: string) => Promise<boolean>;
   getDownloads: () => Promise<DownloadItem[]>;
@@ -179,6 +185,51 @@ export function isElectronRuntime(): boolean {
   return Boolean(window.electronAPI?.isElectron);
 }
 
+const VALID_THEME_IDS: readonly ThemeId[] = [
+  'aether-white-gold',
+  'aether-midnight-black',
+  'aether-flow-blue',
+  'aether-retro-grey',
+  'aether-cosmic-red',
+  'aether-galactic-purple',
+];
+
+export function normalizeThemeId(raw: unknown): ThemeId {
+  const value = String(raw || '').trim();
+  if ((VALID_THEME_IDS as readonly string[]).includes(value)) {
+    return value as ThemeId;
+  }
+  if (value.endsWith('midnight-black')) return 'aether-midnight-black';
+  if (value.endsWith('flow-blue')) return 'aether-flow-blue';
+  if (value.endsWith('retro') || value.endsWith('retro-grey')) return 'aether-retro-grey';
+  if (value.endsWith('cosmic-red')) return 'aether-cosmic-red';
+  if (value.endsWith('galactic-purple')) return 'aether-galactic-purple';
+  return 'aether-white-gold';
+}
+
+export async function getAutoStartEnabled(): Promise<{
+  enabled: boolean;
+  supported: boolean;
+}> {
+  if (window.electronAPI?.getAutoStart) {
+    try {
+      return await window.electronAPI.getAutoStart();
+    } catch {
+      return { enabled: false, supported: false };
+    }
+  }
+  return { enabled: false, supported: false };
+}
+
+export async function setAutoStartEnabled(
+  enabled: boolean,
+): Promise<{ enabled: boolean; supported: boolean }> {
+  if (window.electronAPI?.setAutoStart) {
+    return window.electronAPI.setAutoStart(enabled);
+  }
+  return { enabled: false, supported: false };
+}
+
 export async function startEmailCallbackServer(): Promise<{
   ok: boolean;
   redirectUrl?: string;
@@ -239,6 +290,7 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
         settings: {
           ...DEFAULT_LAUNCHER_SETTINGS,
           ...(raw?.settings || {}),
+          themeId: normalizeThemeId(raw?.settings?.themeId),
           customAudioUrl:
             raw?.settings?.customAudioUrl || raw?.settings?.customBgmUrl || '',
           customBgmUrl:
@@ -280,6 +332,7 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
       settings: {
         ...DEFAULT_LAUNCHER_SETTINGS,
         ...(parsed?.settings || {}),
+        themeId: normalizeThemeId(parsed?.settings?.themeId),
         customAudioUrl:
           parsed?.settings?.customAudioUrl || parsed?.settings?.customBgmUrl || '',
         customBgmUrl:
@@ -316,7 +369,6 @@ export async function savePersistedState(
     const merged = { ...current, ...partial };
     localStorage.setItem(BROWSER_STATE_KEY, JSON.stringify(merged));
   } catch {
-    // Ignore storage quota errors in web preview
   }
 }
 
@@ -336,7 +388,6 @@ export async function saveEncryptedSecret(key: string, value: string): Promise<v
     await window.electronAPI.secretSet(key, value);
     return;
   }
-  // In web preview without Electron safeStorage, secrets remain strictly in session memory
   if (!value) {
     delete browserSessionSecrets[key];
   } else {
@@ -413,7 +464,6 @@ export async function triggerNativeToast(
     try {
       new Notification(title, { body, silent: true });
     } catch {
-      // Ignore restricted frame notification errors
     }
   }
 }
@@ -427,7 +477,6 @@ export async function captureScreenshotDataUrl(): Promise<{
     return window.electronAPI.captureScreenshot();
   }
 
-  // Browser preview fallback: capture active WebGL/viewport frame cleanly to JPEG
   const canvas = document.createElement('canvas');
   canvas.width = 1280;
   canvas.height = 720;
@@ -440,7 +489,6 @@ export async function captureScreenshotDataUrl(): Promise<{
       try {
         ctx.drawImage(webglCanvas, 0, 0, 1280, 720);
       } catch {
-        // Ignore tainted canvas
       }
     }
     ctx.fillStyle = 'rgba(248, 250, 252, 0.85)';
@@ -453,4 +501,16 @@ export async function captureScreenshotDataUrl(): Promise<{
     dataUrl,
     fileName: `capture-${Date.now()}.jpg`,
   };
+}
+
+export async function getScreenShareSources(): Promise<ScreenShareSource[]> {
+  if (window.electronAPI?.getScreenSources) {
+    try {
+      const list = await window.electronAPI.getScreenSources();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
 }

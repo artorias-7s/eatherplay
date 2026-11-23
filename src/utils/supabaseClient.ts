@@ -1,5 +1,6 @@
 import { createClient, Session, SupabaseClient } from '@supabase/supabase-js';
 import { APP_CONFIG, isSupabaseConfigured } from '../config';
+import type { EmailConfirmedSignalPayload } from './platformBridge';
 import {
   ChatMessage,
   ExeGame,
@@ -9,7 +10,6 @@ import {
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
-import { EmailConfirmedSignalPayload } from './platformBridge';
 import {
   evaluateTextSafety,
   isAllowedSafeGifUrl,
@@ -48,7 +48,7 @@ function createConfiguredClient(): SupabaseClient | null {
   try {
     return createClient(APP_CONFIG.supabaseUrl, APP_CONFIG.supabaseAnonKey, {
       auth: {
-        persistSession: false, // Encrypted persistence is managed via Electron safeStorage
+        persistSession: false,
         autoRefreshToken: true,
       },
     });
@@ -59,6 +59,7 @@ function createConfiguredClient(): SupabaseClient | null {
 }
 
 let client: SupabaseClient | null = createConfiguredClient();
+let cachedAccessToken: string | null = null;
 
 export function getSupabase(): SupabaseClient | null {
   if (!isSupabaseConfigured()) return null;
@@ -109,9 +110,11 @@ export async function initAutoSupabaseConnection(options: {
       if (sessionErr) {
         logSupabaseError('auth.getSession', sessionErr);
       }
-      const activeSession = sessionData?.session ?? null;
-      let user = activeSession?.user ?? null;
-      let nextRefresh = activeSession?.refresh_token;
+      if (sessionData?.session?.access_token) {
+        cachedAccessToken = sessionData.session.access_token;
+      }
+      let user = sessionData?.session?.user ?? null;
+      let nextRefresh = sessionData?.session?.refresh_token;
 
       if (!user && options.savedRefreshToken) {
         const { data: refreshed, error: refreshErr } = await sb.auth.refreshSession({
@@ -120,17 +123,14 @@ export async function initAutoSupabaseConnection(options: {
         if (refreshErr) {
           logSupabaseError('auth.refreshSession', refreshErr);
         }
-        user = refreshed?.session?.user ?? refreshed?.user ?? null;
+        if (refreshed?.session?.access_token) {
+          cachedAccessToken = refreshed.session.access_token;
+        }
+        user = refreshed?.user ?? null;
         nextRefresh = refreshed?.session?.refresh_token;
       }
 
       if (!user) {
-        options.onStatusChange?.(navigator.onLine);
-        return;
-      }
-
-      if (!user.email_confirmed_at) {
-        await sb.auth.signOut().catch(() => undefined);
         options.onStatusChange?.(navigator.onLine);
         return;
       }
@@ -158,7 +158,6 @@ export async function initAutoSupabaseConnection(options: {
       logSupabaseError('attemptRestore', err);
       if (!disposed) {
         options.onStatusChange?.(false);
-        // Automatic retry if internet dropped briefly
         if (retryTimer) window.clearTimeout(retryTimer);
         retryTimer = window.setTimeout(() => {
           attemptRestore().catch((retryErr) =>
@@ -171,17 +170,18 @@ export async function initAutoSupabaseConnection(options: {
 
   const { data: authSub } = sb.auth.onAuthStateChange((event, session) => {
     if (disposed) return;
-    const confirmed = Boolean(session?.user?.email_confirmed_at);
-    if (confirmed && session?.access_token) {
+    if (session?.access_token) {
+      cachedAccessToken = session.access_token;
       sb.realtime.setAuth(session.access_token);
     }
-    if (confirmed && session?.refresh_token) {
+    if (session?.refresh_token) {
       options.onRefreshTokenChanged?.(session.refresh_token, session.user?.id);
     }
-    if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user && confirmed) {
+    if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session?.user) {
       activeUserId = session.user.id;
       markOnline(session.user.id).catch(() => undefined);
     } else if (event === 'SIGNED_OUT') {
+      cachedAccessToken = null;
       activeUserId = null;
     }
   });
@@ -260,10 +260,8 @@ function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfil
 }
 
 export class EmailNotConfirmedError extends Error {
-  readonly code = 'EMAIL_NOT_CONFIRMED';
-
   constructor(
-    message = 'Check your inbox and click the verification link in your email before signing in.',
+    message = 'Please verify your email first — click the link in your inbox, then press Continue.',
   ) {
     super(message);
     this.name = 'EmailNotConfirmedError';
@@ -275,13 +273,12 @@ export type CloudSignUpResult =
       requiresEmailVerification: true;
       email: string;
       username: string;
-      session?: null;
     }
   | {
       requiresEmailVerification: false;
       profile: UserProfile;
-      session: Session;
       refreshToken?: string;
+      session?: Session | null;
     };
 
 export async function checkUsernameAvailability(
@@ -321,7 +318,6 @@ export async function checkUsernameAvailability(
     };
   }
 
-  // Also check via SECURITY DEFINER RPC so unauthenticated sign-up queries honor uniqueness across all accounts
   const { data: rpcAvailable, error: rpcErr } = await sb.rpc('is_username_available', {
     candidate_username: cleanUsername,
   });
@@ -351,7 +347,7 @@ export async function resendSignupVerificationEmail(
   const { error } = await sb.auth.resend({
     type: 'signup',
     email: emailCheck.normalized,
-    options: emailRedirectTo ? { emailRedirectTo } : undefined,
+    ...(emailRedirectTo ? { options: { emailRedirectTo } } : {}),
   });
 
   if (error) {
@@ -392,7 +388,7 @@ export async function signUpCloudAccount(params: {
     email: emailCheck.normalized,
     password: params.password,
     options: {
-      emailRedirectTo: params.emailRedirectTo || 'http://127.0.0.1:54321',
+      ...(params.emailRedirectTo ? { emailRedirectTo: params.emailRedirectTo } : {}),
       data: {
         username: safety.sanitizedText.trim(),
         terms_accepted_at: params.termsAcceptedAt,
@@ -414,22 +410,19 @@ export async function signUpCloudAccount(params: {
     throw new Error(msg);
   }
 
-  // Supabase returns empty identities when signup confirmation is enabled and the email is already registered
   if (Array.isArray(authData.user.identities) && authData.user.identities.length === 0) {
     throw new Error('An Aether Account with this email already exists. Try signing in instead.');
   }
 
-  // Email verification required before an authenticated session is issued or trusted
   if (!authData.session || !authData.session.user?.email_confirmed_at) {
-    if (authData.session) {
-      await sb.auth.signOut().catch(() => undefined);
-    }
     return {
       requiresEmailVerification: true,
       email: authData.user.email || emailCheck.normalized,
       username: safety.sanitizedText.trim(),
-      session: null,
     };
+  }
+  if (authData.session.access_token) {
+    cachedAccessToken = authData.session.access_token;
   }
 
   let profRow: Record<string, unknown> | null = null;
@@ -469,16 +462,180 @@ export async function signUpCloudAccount(params: {
   return {
     requiresEmailVerification: false,
     profile: mapProfileRow(profRow, authData.user.email || emailCheck.normalized),
-    session: authData.session,
     refreshToken: authData.session.refresh_token,
+    session: authData.session,
   };
 }
 
-async function ensureAndFetchProfileRow(
-  sb: SupabaseClient,
-  user: Session['user'],
+export async function signInCloudAccount(
+  email: string,
+  password: string,
   options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
-): Promise<UserProfile> {
+): Promise<{ profile: UserProfile; refreshToken?: string; session?: Session | null }> {
+  const sb = getSupabase();
+  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+
+  const { data: authData, error: authErr } = await sb.auth.signInWithPassword({
+    email: email.trim().toLowerCase(),
+    password,
+  });
+  if (authErr || !authData.user) {
+    const rawMsg = authErr?.message || '';
+    if (/email not confirmed/i.test(rawMsg)) {
+      throw new EmailNotConfirmedError();
+    }
+    const msg = logSupabaseError('auth.signInWithPassword', authErr || 'Invalid credentials.');
+    throw new Error(msg);
+  }
+  if (authData.session?.access_token) {
+    cachedAccessToken = authData.session.access_token;
+  }
+
+  let profRow: Record<string, unknown> | null = null;
+  const { data: fetchedProf, error: profErr } = await sb
+    .from('profiles')
+    .select('*')
+    .eq('id', authData.user.id)
+    .maybeSingle();
+
+  if (fetchedProf) {
+    profRow = fetchedProf as Record<string, unknown>;
+  } else if (!profErr || profErr.code === 'PGRST116') {
+    const meta = (authData.user.user_metadata || {}) as Record<string, unknown>;
+    const candidateName = String(
+      options?.fallbackUsername ||
+        meta.username ||
+        authData.user.email?.split('@')[0] ||
+        'Player',
+    ).trim();
+    const safety = evaluateTextSafety(candidateName);
+    if (!safety.allowed) {
+      throw new Error(safety.reason || 'Gamertag rejected by safety filter.');
+    }
+
+    const { data: createdProf, error: createErr } = await sb
+      .from('profiles')
+      .insert({
+        id: authData.user.id,
+        username: safety.sanitizedText.trim(),
+        terms_accepted_at: String(
+          options?.fallbackTermsAcceptedAt ||
+            meta.terms_accepted_at ||
+            new Date().toISOString(),
+        ),
+        status: 'online',
+      })
+      .select('*')
+      .single();
+
+    if (createErr || !createdProf) {
+      if (isUniqueViolationError(createErr)) {
+        throw new Error('That Gamertag is already taken — choose another');
+      }
+      const msg = logSupabaseError(
+        'profiles.insert (post-verify)',
+        createErr || 'Aether Account profile initialization failed.',
+      );
+      throw new Error(msg);
+    }
+    profRow = createdProf as Record<string, unknown>;
+  } else {
+    const msg = logSupabaseError('profiles.select', profErr || 'Aether Account not found.');
+    throw new Error(msg);
+  }
+
+  if (profRow.is_banned) {
+    await sb.auth.signOut();
+    throw new Error('This Aether Account has been suspended for safety policy violations.');
+  }
+
+  const { error: statusErr } = await sb
+    .from('profiles')
+    .update({ status: 'online', last_seen_at: new Date().toISOString() })
+    .eq('id', authData.user.id);
+  if (statusErr) {
+    logSupabaseError('profiles.update (online)', statusErr);
+  }
+
+  return {
+    profile: mapProfileRow(
+      { ...profRow, status: 'online' },
+      authData.user.email || email.trim().toLowerCase(),
+    ),
+    refreshToken: authData.session?.refresh_token,
+    session: authData.session,
+  };
+}
+
+export async function completeEmailConfirmationFromSignal(
+  signal: EmailConfirmedSignalPayload,
+  options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
+): Promise<{ profile: UserProfile; refreshToken?: string; session: Session | null }> {
+  const sb = getSupabase();
+  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+
+  if (signal.error) {
+    throw new Error(
+      signal.error_description || signal.error || 'Email confirmation failed.',
+    );
+  }
+
+  let session: Session | null = null;
+
+  if (signal.access_token && signal.refresh_token) {
+    const { data, error } = await sb.auth.setSession({
+      access_token: signal.access_token,
+      refresh_token: signal.refresh_token,
+    });
+    if (error) {
+      throw new Error(logSupabaseError('auth.setSession', error));
+    }
+    session = data.session;
+  } else if (signal.code) {
+    const { data, error } = await sb.auth.exchangeCodeForSession(signal.code);
+    if (error) {
+      throw new Error(logSupabaseError('auth.exchangeCodeForSession', error));
+    }
+    session = data.session;
+  } else if (signal.token_hash) {
+    const otpType =
+      signal.type === 'email' ||
+      signal.type === 'signup' ||
+      signal.type === 'invite' ||
+      signal.type === 'magiclink' ||
+      signal.type === 'recovery' ||
+      signal.type === 'email_change'
+        ? signal.type
+        : 'signup';
+    const { data, error } = await sb.auth.verifyOtp({
+      token_hash: signal.token_hash,
+      type: otpType,
+    });
+    if (error) {
+      throw new Error(logSupabaseError('auth.verifyOtp', error));
+    }
+    session = data.session;
+  }
+
+  if (!session?.user) {
+    const { data: current } = await sb.auth.getSession();
+    session = current?.session ?? null;
+  }
+
+  if (!session?.user) {
+    throw new EmailNotConfirmedError(
+      'Unable to complete email confirmation. Please click the verification link again or sign in.',
+    );
+  }
+  if (session.access_token) {
+    cachedAccessToken = session.access_token;
+  }
+
+  const user = session.user;
+  if (!user.email_confirmed_at) {
+    throw new EmailNotConfirmedError();
+  }
+
   let profRow: Record<string, unknown> | null = null;
   const { data: fetchedProf, error: profErr } = await sb
     .from('profiles')
@@ -520,16 +677,16 @@ async function ensureAndFetchProfileRow(
       if (isUniqueViolationError(createErr)) {
         throw new Error('That Gamertag is already taken — choose another');
       }
-      const msg = logSupabaseError(
-        'profiles.insert (post-verify)',
-        createErr || 'Aether Account profile initialization failed.',
+      throw new Error(
+        logSupabaseError(
+          'profiles.insert (email confirmation)',
+          createErr || 'Aether Account initialization failed.',
+        ),
       );
-      throw new Error(msg);
     }
     profRow = createdProf as Record<string, unknown>;
   } else {
-    const msg = logSupabaseError('profiles.select', profErr || 'Aether Account not found.');
-    throw new Error(msg);
+    throw new Error(logSupabaseError('profiles.select (email confirmation)', profErr));
   }
 
   if (profRow.is_banned) {
@@ -537,132 +694,15 @@ async function ensureAndFetchProfileRow(
     throw new Error('This Aether Account has been suspended for safety policy violations.');
   }
 
-  const { error: statusErr } = await sb
+  await sb
     .from('profiles')
     .update({ status: 'online', last_seen_at: new Date().toISOString() })
     .eq('id', user.id);
-  if (statusErr) {
-    logSupabaseError('profiles.update (online)', statusErr);
-  }
-
-  return mapProfileRow(
-    { ...profRow, status: 'online' },
-    user.email || undefined,
-  );
-}
-
-export async function signInCloudAccount(
-  email: string,
-  password: string,
-  options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
-): Promise<{ profile: UserProfile; session: Session; refreshToken?: string }> {
-  const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
-
-  const { data: authData, error: authErr } = await sb.auth.signInWithPassword({
-    email: email.trim().toLowerCase(),
-    password,
-  });
-  if (authErr || !authData.user) {
-    const rawMsg = authErr?.message || '';
-    if (/email not confirmed/i.test(rawMsg)) {
-      throw new EmailNotConfirmedError(
-        'Open your email and click Confirm Account to continue.',
-      );
-    }
-    const msg = logSupabaseError('auth.signInWithPassword', authErr || 'Invalid credentials.');
-    throw new Error(msg);
-  }
-
-  if (!authData.session?.user?.email_confirmed_at) {
-    await sb.auth.signOut().catch(() => undefined);
-    throw new EmailNotConfirmedError(
-      'Open your email and click Confirm Account to continue.',
-    );
-  }
-
-  const profile = await ensureAndFetchProfileRow(sb, authData.user, options);
 
   return {
-    profile: {
-      ...profile,
-      email: profile.email || email.trim().toLowerCase(),
-    },
-    session: authData.session,
-    refreshToken: authData.session?.refresh_token,
-  };
-}
-
-export async function completeEmailConfirmationFromSignal(
-  signal: EmailConfirmedSignalPayload,
-  options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
-): Promise<{ profile: UserProfile; session: Session; refreshToken?: string }> {
-  const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
-
-  if (signal.error || signal.error_description) {
-    throw new Error(signal.error_description || signal.error || 'Email confirmation failed.');
-  }
-
-  let session: Session | null = null;
-
-  if (signal.access_token && signal.refresh_token) {
-    const { data, error } = await sb.auth.setSession({
-      access_token: signal.access_token,
-      refresh_token: signal.refresh_token,
-    });
-    if (error) {
-      const msg = logSupabaseError('auth.setSession (email signal)', error);
-      throw new Error(msg);
-    }
-    session = data.session;
-  } else if (signal.code) {
-    const { data, error } = await sb.auth.exchangeCodeForSession(signal.code);
-    if (error) {
-      const msg = logSupabaseError('auth.exchangeCodeForSession', error);
-      throw new Error(msg);
-    }
-    session = data.session;
-  } else if (signal.token_hash) {
-    const otpType =
-      signal.type === 'email_change' ||
-      signal.type === 'recovery' ||
-      signal.type === 'invite' ||
-      signal.type === 'email'
-        ? signal.type
-        : 'signup';
-    const { data, error } = await sb.auth.verifyOtp({
-      token_hash: signal.token_hash,
-      type: otpType,
-    });
-    if (error) {
-      const msg = logSupabaseError('auth.verifyOtp (email signal)', error);
-      throw new Error(msg);
-    }
-    session = data.session;
-  } else {
-    throw new Error(
-      'Confirmation link did not include valid verification credentials. Try Resend Email.',
-    );
-  }
-
-  if (!session?.user?.email_confirmed_at) {
-    await sb.auth.signOut().catch(() => undefined);
-    throw new EmailNotConfirmedError(
-      'Your email is not confirmed yet. Open the confirmation link in your email.',
-    );
-  }
-
-  if (session.access_token) {
-    sb.realtime.setAuth(session.access_token);
-  }
-
-  const profile = await ensureAndFetchProfileRow(sb, session.user, options);
-
-  return {
-    profile,
-    session,
+    profile: mapProfileRow({ ...profRow, status: 'online' }, user.email || undefined),
     refreshToken: session.refresh_token,
+    session,
   };
 }
 
@@ -698,12 +738,10 @@ export async function restoreCloudSession(
     };
   };
 
-  // 1. Reuse already-active Supabase session for the selected account (avoids re-using rotated refresh tokens)
   const { data: currentSessionData } = await sb.auth.getSession();
   const activeSession = currentSessionData?.session;
   if (
     activeSession?.user &&
-    activeSession.user.email_confirmed_at &&
     (!expectedUserId || activeSession.user.id === expectedUserId)
   ) {
     const hydrated = await hydrateUser(
@@ -714,7 +752,6 @@ export async function restoreCloudSession(
     if (hydrated) return hydrated;
   }
 
-  // 2. Otherwise refresh using unique non-empty candidate tokens in priority order
   const rawList = Array.isArray(refreshTokenOrTokens)
     ? refreshTokenOrTokens
     : [refreshTokenOrTokens];
@@ -724,7 +761,7 @@ export async function restoreCloudSession(
 
   for (const token of candidates) {
     const { data, error } = await sb.auth.refreshSession({ refresh_token: token });
-    if (error || !data.user || !data.session?.user?.email_confirmed_at) {
+    if (error || !data.user) {
       if (error) logSupabaseError('restoreCloudSession', error);
       continue;
     }
@@ -946,6 +983,283 @@ export function subscribeToProfilesUpdates(
   };
 }
 
+export interface LivePresenceEntry {
+  status: 'online' | 'in_game' | 'offline';
+  currentGame?: string;
+}
+
+export interface LivePresenceSnapshot {
+  ready: boolean;
+  map: Record<string, LivePresenceEntry>;
+}
+
+interface PresenceListenerRecord {
+  trackSelf: boolean;
+  onChange: (snapshot: LivePresenceSnapshot) => void;
+}
+
+interface AetherPresenceHubState {
+  userId: string;
+  channel: ReturnType<SupabaseClient['channel']> | null;
+  subscribed: boolean;
+  disposed: boolean;
+  listeners: Set<PresenceListenerRecord>;
+  desiredStatus: 'online' | 'in-game';
+  desiredGame: string | null;
+  lastSnapshot: LivePresenceSnapshot;
+}
+
+let aetherPresenceHub: AetherPresenceHubState | null = null;
+
+function parsePresenceSnapshot(
+  channel: ReturnType<SupabaseClient['channel']>,
+): LivePresenceSnapshot {
+  const rawState = channel.presenceState() as Record<string, unknown[]>;
+  const map: Record<string, LivePresenceEntry> = {};
+
+  for (const [key, metas] of Object.entries(rawState || {})) {
+    if (!Array.isArray(metas) || key.startsWith('observer-')) continue;
+    for (const rawMeta of metas) {
+      if (!rawMeta || typeof rawMeta !== 'object') continue;
+      const meta = rawMeta as Record<string, unknown>;
+      const uid = String(meta.user_id ?? key).trim();
+      if (!uid || uid.startsWith('observer-')) continue;
+
+      const rawStatus = String(meta.status ?? 'online').toLowerCase();
+      const rawGame = meta.current_game ? String(meta.current_game).trim() : '';
+      const normalizedStatus: LivePresenceEntry['status'] =
+        rawStatus === 'in-game' || rawStatus === 'in_game'
+          ? 'in_game'
+          : rawStatus === 'offline'
+            ? 'offline'
+            : 'online';
+
+      const prev = map[uid];
+      if (!prev || (normalizedStatus === 'in_game' && prev.status !== 'in_game')) {
+        map[uid] = {
+          status: normalizedStatus,
+          currentGame: normalizedStatus === 'in_game' && rawGame ? rawGame : undefined,
+        };
+      }
+    }
+  }
+
+  return { ready: true, map };
+}
+
+function shouldTrackSelfInPresence(hub: AetherPresenceHubState): boolean {
+  for (const listener of hub.listeners) {
+    if (listener.trackSelf) return true;
+  }
+  return false;
+}
+
+function notifyPresenceListeners(hub: AetherPresenceHubState) {
+  for (const listener of hub.listeners) {
+    listener.onChange(hub.lastSnapshot);
+  }
+}
+
+export function applyLivePresenceToProfile(
+  profile: UserProfile,
+  snapshot: LivePresenceSnapshot,
+): UserProfile {
+  if (!snapshot.ready) return profile;
+  const live = snapshot.map[profile.id];
+  if (!live) {
+    return {
+      ...profile,
+      status: 'offline',
+      currentGame: undefined,
+    };
+  }
+  return {
+    ...profile,
+    status: live.status,
+    currentGame: live.status === 'in_game' ? live.currentGame : undefined,
+  };
+}
+
+export function subscribeToAetherPresence(
+  currentUserId: string,
+  onChange: (snapshot: LivePresenceSnapshot) => void,
+  options?: { trackSelf?: boolean },
+): () => void {
+  const sb = getSupabase();
+  if (!sb || !currentUserId) return () => {};
+
+  const trackSelf = Boolean(options?.trackSelf);
+  if (aetherPresenceHub && aetherPresenceHub.userId !== currentUserId) {
+    void teardownAetherPresence();
+  }
+
+  let hub = aetherPresenceHub;
+  if (!hub || hub.disposed) {
+    const presenceKey = trackSelf ? currentUserId : `observer-${currentUserId}`;
+    hub = {
+      userId: currentUserId,
+      channel: null,
+      subscribed: false,
+      disposed: false,
+      listeners: new Set(),
+      desiredStatus: 'online',
+      desiredGame: null,
+      lastSnapshot: { ready: false, map: {} },
+    };
+    aetherPresenceHub = hub;
+
+    (async () => {
+      const { data } = await sb.auth.getSession();
+      if (!hub || hub.disposed) return;
+      if (data.session?.access_token) {
+        cachedAccessToken = data.session.access_token;
+        sb.realtime.setAuth(data.session.access_token);
+      }
+
+      const channel = sb.channel('aether-presence', {
+        config: {
+          presence: { key: presenceKey },
+        },
+      });
+
+      const handleSync = () => {
+        if (!hub || hub.disposed) return;
+        hub.lastSnapshot = parsePresenceSnapshot(channel);
+        notifyPresenceListeners(hub);
+      };
+
+      channel
+        .on('presence', { event: 'sync' }, handleSync)
+        .on('presence', { event: 'join' }, handleSync)
+        .on('presence', { event: 'leave' }, handleSync)
+        .subscribe((status, err) => {
+          if (!hub || hub.disposed) return;
+          if (status === 'SUBSCRIBED') {
+            hub.subscribed = true;
+            if (shouldTrackSelfInPresence(hub)) {
+              channel
+                .track({
+                  user_id: hub.userId,
+                  status: hub.desiredStatus,
+                  current_game:
+                    hub.desiredStatus === 'in-game' ? hub.desiredGame : null,
+                })
+                .catch((trackErr) =>
+                  logSupabaseError('aether-presence:track', trackErr),
+                );
+            }
+            handleSync();
+          } else if (status === 'CHANNEL_ERROR' && err) {
+            logSupabaseError('realtime:aether-presence', err);
+          }
+        });
+
+      if (hub.disposed) {
+        sb.removeChannel(channel).catch(() => undefined);
+        return;
+      }
+      hub.channel = channel;
+    })().catch((err) => logSupabaseError('realtime:aether-presence:init', err));
+  }
+
+  const record: PresenceListenerRecord = { trackSelf, onChange };
+  hub.listeners.add(record);
+  if (hub.lastSnapshot.ready) {
+    onChange(hub.lastSnapshot);
+  }
+  if (trackSelf && hub.subscribed && hub.channel) {
+    hub.channel
+      .track({
+        user_id: hub.userId,
+        status: hub.desiredStatus,
+        current_game: hub.desiredStatus === 'in-game' ? hub.desiredGame : null,
+      })
+      .catch(() => undefined);
+  }
+
+  return () => {
+    if (!hub) return;
+    hub.listeners.delete(record);
+    if (hub.listeners.size === 0) {
+      hub.disposed = true;
+      if (aetherPresenceHub === hub) {
+        aetherPresenceHub = null;
+      }
+      if (hub.channel) {
+        hub.channel.untrack().catch(() => undefined);
+        sb.removeChannel(hub.channel).catch(() => undefined);
+        hub.channel = null;
+      }
+    }
+  };
+}
+
+export async function updateAetherPresence(
+  status: 'online' | 'in-game',
+  currentGame?: string | null,
+): Promise<void> {
+  const hub = aetherPresenceHub;
+  if (!hub || hub.disposed) return;
+  hub.desiredStatus = status;
+  hub.desiredGame = status === 'in-game' ? currentGame || null : null;
+
+  if (hub.subscribed && hub.channel && shouldTrackSelfInPresence(hub)) {
+    try {
+      await hub.channel.track({
+        user_id: hub.userId,
+        status: hub.desiredStatus,
+        current_game: hub.desiredGame,
+      });
+    } catch (err) {
+      logSupabaseError('updateAetherPresence', err);
+    }
+  }
+}
+
+export async function teardownAetherPresence(): Promise<void> {
+  const sb = getSupabase();
+  const hub = aetherPresenceHub;
+  aetherPresenceHub = null;
+  if (!hub) return;
+  hub.disposed = true;
+  hub.listeners.clear();
+  if (hub.channel) {
+    try {
+      await hub.channel.untrack();
+    } catch {
+    }
+    if (sb) {
+      await sb.removeChannel(hub.channel).catch(() => undefined);
+    }
+    hub.channel = null;
+  }
+}
+
+export function markProfileOfflineKeepalive(userId: string): void {
+  if (!userId || !cachedAccessToken || !isSupabaseConfigured()) return;
+  try {
+    void fetch(
+      `${APP_CONFIG.supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        keepalive: true,
+        headers: {
+          apikey: APP_CONFIG.supabaseAnonKey,
+          Authorization: `Bearer ${cachedAccessToken}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          status: 'offline',
+          current_game: null,
+          last_seen_at: new Date().toISOString(),
+        }),
+      },
+    ).catch(() => undefined);
+  } catch {
+  }
+}
+
 export async function searchNonDevUsers(query: string): Promise<UserProfile[]> {
   const sb = getSupabase();
   if (!sb) return [];
@@ -955,7 +1269,6 @@ export async function searchNonDevUsers(query: string): Promise<UserProfile[]> {
   const term = query.trim();
   if (!term) return [];
 
-  // RLS enforces is_dev = false for regular user queries
   const { data, error } = await sb
     .from('profiles')
     .select('*')
@@ -1781,9 +2094,6 @@ export async function toggleChatReaction(
   return next;
 }
 
-// -----------------------------------------------------------------------------
-// Local "Delete for Me" message hiding persistence
-// -----------------------------------------------------------------------------
 export function getHiddenMessageIds(userId: string): Set<string> {
   try {
     const raw = localStorage.getItem(`aetherplay_hidden_msgs_${userId}`);
@@ -1802,28 +2112,341 @@ export function hideMessageForUser(userId: string, messageId: string): Set<strin
     const trimmed = Array.from(next).slice(-500);
     localStorage.setItem(`aetherplay_hidden_msgs_${userId}`, JSON.stringify(trimmed));
   } catch {
-    // Ignore storage quota errors
   }
   return next;
 }
 
-// -----------------------------------------------------------------------------
-// Party Group Chats & Ephemeral Group Messages
-// -----------------------------------------------------------------------------
+export const PARTY_MESSAGE_COLUMNS =
+  'id, group_id, sender_id, content, gif_url, screenshot_url, is_retracted, created_at';
+
+export function getPartyChannelName(groupId: string): string {
+  return `party-${groupId}`;
+}
+
 export function mapPartyMessageRow(m: Record<string, unknown>): PartyMessage {
+  const content = String(m.content ?? m.body ?? '');
+  const gifUrl = m.gif_url
+    ? String(m.gif_url)
+    : m.gifUrl
+      ? String(m.gifUrl)
+      : m.message_type === 'gif' && m.media_url
+        ? String(m.media_url)
+        : undefined;
+  const screenshotUrl = m.screenshot_url
+    ? String(m.screenshot_url)
+    : m.screenshotUrl
+      ? String(m.screenshotUrl)
+      : m.message_type === 'screenshot' && m.media_url
+        ? String(m.media_url)
+        : undefined;
+  const messageType: PartyMessage['messageType'] = screenshotUrl
+    ? 'screenshot'
+    : gifUrl
+      ? 'gif'
+      : 'text';
+  const createdAt = String(m.created_at ?? m.createdAt ?? new Date().toISOString());
+  const createdMs = Date.parse(createdAt);
+  const expiresAt = Number.isNaN(createdMs)
+    ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+    : new Date(createdMs + 24 * 60 * 60 * 1000).toISOString();
+
   return {
     id: String(m.id || ''),
-    groupId: String(m.group_id || ''),
-    senderId: String(m.sender_id || ''),
-    body: String(m.body || ''),
-    messageType: (m.message_type as PartyMessage['messageType']) || 'text',
-    mediaUrl: m.media_url ? String(m.media_url) : undefined,
-    storagePath: m.storage_path ? String(m.storage_path) : undefined,
+    groupId: String(m.group_id ?? m.groupId ?? ''),
+    senderId: String(m.sender_id ?? m.senderId ?? ''),
+    content,
+    body: content,
+    messageType,
+    gifUrl,
+    screenshotUrl,
+    mediaUrl: screenshotUrl || gifUrl || undefined,
     reactions: (m.reactions as Record<string, string[]>) || {},
-    isRetracted: Boolean(m.is_retracted),
-    createdAt: String(m.created_at || new Date().toISOString()),
-    expiresAt: String(m.expires_at || ''),
+    isRetracted: Boolean(m.is_retracted ?? m.isRetracted),
+    createdAt,
+    expiresAt,
   };
+}
+
+function normalizePartyMessagePayload(raw: unknown): PartyMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = String(r.id || '');
+  const groupId = String(r.groupId ?? r.group_id ?? '');
+  const senderId = String(r.senderId ?? r.sender_id ?? '');
+  if (!id || !groupId || !senderId) return null;
+
+  const content = String(r.content ?? r.body ?? '');
+  const rawGifUrl = r.gifUrl ?? r.gif_url;
+  const rawScreenshotUrl = r.screenshotUrl ?? r.screenshot_url;
+  const fallbackMedia = r.mediaUrl ?? r.media_url;
+  const rawType = r.messageType ?? r.message_type;
+
+  const gifUrl = rawGifUrl
+    ? String(rawGifUrl)
+    : rawType === 'gif' && fallbackMedia
+      ? String(fallbackMedia)
+      : undefined;
+  const screenshotUrl = rawScreenshotUrl
+    ? String(rawScreenshotUrl)
+    : rawType === 'screenshot' && fallbackMedia
+      ? String(fallbackMedia)
+      : undefined;
+  const messageType: PartyMessage['messageType'] = screenshotUrl
+    ? 'screenshot'
+    : gifUrl
+      ? 'gif'
+      : 'text';
+  const createdAt = String(r.createdAt ?? r.created_at ?? new Date().toISOString());
+  const createdMs = Date.parse(createdAt);
+  const expiresAt = String(
+    r.expiresAt ??
+      r.expires_at ??
+      new Date((Number.isNaN(createdMs) ? Date.now() : createdMs) + 24 * 60 * 60 * 1000).toISOString(),
+  );
+
+  return {
+    id,
+    groupId,
+    senderId,
+    content,
+    body: content,
+    messageType,
+    gifUrl,
+    screenshotUrl,
+    mediaUrl: screenshotUrl || gifUrl || undefined,
+    reactions: (r.reactions as Record<string, string[]>) || {},
+    isRetracted: Boolean(r.isRetracted ?? r.is_retracted),
+    createdAt,
+    expiresAt,
+  };
+}
+
+export interface PartyRoomCallbacks {
+  onInsert?: (message: PartyMessage) => void;
+  onUpdate?: (message: PartyMessage) => void;
+  onReaction?: (messageId: string, reactions: Record<string, string[]>) => void;
+  onMembersChanged?: () => void;
+}
+
+interface PartyRoomHubEntry {
+  topic: string;
+  groupId: string;
+  listeners: Set<PartyRoomCallbacks>;
+  activeBroadcasts: number;
+  disposed: boolean;
+  channel: ReturnType<SupabaseClient['channel']> | null;
+  isSubscribed: boolean;
+  readyPromise: Promise<void>;
+  resolveReady: () => void;
+}
+
+const partyRoomHub = new Map<string, PartyRoomHubEntry>();
+
+function cleanupPartyHubEntryIfUnused(entry: PartyRoomHubEntry, sb: SupabaseClient) {
+  if (entry.disposed) return;
+  if (entry.listeners.size > 0 || entry.activeBroadcasts > 0) return;
+
+  entry.disposed = true;
+  if (partyRoomHub.get(entry.topic) === entry) {
+    partyRoomHub.delete(entry.topic);
+  }
+  if (entry.channel) {
+    sb.removeChannel(entry.channel).catch(() => undefined);
+    entry.channel = null;
+  }
+}
+
+function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHubEntry {
+  const topic = getPartyChannelName(groupId);
+  const existing = partyRoomHub.get(topic);
+  if (existing && !existing.disposed) {
+    return existing;
+  }
+
+  let resolveReady!: () => void;
+  const readyPromise = new Promise<void>((resolve) => {
+    resolveReady = resolve;
+  });
+
+  const entry: PartyRoomHubEntry = {
+    topic,
+    groupId,
+    listeners: new Set(),
+    activeBroadcasts: 0,
+    disposed: false,
+    channel: null,
+    isSubscribed: false,
+    readyPromise,
+    resolveReady,
+  };
+  partyRoomHub.set(topic, entry);
+
+  const dispatchInsert = (msg: PartyMessage | null) => {
+    if (!msg || entry.disposed || msg.groupId !== entry.groupId) return;
+    for (const listener of entry.listeners) {
+      if (msg.isRetracted) {
+        listener.onUpdate?.(msg);
+      } else {
+        listener.onInsert?.(msg);
+      }
+    }
+  };
+
+  const dispatchUpdate = (msg: PartyMessage | null) => {
+    if (!msg || entry.disposed || msg.groupId !== entry.groupId) return;
+    for (const listener of entry.listeners) {
+      listener.onUpdate?.(msg);
+    }
+  };
+
+  const dispatchReaction = (messageId: string, reactions: Record<string, string[]>) => {
+    if (!messageId || entry.disposed) return;
+    for (const listener of entry.listeners) {
+      listener.onReaction?.(messageId, reactions);
+    }
+  };
+
+  const dispatchMembersChanged = () => {
+    if (entry.disposed) return;
+    for (const listener of entry.listeners) {
+      listener.onMembersChanged?.();
+    }
+  };
+
+  (async () => {
+    try {
+      const { data } = await sb.auth.getSession();
+      if (entry.disposed) {
+        entry.resolveReady();
+        return;
+      }
+      if (data.session?.access_token) {
+        sb.realtime.setAuth(data.session.access_token);
+      }
+
+      const channel = sb
+        .channel(topic, {
+          config: {
+            broadcast: { self: false, ack: false },
+          },
+        })
+        .on('broadcast', { event: 'party-message' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = record && 'payload' in record ? record.payload : envelope;
+          dispatchInsert(normalizePartyMessagePayload(raw));
+        })
+        .on('broadcast', { event: 'party-reaction' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = (record && 'payload' in record ? record.payload : envelope) as
+            | Record<string, unknown>
+            | null
+            | undefined;
+          if (!raw) return;
+          const msgGroupId = String(raw.groupId ?? raw.group_id ?? '');
+          const messageId = String(raw.messageId ?? raw.message_id ?? '');
+          if (msgGroupId !== entry.groupId || !messageId) return;
+          dispatchReaction(
+            messageId,
+            (raw.reactions as Record<string, string[]>) || {},
+          );
+        })
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'party_messages',
+            filter: `group_id=eq.${groupId}`,
+          },
+          (payload) => {
+            if (payload.new) {
+              dispatchInsert(mapPartyMessageRow(payload.new as Record<string, unknown>));
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'party_messages',
+            filter: `group_id=eq.${groupId}`,
+          },
+          (payload) => {
+            if (payload.new) {
+              dispatchUpdate(mapPartyMessageRow(payload.new as Record<string, unknown>));
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'party_group_members',
+            filter: `group_id=eq.${groupId}`,
+          },
+          () => {
+            dispatchMembersChanged();
+          },
+        )
+        .subscribe((status, err) => {
+          if (status === 'SUBSCRIBED') {
+            entry.isSubscribed = true;
+            entry.resolveReady();
+          } else if (
+            status === 'CHANNEL_ERROR' ||
+            status === 'TIMED_OUT' ||
+            status === 'CLOSED'
+          ) {
+            if (status === 'CHANNEL_ERROR' && err) {
+              logSupabaseError(`realtime:${topic}`, err);
+            }
+            entry.resolveReady();
+          }
+        });
+
+      if (entry.disposed) {
+        sb.removeChannel(channel).catch(() => undefined);
+        entry.resolveReady();
+        return;
+      }
+      entry.channel = channel;
+    } catch (err) {
+      logSupabaseError(`realtime:${topic}:init`, err);
+      entry.resolveReady();
+    }
+  })();
+
+  return entry;
+}
+
+export async function broadcastPartyMessage(message: PartyMessage): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !message.groupId || !message.senderId) return;
+
+  const entry = acquirePartyHubEntry(sb, message.groupId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'party-message',
+        payload: message,
+      });
+    }
+  } catch (err) {
+    logSupabaseError(`broadcastPartyMessage:${entry.topic}`, err);
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupPartyHubEntryIfUnused(entry, sb);
+  }
 }
 
 export async function fetchPartyGroups(myUserId: string): Promise<PartyGroup[]> {
@@ -1832,31 +2455,44 @@ export async function fetchPartyGroups(myUserId: string): Promise<PartyGroup[]> 
 
   const { data: myMemberships, error: memErr } = await sb
     .from('party_group_members')
-    .select('group_id')
+    .select('group_id, party_groups(id, name, creator_id, created_at)')
     .eq('user_id', myUserId);
+
   if (memErr) {
     logSupabaseError('fetchPartyGroups.memberships', memErr);
     return [];
   }
-  const groupIds = Array.from(new Set((myMemberships || []).map((r) => r.group_id)));
+
+  const groupRecordMap = new Map<string, Record<string, unknown>>();
+  for (const row of myMemberships || []) {
+    const rawGroup = (row as Record<string, unknown>).party_groups;
+    const joined = Array.isArray(rawGroup) ? rawGroup[0] : rawGroup;
+    if (joined && typeof joined === 'object') {
+      const grp = joined as Record<string, unknown>;
+      const id = String(grp.id || row.group_id || '');
+      if (id) groupRecordMap.set(id, grp);
+    }
+  }
+
+  const groupIds = Array.from(groupRecordMap.keys());
   if (groupIds.length === 0) return [];
 
-  const [{ data: groupRows, error: grpErr }, { data: allMembers }] = await Promise.all([
-    sb
-      .from('party_groups')
-      .select('*')
-      .in('id', groupIds)
-      .order('created_at', { ascending: false }),
-    sb.from('party_group_members').select('group_id, user_id').in('group_id', groupIds),
-  ]);
-  if (grpErr || !groupRows) {
-    if (grpErr) logSupabaseError('fetchPartyGroups.groups', grpErr);
-    return [];
+  const { data: allMembers, error: allMemErr } = await sb
+    .from('party_group_members')
+    .select('group_id, user_id')
+    .in('group_id', groupIds);
+
+  if (allMemErr) {
+    logSupabaseError('fetchPartyGroups.allMembers', allMemErr);
   }
 
   const memberUserIds = Array.from(
-    new Set((allMembers || []).map((m) => String(m.user_id))),
+    new Set([
+      myUserId,
+      ...(allMembers || []).map((m) => String(m.user_id)).filter(Boolean),
+    ]),
   );
+
   const { data: profRows } = memberUserIds.length
     ? await sb.from('profiles').select('*').in('id', memberUserIds)
     : { data: [] };
@@ -1865,19 +2501,34 @@ export async function fetchPartyGroups(myUserId: string): Promise<PartyGroup[]> 
     (profRows || []).map((p) => [String(p.id), mapProfileRow(p as Record<string, unknown>)]),
   );
 
-  return groupRows.map((g) => {
-    const members = (allMembers || [])
-      .filter((m) => m.group_id === g.id)
-      .map((m) => profMap.get(String(m.user_id)))
-      .filter((p): p is UserProfile => Boolean(p));
-    return {
-      id: String(g.id),
-      name: String(g.name || 'Party'),
-      creatorId: String(g.creator_id),
-      members,
-      createdAt: String(g.created_at || new Date().toISOString()),
-    };
-  });
+  return Array.from(groupRecordMap.values())
+    .sort((a, b) =>
+      String(b.created_at || '').localeCompare(String(a.created_at || '')),
+    )
+    .map((g) => {
+      const gid = String(g.id);
+      const memberIdsForGroup = Array.from(
+        new Set(
+          (allMembers || [])
+            .filter((m) => String(m.group_id) === gid)
+            .map((m) => String(m.user_id)),
+        ),
+      );
+      if (!memberIdsForGroup.includes(myUserId)) {
+        memberIdsForGroup.unshift(myUserId);
+      }
+      const members = memberIdsForGroup
+        .map((uid) => profMap.get(uid))
+        .filter((p): p is UserProfile => Boolean(p));
+
+      return {
+        id: gid,
+        name: String(g.name || 'Party'),
+        creatorId: String(g.creator_id || ''),
+        members,
+        createdAt: String(g.created_at || new Date().toISOString()),
+      };
+    });
 }
 
 export async function createPartyGroup(
@@ -1900,7 +2551,7 @@ export async function createPartyGroup(
   const { data: groupRow, error: grpErr } = await sb
     .from('party_groups')
     .insert({ name: cleanName, creator_id: creatorId })
-    .select('*')
+    .select('id, name, creator_id, created_at')
     .single();
   if (grpErr || !groupRow) {
     const msg = logSupabaseError('createPartyGroup', grpErr || 'Unable to create party.');
@@ -1921,13 +2572,48 @@ export async function createPartyGroup(
     .select('*')
     .in('id', uniqueMembers);
 
+  const profMap = new Map(
+    (profRows || []).map((p) => [String(p.id), mapProfileRow(p as Record<string, unknown>)]),
+  );
+
   return {
     id: String(groupRow.id),
     name: String(groupRow.name),
     creatorId: String(groupRow.creator_id),
-    members: (profRows || []).map((p) => mapProfileRow(p as Record<string, unknown>)),
+    members: uniqueMembers
+      .map((uid) => profMap.get(uid))
+      .filter((p): p is UserProfile => Boolean(p)),
     createdAt: String(groupRow.created_at || new Date().toISOString()),
   };
+}
+
+export async function addPartyGroupMembers(
+  groupId: string,
+  memberIds: string[],
+): Promise<UserProfile[]> {
+  const sb = getSupabase();
+  if (!sb) throw new Error('Supabase not configured');
+
+  const uniqueIds = Array.from(new Set(memberIds.filter(Boolean)));
+  if (!groupId || uniqueIds.length === 0) return [];
+
+  const { error } = await sb
+    .from('party_group_members')
+    .upsert(
+      uniqueIds.map((uid) => ({ group_id: groupId, user_id: uid })),
+      { onConflict: 'group_id,user_id', ignoreDuplicates: true },
+    );
+  if (error) {
+    const msg = logSupabaseError('addPartyGroupMembers', error);
+    throw new Error(msg);
+  }
+
+  const { data: profRows } = await sb
+    .from('profiles')
+    .select('*')
+    .in('id', uniqueIds);
+
+  return (profRows || []).map((p) => mapProfileRow(p as Record<string, unknown>));
 }
 
 export async function leavePartyGroup(groupId: string, userId: string): Promise<void> {
@@ -1944,14 +2630,15 @@ export async function leavePartyGroup(groupId: string, userId: string): Promise<
 export async function fetchPartyMessages(groupId: string): Promise<PartyMessage[]> {
   const sb = getSupabase();
   if (!sb || !groupId) return [];
-  const nowIso = new Date().toISOString();
+  const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
   const { data, error } = await sb
     .from('party_messages')
-    .select('*')
+    .select(PARTY_MESSAGE_COLUMNS)
     .eq('group_id', groupId)
-    .gt('expires_at', nowIso)
+    .gte('created_at', cutoffIso)
     .order('created_at', { ascending: true });
+
   if (error) {
     logSupabaseError('fetchPartyMessages', error);
     return [];
@@ -1975,19 +2662,20 @@ export async function sendPartyMessage(params: {
     throw new Error(check.reason || 'Message blocked by child safety rules.');
   }
 
-  let finalMediaUrl = params.mediaUrl || null;
-  let storagePath: string | null = null;
+  let gifUrl: string | null = null;
+  let screenshotUrl: string | null = null;
 
   if (params.messageType === 'gif') {
-    if (!finalMediaUrl || !isAllowedSafeGifUrl(finalMediaUrl)) {
+    if (!params.mediaUrl || !isAllowedSafeGifUrl(params.mediaUrl)) {
       throw new Error('Only G/PG-rated GIPHY/Tenor GIFs are allowed.');
     }
+    gifUrl = params.mediaUrl;
   } else if (params.messageType === 'screenshot') {
     if (!params.screenshotDataUrl) {
       throw new Error('Screenshot must come from the built-in overlay capture.');
     }
     const blob = await (await fetch(params.screenshotDataUrl)).blob();
-    storagePath = `${params.senderId}/${Date.now()}.jpg`;
+    const storagePath = `${params.senderId}/${Date.now()}.jpg`;
     const { error: uploadErr } = await sb.storage
       .from('overlay-screenshots')
       .upload(storagePath, blob, { contentType: 'image/jpeg', upsert: false });
@@ -1996,36 +2684,45 @@ export async function sendPartyMessage(params: {
     const { data: signed } = await sb.storage
       .from('overlay-screenshots')
       .createSignedUrl(storagePath, 60 * 60 * 24);
-    finalMediaUrl = signed?.signedUrl || null;
-  } else {
-    finalMediaUrl = null;
+    screenshotUrl = signed?.signedUrl || null;
   }
 
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const { data, error } = await sb
     .from('party_messages')
     .insert({
       group_id: params.groupId,
       sender_id: params.senderId,
-      body: check.sanitizedText,
-      message_type: params.messageType,
-      media_url: finalMediaUrl,
-      storage_path: storagePath,
-      expires_at: expiresAt,
+      content: check.sanitizedText,
+      gif_url: gifUrl,
+      screenshot_url: screenshotUrl,
+      is_retracted: false,
     })
-    .select('*')
+    .select(PARTY_MESSAGE_COLUMNS)
     .single();
 
   if (error || !data) {
     const msg = logSupabaseError('sendPartyMessage', error || 'Message failed to send.');
     throw new Error(msg);
   }
-  return mapPartyMessageRow(data as Record<string, unknown>);
+
+  const savedMsg = mapPartyMessageRow(data as Record<string, unknown>);
+  void broadcastPartyMessage(savedMsg);
+  return savedMsg;
+}
+
+function extractOverlayScreenshotPath(url?: string): string | null {
+  if (!url) return null;
+  const marker = '/overlay-screenshots/';
+  const idx = url.indexOf(marker);
+  if (idx < 0) return null;
+  const rawPath = url.slice(idx + marker.length).split('?')[0];
+  return rawPath ? decodeURIComponent(rawPath) : null;
 }
 
 export async function retractPartyMessage(
   messageId: string,
-  storagePath?: string,
+  groupId?: string,
+  screenshotUrl?: string,
 ): Promise<PartyMessage | null> {
   const sb = getSupabase();
   if (!sb) return null;
@@ -2033,31 +2730,42 @@ export async function retractPartyMessage(
     .from('party_messages')
     .update({
       is_retracted: true,
-      body: '',
-      media_url: null,
-      storage_path: null,
+      content: '',
+      gif_url: null,
+      screenshot_url: null,
     })
     .eq('id', messageId)
-    .select('*')
+    .select(PARTY_MESSAGE_COLUMNS)
     .single();
+
   if (error) {
     logSupabaseError('retractPartyMessage', error);
     return null;
   }
+
+  const storagePath = extractOverlayScreenshotPath(screenshotUrl);
   if (storagePath) {
     sb.storage.from('overlay-screenshots').remove([storagePath]).catch(() => undefined);
   }
-  return data ? mapPartyMessageRow(data as Record<string, unknown>) : null;
+
+  const retractedMsg = data ? mapPartyMessageRow(data as Record<string, unknown>) : null;
+  if (retractedMsg) {
+    if (!retractedMsg.groupId && groupId) {
+      retractedMsg.groupId = groupId;
+    }
+    void broadcastPartyMessage(retractedMsg);
+  }
+  return retractedMsg;
 }
 
 export async function togglePartyReaction(
   messageId: string,
+  groupId: string,
   userId: string,
   emoji: string,
   currentReactions: Record<string, string[]>,
 ): Promise<Record<string, string[]>> {
   const sb = getSupabase();
-  if (!sb) return currentReactions;
   const existing = currentReactions[emoji] || [];
   const nextUsers = existing.includes(userId)
     ? existing.filter((id) => id !== userId)
@@ -2067,24 +2775,63 @@ export async function togglePartyReaction(
   if (nextUsers.length === 0) delete next[emoji];
   else next[emoji] = nextUsers;
 
-  const { error } = await sb
-    .from('party_messages')
-    .update({ reactions: next })
-    .eq('id', messageId);
-  if (error) logSupabaseError('togglePartyReaction', error);
+  if (!sb || !groupId) return next;
+
+  const entry = acquirePartyHubEntry(sb, groupId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'party-reaction',
+        payload: { messageId, groupId, reactions: next },
+      });
+    }
+  } catch (err) {
+    logSupabaseError(`togglePartyReaction:${entry.topic}`, err);
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupPartyHubEntryIfUnused(entry, sb);
+  }
+
   return next;
 }
 
 export function subscribeToPartyRoom(
   groupId: string,
-  channelName: string,
-  callbacks: {
-    onInsert?: (message: PartyMessage) => void;
-    onUpdate?: (message: PartyMessage) => void;
-  },
+  channelNameOrCallbacks: string | PartyRoomCallbacks,
+  maybeCallbacks?: PartyRoomCallbacks,
 ): () => void {
   const sb = getSupabase();
   if (!sb || !groupId) return () => {};
+
+  const callbacks =
+    typeof channelNameOrCallbacks === 'string'
+      ? maybeCallbacks || {}
+      : channelNameOrCallbacks;
+
+  const entry = acquirePartyHubEntry(sb, groupId);
+  entry.listeners.add(callbacks);
+
+  return () => {
+    entry.listeners.delete(callbacks);
+    cleanupPartyHubEntryIfUnused(entry, sb);
+  };
+}
+
+export function subscribeToUserPartiesRealtime(
+  currentUserId: string,
+  channelName: string,
+  onChanged: () => void,
+): () => void {
+  const sb = getSupabase();
+  if (!sb || !currentUserId) return () => {};
 
   let disposed = false;
   let activeChannel: ReturnType<SupabaseClient['channel']> | null = null;
@@ -2101,15 +2848,13 @@ export function subscribeToPartyRoom(
       .on(
         'postgres_changes',
         {
-          event: 'INSERT',
+          event: '*',
           schema: 'public',
-          table: 'party_messages',
-          filter: `group_id=eq.${groupId}`,
+          table: 'party_group_members',
+          filter: `user_id=eq.${currentUserId}`,
         },
-        (payload) => {
-          if (payload.new && !disposed) {
-            callbacks.onInsert?.(mapPartyMessageRow(payload.new as Record<string, unknown>));
-          }
+        () => {
+          if (!disposed) onChanged();
         },
       )
       .on(
@@ -2117,13 +2862,21 @@ export function subscribeToPartyRoom(
         {
           event: 'UPDATE',
           schema: 'public',
-          table: 'party_messages',
-          filter: `group_id=eq.${groupId}`,
+          table: 'party_groups',
         },
-        (payload) => {
-          if (payload.new && !disposed) {
-            callbacks.onUpdate?.(mapPartyMessageRow(payload.new as Record<string, unknown>));
-          }
+        () => {
+          if (!disposed) onChanged();
+        },
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'DELETE',
+          schema: 'public',
+          table: 'party_groups',
+        },
+        () => {
+          if (!disposed) onChanged();
         },
       )
       .subscribe((status, err) => {
@@ -2277,6 +3030,7 @@ export async function deleteOwnCloudAccount(): Promise<void> {
   const sb = getSupabase();
   if (!sb) return;
   const { error } = await sb.rpc('delete_own_account');
+  cachedAccessToken = null;
   if (error) {
     const msg = logSupabaseError('deleteOwnCloudAccount', error);
     await sb.auth.signOut().catch(() => undefined);

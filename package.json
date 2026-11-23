@@ -2,7 +2,7 @@
   "name": "aetherplay",
   "private": true,
   "version": "1.0.1",
-  "description": "AetherPlay PS4/PS5-inspired 3D Windows Game Launcher",
+  "description": "AetherPlay Next-Gen Windows PC Game Launcher",
   "author": "AetherPlay",
   "type": "module",
   "main": "electron/main.js",
