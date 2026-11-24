@@ -14,14 +14,14 @@ export interface GameCard2DProps {
   onLaunch: () => void;
 }
 
-const MAX_TILT_DEG = 16;
+const MAX_TILT_DEG = 9.5;
 const POINTER_TILT_SCALE = 1;
 
 function clampUnit(v: number): number {
   return Math.max(-1, Math.min(1, v));
 }
 
-export const GameCard2D: React.FC<GameCard2DProps> = ({
+const GameCard2DInner: React.FC<GameCard2DProps> = ({
   game,
   themeId,
   isSelected,
@@ -46,6 +46,7 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
   const ringRef = useRef<HTMLDivElement | null>(null);
   const sheenRef = useRef<HTMLDivElement | null>(null);
   const badgeLayerRef = useRef<HTMLDivElement | null>(null);
+  const coverLayerRef = useRef<HTMLDivElement | null>(null);
 
   const stickTargetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pointerTargetRef = useRef<{ x: number; y: number; active: boolean }>({
@@ -78,20 +79,25 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
       const rotX = -ny * MAX_TILT_DEG;
 
       if (tiltStageRef.current) {
-        tiltStageRef.current.style.transform = `perspective(900px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`;
+        tiltStageRef.current.style.transform = `perspective(1050px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`;
+      }
+      if (coverLayerRef.current) {
+        coverLayerRef.current.style.transform = elevated
+          ? `translate3d(${(-nx * 5.5).toFixed(2)}px, ${(-ny * 5.5).toFixed(2)}px, 0) scale3d(1.03, 1.03, 1)`
+          : 'translate3d(0, 0, 0) scale3d(1, 1, 1)';
       }
       if (sheenRef.current) {
-        sheenRef.current.style.transform = `translate3d(${(-nx * 26).toFixed(2)}%, ${(-ny * 26).toFixed(2)}%, 0)`;
-        sheenRef.current.style.opacity = elevated ? (mag * 0.78).toFixed(3) : '0';
+        sheenRef.current.style.transform = `translate3d(${(-nx * 24).toFixed(2)}%, ${(-ny * 24).toFixed(2)}%, 0)`;
+        sheenRef.current.style.opacity = elevated ? (mag * 0.72).toFixed(3) : '0';
       }
       if (ringRef.current) {
         ringRef.current.style.transform = elevated
-          ? `translate3d(0, 0, ${(8 + mag * 6).toFixed(2)}px)`
+          ? `translate3d(0, 0, ${(6 + mag * 5).toFixed(2)}px)`
           : 'translate3d(0, 0, 0px)';
       }
       if (badgeLayerRef.current) {
         badgeLayerRef.current.style.transform = elevated
-          ? `translate3d(${(nx * 4.5).toFixed(2)}px, ${(ny * 4.5).toFixed(2)}px, ${(22 + mag * 8).toFixed(2)}px)`
+          ? `translate3d(${(nx * 4).toFixed(2)}px, ${(ny * 4).toFixed(2)}px, ${(16 + mag * 6).toFixed(2)}px)`
           : 'translate3d(0, 0, 0px)';
       }
     },
@@ -266,7 +272,7 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
         className="relative w-full h-full"
         style={{
           transformStyle: 'preserve-3d',
-          transform: 'perspective(900px) rotateX(0deg) rotateY(0deg)',
+          transform: 'perspective(1050px) rotateX(0deg) rotateY(0deg)',
           willChange: canTilt ? 'transform' : undefined,
         }}
       >
@@ -305,17 +311,18 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
           />
 
           <div className="relative z-10 w-full h-full rounded-[22px] overflow-hidden bg-[#0B101B]">
-            {coverSrc && !imgFailed ? (
-              <img
-                src={coverSrc}
-                alt={game.title}
-                draggable={false}
-                referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
-                style={{ transform: coverTransform }}
-                className="w-full h-full object-cover aether-spring-transition"
-              />
-            ) : (
+            <div ref={coverLayerRef} className="w-full h-full">
+              {coverSrc && !imgFailed ? (
+                <img
+                  src={coverSrc}
+                  alt={game.title}
+                  draggable={false}
+                  referrerPolicy="no-referrer"
+                  onError={() => setImgFailed(true)}
+                  style={{ transform: coverTransform }}
+                  className="w-full h-full object-cover aether-spring-transition"
+                />
+              ) : (
               <div
                 className="w-full h-full flex flex-col items-center justify-center p-5 text-center relative overflow-hidden"
                 style={{
@@ -339,7 +346,8 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
                   {sourceLabel}
                 </span>
               </div>
-            )}
+              )}
+            </div>
 
             {canTilt && (
               <div
@@ -423,3 +431,5 @@ export const GameCard2D: React.FC<GameCard2DProps> = ({
     </div>
   );
 };
+
+export const GameCard2D = React.memo(GameCard2DInner);

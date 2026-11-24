@@ -37,6 +37,12 @@ import {
 } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import {
+  CONTROLLER_ACTIONS,
+  getControllerActionMeta,
+  getDefaultBindingsForProfile,
+  getPhysicalButtonLabel,
+} from '../utils/controllerMapping';
+import {
   getAutoStartEnabled,
   getEncryptedSecrets,
   isElectronRuntime,
@@ -303,9 +309,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     toggleLayout,
     gamepadConnected,
     gamepadName,
-    pulseNav,
     pulseTestDetailed,
     pairBluetoothController,
+    detectedProfile,
+    padButtonCount,
+    pressedPhysicalButtons,
+    effectiveBindings,
+    captureActionId,
+    captureConflict,
+    mappingError,
+    startButtonCapture,
+    cancelButtonCapture,
+    resolveMappingConflict,
+    clearMappingNotice,
+    restoreDefaultMappings,
+    setLiveMonitorEnabled,
   } = useController();
 
   const isStaff = Boolean(profile?.isDev || profile?.isAdmin);
@@ -415,14 +433,28 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     const idx = categories.findIndex((c) => c.id === category);
     const nextIdx = (idx + dir + categories.length) % categories.length;
     audioEngine.playNavigate();
-    pulseNav();
     setCategory(categories[nextIdx].id);
   };
+
+  useEffect(() => {
+    const active = isOpen && category === 'controller';
+    setLiveMonitorEnabled(active);
+    if (!active) {
+      cancelButtonCapture();
+    }
+    return () => {
+      setLiveMonitorEnabled(false);
+    };
+  }, [isOpen, category, setLiveMonitorEnabled, cancelButtonCapture]);
 
   useControllerScopeActions(
     'modal',
     {
       onBack: () => {
+        if (captureActionId) {
+          cancelButtonCapture();
+          return;
+        }
         if (confirmDelete) {
           if (!deletingAccount) {
             setConfirmDelete(false);
@@ -433,10 +465,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
         onClose();
       },
       onStart: () => {
-        if (!confirmDelete) onClose();
+        if (!confirmDelete && !captureActionId) onClose();
       },
-      onLb: () => cycleCategory(-1),
-      onRb: () => cycleCategory(1),
+      onLb: () => {
+        if (!captureActionId) cycleCategory(-1);
+      },
+      onRb: () => {
+        if (!captureActionId) cycleCategory(1);
+      },
     },
     isOpen,
   );
@@ -489,7 +525,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       welcomeAudioUrl: picked.mediaUrl,
       welcomeAudioName: picked.fileName,
     });
-    audioEngine.setWelcomeCustomAudio(picked.mediaUrl, true);
+    audioEngine.setWelcomeCustomAudio(picked.mediaUrl);
   };
 
   const handleSaveApiKeys = async (e: React.FormEvent) => {
@@ -620,7 +656,6 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   data-controller-default={active ? 'true' : undefined}
                   onClick={() => {
                     audioEngine.playNavigate();
-                    pulseNav();
                     setCategory(cat.id);
                   }}
                   className={`relative shrink-0 md:w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-left transition-all ${
@@ -1315,6 +1350,272 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     </p>
                   )}
                 </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-white">
+                          Custom Controller Button Mapping
+                        </p>
+                        <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 text-[11px] font-medium text-sky-200">
+                          {detectedProfile.label}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
+                          {detectedProfile.isStandardMapping
+                            ? 'Standard Input'
+                            : 'DirectInput / HID'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        Default shortcuts bind Start/Options to Settings and Share/View to Friends. Remap any button below — changes apply immediately across controller reconnects.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      data-controller-focusable="true"
+                      onClick={() => restoreDefaultMappings()}
+                      className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Restore Defaults</span>
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#06080D] border border-white/10 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-medium text-slate-300">
+                        Detected Physical Buttons ({padButtonCount})
+                      </span>
+                      <span className="text-slate-400">
+                        {gamepadConnected
+                          ? pressedPhysicalButtons.length > 0
+                            ? `Pressed: ${pressedPhysicalButtons
+                                .map((idx) => getPhysicalButtonLabel(idx, detectedProfile))
+                                .join(', ')}`
+                            : 'Press any button to inspect physical input'
+                          : 'Connect controller to test live physical inputs'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Array.from(
+                        {
+                          length: Math.max(
+                            Math.min(18, padButtonCount),
+                            pressedPhysicalButtons.reduce((m, v) => Math.max(m, v + 1), 0),
+                          ),
+                        },
+                        (_, idx) => {
+                          const pressed = pressedPhysicalButtons.includes(idx);
+                          return (
+                            <span
+                              key={idx}
+                              className={`px-2 py-1 rounded-lg border text-[10px] font-mono transition-colors ${
+                                pressed
+                                  ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                                  : 'bg-white/[0.03] border-white/10 text-slate-400'
+                              }`}
+                            >
+                              #{idx}: {getPhysicalButtonLabel(idx, detectedProfile)}
+                            </span>
+                          );
+                        },
+                      )}
+                    </div>
+                  </div>
+
+                  {captureActionId && (
+                    <div
+                      data-controller-trap="strict"
+                      className="p-4 rounded-xl bg-sky-500/15 border border-sky-400/45 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="text-xs font-semibold text-white">
+                          Waiting for controller input for{' '}
+                          <span className="text-sky-200">
+                            {getControllerActionMeta(captureActionId).label}
+                          </span>
+                          ...
+                        </p>
+                        <p className="text-[11px] text-sky-100/80">
+                          Press the desired physical button on your controller now (or Esc to cancel).
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playBack();
+                          cancelButtonCapture();
+                        }}
+                        className="h-8 px-3 rounded-lg bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-medium text-white transition-colors"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+
+                  {captureConflict && captureConflict.conflict.conflictingAction && (
+                    <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-400/45 space-y-3">
+                      <div className="space-y-1">
+                        <p className="text-xs font-semibold text-amber-100">
+                          Button Conflict Detected
+                        </p>
+                        <p className="text-xs text-amber-100/85 leading-relaxed">
+                          <span className="font-semibold text-white">
+                            {getPhysicalButtonLabel(
+                              captureConflict.buttonIndex,
+                              detectedProfile,
+                            )}
+                          </span>{' '}
+                          is already assigned to{' '}
+                          <span className="font-semibold text-white">
+                            {captureConflict.conflict.conflictingAction.label}
+                          </span>
+                          .
+                        </p>
+                        {!captureConflict.conflict.canReplaceWithoutSwap && (
+                          <p className="text-[11px] text-amber-200/80">
+                            Because {captureConflict.conflict.conflictingAction.label} is an essential navigation or control action, it cannot be left unassigned. Use Swap Bindings to keep both accessible.
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          data-controller-focusable="true"
+                          onClick={() => resolveMappingConflict('swap')}
+                          className="h-8 px-3.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
+                        >
+                          Swap Bindings
+                        </button>
+                        {captureConflict.conflict.canReplaceWithoutSwap && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            data-controller-focusable="true"
+                            onClick={() => resolveMappingConflict('replace')}
+                            className="h-8 px-3.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-medium text-amber-100 transition-colors"
+                          >
+                            Replace &amp; Clear Other
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          data-controller-focusable="true"
+                          onClick={() => resolveMappingConflict('cancel')}
+                          className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {mappingError && (
+                    <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-between gap-2 text-xs text-rose-200">
+                      <span>{mappingError}</span>
+                      <button
+                        type="button"
+                        onClick={clearMappingNotice}
+                        className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="space-y-4">
+                    {(['Navigation', 'Core Actions', 'Launcher Shortcuts'] as const).map(
+                      (groupName) => {
+                        const groupActions = CONTROLLER_ACTIONS.filter(
+                          (a) => a.category === groupName,
+                        );
+                        const defaults = getDefaultBindingsForProfile(
+                          detectedProfile.id,
+                          detectedProfile.isStandardMapping,
+                        );
+                        return (
+                          <div key={groupName} className="space-y-2">
+                            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                              {groupName}
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {groupActions.map((action) => {
+                                const boundIndex = effectiveBindings[action.id];
+                                const isListening = captureActionId === action.id;
+                                const isCustomized = boundIndex !== defaults[action.id];
+                                return (
+                                  <div
+                                    key={action.id}
+                                    className={`flex items-center justify-between gap-3 p-3 rounded-xl border transition-colors ${
+                                      isListening
+                                        ? 'bg-sky-500/15 border-sky-400/50'
+                                        : 'bg-[#06080D] border-white/10'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-1.5">
+                                        <p className="text-xs font-medium text-white truncate">
+                                          {action.label}
+                                        </p>
+                                        {action.essential && (
+                                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-semibold uppercase tracking-wide text-slate-300 shrink-0">
+                                            Required
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                                        {action.description}
+                                      </p>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span
+                                        className={`px-2 py-1 rounded-lg border text-[11px] font-mono ${
+                                          boundIndex === null
+                                            ? 'bg-white/5 border-white/10 text-slate-500'
+                                            : isCustomized
+                                              ? 'bg-sky-500/20 border-sky-400/40 text-sky-100'
+                                              : 'bg-white/10 border-white/15 text-slate-200'
+                                        }`}
+                                      >
+                                        {getPhysicalButtonLabel(boundIndex, detectedProfile)}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        data-focusable="true"
+                                        data-controller-focusable="true"
+                                        onClick={() => {
+                                          if (isListening) {
+                                            audioEngine.playBack();
+                                            cancelButtonCapture();
+                                          } else {
+                                            audioEngine.playSelect();
+                                            startButtonCapture(action.id);
+                                          }
+                                        }}
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                                          isListening
+                                            ? 'bg-sky-500/30 border-sky-300 text-white'
+                                            : 'bg-white/10 hover:bg-white/15 border-white/15 text-white'
+                                        }`}
+                                      >
+                                        {isListening ? 'Listening...' : 'Remap'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      },
+                    )}
+                  </div>
+                </section>
               </div>
             )}
 
@@ -1811,7 +2112,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    High-FPS desktop game launcher featuring a controller-driven 2D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with 1080p60 screen sharing.
+                    High-FPS desktop game launcher featuring a controller-driven 2D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with 720p60 screen sharing.
                   </p>
                 </section>
 

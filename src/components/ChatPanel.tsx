@@ -65,6 +65,7 @@ import {
   SearchableGifPicker,
   SmartGifImage,
 } from './MediaPickers';
+import { ProfileEffectFrame } from './ProfileEffectFrame';
 import { useVoiceState } from './VoicePartyBar';
 
 interface ChatPanelProps {
@@ -1036,40 +1037,42 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const renderAvatarCircle = (u: UserProfile, sizeClass = 'w-8 h-8') => {
     const speaking = Boolean(voice.speakingMap[u.id]);
     return (
-      <div
-        className={`relative ${sizeClass} rounded-full overflow-hidden bg-[#06080D] shrink-0 flex items-center justify-center ${
-          speaking
-            ? 'ring-2 ring-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
-            : 'border border-white/20'
-        }`}
-      >
-        {u.avatarUrl ? (
-          u.avatarIsVideo ? (
-            <video
-              src={u.avatarUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="w-full h-full object-cover"
-            />
+      <ProfileEffectFrame effect={u.profileEffect} className={sizeClass}>
+        <div
+          className={`relative w-full h-full rounded-full overflow-hidden bg-[#06080D] shrink-0 flex items-center justify-center ${
+            speaking
+              ? 'ring-2 ring-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+              : 'border border-white/20'
+          }`}
+        >
+          {u.avatarUrl ? (
+            u.avatarIsVideo ? (
+              <video
+                src={u.avatarUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <img
+                src={u.avatarUrl}
+                alt={u.username}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            )
           ) : (
-            <img
-              src={u.avatarUrl}
-              alt={u.username}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          )
-        ) : (
-          <span
-            className="w-full h-full flex items-center justify-center text-xs font-bold text-white"
-            style={{ backgroundColor: `${u.accentColor || '#3B82F6'}44` }}
-          >
-            {u.username.slice(0, 1).toUpperCase()}
-          </span>
-        )}
-      </div>
+            <span
+              className="w-full h-full flex items-center justify-center text-xs font-bold text-white"
+              style={{ backgroundColor: `${u.accentColor || '#3B82F6'}44` }}
+            >
+              {u.username.slice(0, 1).toUpperCase()}
+            </span>
+          )}
+        </div>
+      </ProfileEffectFrame>
     );
   };
 
@@ -1079,7 +1082,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         {!cloudReady && (
           <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/25 text-xs text-amber-200 leading-relaxed">
             {!isSupabaseConfigured()
-              ? 'Configure config.js to enable Aether Accounts'
+              ? 'Configure Supabase (.env) to enable Aether Accounts'
               : 'Sign in with an Aether Account to search players, add friends, and use 24-hour ephemeral chat.'}
           </div>
         )}

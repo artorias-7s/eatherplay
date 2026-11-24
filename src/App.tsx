@@ -23,6 +23,7 @@ import { GameOptionsModal } from './components/GameOptionsModal';
 import { LauncherStage } from './components/LauncherStage';
 import { NotificationHost } from './components/NotificationHost';
 import { OverlayWindow } from './components/OverlayWindow';
+import { ProfileEffectFrame } from './components/ProfileEffectFrame';
 import { ProfilePage } from './components/ProfilePage';
 import { SettingsSidebar, SettingsTab } from './components/SettingsSidebar';
 import { SteamStatusBadge } from './components/SteamStatusBadge';
@@ -42,6 +43,7 @@ import {
   LauncherSettings,
   PartyGroup,
   SteamSyncData,
+  SystemUpdaterState,
   UserProfile,
   VoiceCallInvite,
   WishlistItem,
@@ -116,6 +118,7 @@ export default function App() {
   const [scanningGames, setScanningGames] = useState(false);
   const [refreshingArt, setRefreshingArt] = useState(false);
   const [steamSync, setSteamSync] = useState<SteamSyncData | null>(null);
+  const [updaterState, setUpdaterState] = useState<SystemUpdaterState | null>(null);
   const [syncingSteam, setSyncingSteam] = useState(false);
   const [connectingSteam, setConnectingSteam] = useState(false);
   const [unreadByFriend, setUnreadByFriend] = useState<Record<string, number>>({});
@@ -141,13 +144,14 @@ export default function App() {
     gamepadName,
     layout,
     toggleLayout,
-    pulseNav,
     pulseNotification,
     setHapticsEnabled,
     setStandbyMode,
+    syncPersistedMappings,
   } = useController();
 
   useEffect(() => {
+    audioEngine.setStandaloneOverlayMode(isStandaloneOverlay);
     let mounted = true;
     let disposeSupabase: (() => void) | null = null;
 
@@ -183,6 +187,16 @@ export default function App() {
           setSteamSync(loaded.steamSync);
         }
         setHapticsEnabled(normalizedSettings.hapticsEnabled);
+        syncPersistedMappings(normalizedSettings.controllerMappings, (nextMappings) => {
+          setSettings((prev) => {
+            const updated: LauncherSettings = {
+              ...prev,
+              controllerMappings: nextMappings,
+            };
+            savePersistedState({ settings: updated }).catch(() => undefined);
+            return updated;
+          });
+        });
 
         audioEngine.setTheme(normalizedSettings.themeId);
         audioEngine.setMasterVolume(normalizedSettings.masterVolume);
@@ -199,7 +213,9 @@ export default function App() {
           normalizedSettings.customAudioUrl || normalizedSettings.customBgmUrl || '',
         );
         audioEngine.setWelcomeCustomAudio(normalizedSettings.welcomeAudioUrl || '');
-        audioEngine.unlockAndStart();
+        if (!isStandaloneOverlay) {
+          audioEngine.unlockAndStart();
+        }
         if (loaded.games.length > 0) {
           setSelectedId(loaded.games[0].id);
         }
@@ -295,7 +311,7 @@ export default function App() {
       mounted = false;
       disposeSupabase?.();
     };
-  }, [isStandaloneOverlay, setHapticsEnabled]);
+  }, [isStandaloneOverlay, setHapticsEnabled, syncPersistedMappings]);
 
   useEffect(() => {
     const sfxOn = settings.sfxEnabled ?? settings.soundEnabled ?? true;
@@ -761,10 +777,26 @@ export default function App() {
     api
       .getActiveGameState()
       .then((state) => {
-        setGameRunning(Boolean(state.running));
+        const running = Boolean(state.running);
+        setGameRunning(running);
         setActiveGameTitle(state.game?.title || null);
+        if (running) {
+          audioEngine.suspendForGame();
+        }
       })
       .catch(() => undefined);
+
+    if (api.getUpdaterState) {
+      api
+        .getUpdaterState()
+        .then((nextState) => setUpdaterState(nextState))
+        .catch(() => undefined);
+    }
+    const unsubUpdater = api.onUpdaterState
+      ? api.onUpdaterState((nextState) => {
+          setUpdaterState(nextState);
+        })
+      : undefined;
 
     const unsubGame = api.onGameStateChange((data) => {
       setGameRunning(data.running);
@@ -834,19 +866,20 @@ export default function App() {
     });
 
     const unsubOverlay = api.onOverlayToggled((open) => {
-      if (open) {
-        audioEngine.unlockAndStart();
-        audioEngine.playNotification();
+      if (isStandaloneOverlay) {
+        if (open) {
+          audioEngine.playNotification();
+        }
+        return;
       }
-      if (!isStandaloneOverlay) {
-        setOverlayOpen((prev) => (open ? prev : false));
-      }
+      setOverlayOpen((prev) => (open ? prev : false));
     });
 
     return () => {
       unsubGame();
       unsubArtwork();
       unsubOverlay();
+      unsubUpdater?.();
     };
   }, [isStandaloneOverlay]);
 
@@ -910,17 +943,18 @@ export default function App() {
   }, [selectedGame, steamSync?.gameTrophies]);
 
   const selectByIndex = useCallback(
-    (nextIndex: number) => {
-      if (sortedGames.length === 0) return;
+    (nextIndex: number): boolean => {
+      if (sortedGames.length === 0) return false;
       const clamped = Math.max(0, Math.min(sortedGames.length - 1, nextIndex));
       const target = sortedGames[clamped];
       if (target && target.id !== selectedId) {
         setSelectedId(target.id);
         audioEngine.playNavigate();
-        pulseNav();
+        return true;
       }
+      return false;
     },
-    [pulseNav, sortedGames, selectedId],
+    [sortedGames, selectedId],
   );
 
   const handleScanInstalledGames = useCallback(async () => {
@@ -1296,8 +1330,6 @@ export default function App() {
     if (!gameRunning) {
       return;
     }
-    audioEngine.unlockAndStart();
-    audioEngine.playNotification();
     if (window.electronAPI) {
       if (window.electronAPI.sendToggleOverlay) {
         window.electronAPI.sendToggleOverlay();
@@ -1305,9 +1337,38 @@ export default function App() {
         window.electronAPI.toggleOverlay();
       }
     } else {
-      setOverlayOpen((o) => !o);
+      setOverlayOpen((o) => {
+        if (!o) audioEngine.playNotification();
+        return !o;
+      });
     }
   }, [gameRunning]);
+
+  const handleCheckSystemUpdate = useCallback(async () => {
+    if (!window.electronAPI?.checkForSystemUpdate) {
+      pushNotification(
+        'Updater Unavailable',
+        'System update checks run inside the Windows Electron desktop app.',
+        'safety',
+      );
+      return;
+    }
+    try {
+      const next = await window.electronAPI.checkForSystemUpdate();
+      setUpdaterState(next);
+    } catch (err) {
+      pushNotification(
+        'Update Check Failed',
+        err instanceof Error ? err.message : 'Unable to check for updates.',
+        'safety',
+      );
+    }
+  }, [pushNotification]);
+
+  const handleRestartAndInstall = useCallback(async () => {
+    if (!window.electronAPI?.restartAndInstallUpdate) return;
+    await window.electronAPI.restartAndInstallUpdate();
+  }, []);
 
   const handleSaveSelectedGameSteamAppId = useCallback(
     (steamAppId: string) => {
@@ -2048,33 +2109,39 @@ export default function App() {
             onClick={() => handleOpenOwnProfile('overview')}
             className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
           >
-            {activeProfile.avatarUrl ? (
-              activeProfile.avatarIsVideo ? (
-                <video
-                  ref={headerAvatarVideoRef}
-                  src={activeProfile.avatarUrl}
-                  autoPlay={!gameRunning}
-                  loop
-                  muted
-                  playsInline
-                  className="w-6 h-6 rounded-full object-cover"
-                />
+            <ProfileEffectFrame
+              effect={activeProfile.profileEffect}
+              paused={gameRunning}
+              className="w-6 h-6"
+            >
+              {activeProfile.avatarUrl ? (
+                activeProfile.avatarIsVideo ? (
+                  <video
+                    ref={headerAvatarVideoRef}
+                    src={activeProfile.avatarUrl}
+                    autoPlay={!gameRunning}
+                    loop
+                    muted
+                    playsInline
+                    className="w-6 h-6 rounded-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={activeProfile.avatarUrl}
+                    alt={activeProfile.username}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-full object-cover"
+                  />
+                )
               ) : (
-                <img
-                  src={activeProfile.avatarUrl}
-                  alt={activeProfile.username}
-                  referrerPolicy="no-referrer"
-                  className="w-6 h-6 rounded-full object-cover"
-                />
-              )
-            ) : (
-              <span
-                className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
-                style={{ backgroundColor: `${activeProfile.accentColor}55` }}
-              >
-                {activeProfile.username.slice(0, 1).toUpperCase()}
-              </span>
-            )}
+                <span
+                  className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
+                  style={{ backgroundColor: `${activeProfile.accentColor}55` }}
+                >
+                  {activeProfile.username.slice(0, 1).toUpperCase()}
+                </span>
+              )}
+            </ProfileEffectFrame>
             <span className="max-w-24 truncate">{activeProfile.username}</span>
             <span className="hidden sm:inline font-mono text-slate-300">
               {activeProfile.tagCode}
@@ -2242,9 +2309,12 @@ export default function App() {
         profile={activeProfile}
         settings={settings}
         steamSync={steamSync}
+        updaterState={updaterState}
         scanningGames={scanningGames}
         syncingSteam={syncingSteam}
         connectingSteam={connectingSteam}
+        onCheckSystemUpdate={handleCheckSystemUpdate}
+        onRestartAndInstall={handleRestartAndInstall}
         onScanInstalledGames={handleScanInstalledGames}
         onConnectSteam={handleConnectSteamGuided}
         onSyncSteamProfile={handleSyncSteamProfile}
@@ -2300,7 +2370,7 @@ export default function App() {
         onScanInstalled={handleScanInstalledGames}
         onSelectLibraryGame={(gameId) => {
           setSelectedId(gameId);
-          pulseNav();
+          audioEngine.playNavigate();
         }}
       />
 

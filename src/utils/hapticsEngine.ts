@@ -194,6 +194,27 @@ class HapticsEngine {
     return 'Standard Gamepad';
   }
 
+  private deduplicateHidDevices(devices: WebHidDeviceLike[]): WebHidDeviceLike[] {
+    const byKey = new Map<string, WebHidDeviceLike>();
+    for (const dev of devices) {
+      if (!SUPPORTED_HID_VENDORS.has(dev.vendorId) || !isGamepadCollection(dev)) {
+        continue;
+      }
+      const key = `${dev.vendorId}:${dev.productId}:${dev.productName || ''}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, dev);
+        continue;
+      }
+      const existingHasBt = hasOutputReport(existing, 0x31) || hasOutputReport(existing, 0x11);
+      const nextHasBt = hasOutputReport(dev, 0x31) || hasOutputReport(dev, 0x11);
+      if (nextHasBt && !existingHasBt) {
+        byKey.set(key, dev);
+      }
+    }
+    return Array.from(byKey.values());
+  }
+
   private async refreshAuthorizedHidDevices(): Promise<WebHidDeviceLike[]> {
     const hid = getHidManager();
     if (!hid) {
@@ -213,9 +234,7 @@ class HapticsEngine {
 
     try {
       const devices = await hid.getDevices();
-      const filtered = devices.filter(
-        (d) => SUPPORTED_HID_VENDORS.has(d.vendorId) && isGamepadCollection(d),
-      );
+      const filtered = this.deduplicateHidDevices(devices);
       this.hidDevices = filtered;
       return filtered;
     } catch {
@@ -450,26 +469,10 @@ class HapticsEngine {
             strongMagnitude: clampUnit(strongMagnitude),
           })
           .catch(() => {
-            if (isCompatHidId || !actuator) {
+            if (isCompatHidId) {
               void this.triggerLayer2HidFallback(durationMs, weakMagnitude, strongMagnitude);
             }
           });
-
-        if (
-          Array.isArray(actuator.effects) &&
-          actuator.effects.includes('trigger-rumble')
-        ) {
-          actuator
-            .playEffect('trigger-rumble', {
-              startDelay: 0,
-              duration: durationMs,
-              weakMagnitude: clampUnit(weakMagnitude * 0.28),
-              strongMagnitude: clampUnit(strongMagnitude * 0.28),
-              leftTrigger: clampUnit(strongMagnitude * 0.25),
-              rightTrigger: clampUnit(weakMagnitude * 0.25),
-            })
-            .catch(() => undefined);
-        }
         break;
       }
 
@@ -499,12 +502,9 @@ class HapticsEngine {
       return false;
     }
 
-    let anySent = false;
-    for (const dev of devices) {
-      const sent = await this.sendHidPulse(dev, durationMs, weakMagnitude, strongMagnitude);
-      if (sent) anySent = true;
-    }
-    return anySent;
+    const target =
+      devices.find((d) => hasOutputReport(d, 0x31) || hasOutputReport(d, 0x11)) || devices[0];
+    return this.sendHidPulse(target, durationMs, weakMagnitude, strongMagnitude);
   }
 
   private hasBluetoothHidDevice(): boolean {
@@ -520,17 +520,23 @@ class HapticsEngine {
   ): boolean {
     if (!this.enabled || typeof navigator === 'undefined') return false;
 
+    if (this.hasBluetoothHidDevice()) {
+      void this.triggerLayer2HidFallback(durationMs, weakMagnitude, strongMagnitude);
+      return true;
+    }
+
     const { fired } = this.triggerLayer1GamepadApi(
       durationMs,
       weakMagnitude,
       strongMagnitude,
     );
 
-    if (!fired || this.hasBluetoothHidDevice()) {
+    if (!fired && this.hidDevices.length > 0) {
       void this.triggerLayer2HidFallback(durationMs, weakMagnitude, strongMagnitude);
+      return true;
     }
 
-    return fired || this.hidDevices.length > 0;
+    return fired;
   }
 
   async triggerRumbleAsync(
@@ -542,33 +548,37 @@ class HapticsEngine {
       return { fired: false, transport: 'disabled' };
     }
 
-    const { fired: layer1Fired, hasBluetoothCompatPad } = this.triggerLayer1GamepadApi(
+    const devices =
+      this.hidDevices.length > 0
+        ? this.hidDevices
+        : await this.refreshAuthorizedHidDevices();
+
+    const btTarget = devices.find(
+      (d) => hasOutputReport(d, 0x31) || hasOutputReport(d, 0x11),
+    );
+    if (btTarget) {
+      const sent = await this.sendHidPulse(btTarget, durationMs, weakMagnitude, strongMagnitude);
+      if (sent) {
+        return { fired: true, transport: 'Bluetooth WebHID' };
+      }
+    }
+
+    const { fired: layer1Fired } = this.triggerLayer1GamepadApi(
       durationMs,
       weakMagnitude,
       strongMagnitude,
     );
-
-    let layer2Fired = false;
-    if (!layer1Fired || hasBluetoothCompatPad || this.hasBluetoothHidDevice()) {
-      const devices =
-        this.hidDevices.length > 0
-          ? this.hidDevices
-          : await this.refreshAuthorizedHidDevices();
-      const targets = layer1Fired
-        ? devices.filter((d) => hasOutputReport(d, 0x31) || hasOutputReport(d, 0x11))
-        : devices;
-      for (const dev of targets) {
-        const sent = await this.sendHidPulse(dev, durationMs, weakMagnitude, strongMagnitude);
-        if (sent) layer2Fired = true;
-      }
-    }
-
-    if (layer2Fired) {
-      return { fired: true, transport: 'Bluetooth WebHID' };
-    }
     if (layer1Fired) {
       return { fired: true, transport: 'Gamepad Vibration Actuator' };
     }
+
+    if (devices.length > 0) {
+      const sent = await this.sendHidPulse(devices[0], durationMs, weakMagnitude, strongMagnitude);
+      if (sent) {
+        return { fired: true, transport: 'Bluetooth WebHID' };
+      }
+    }
+
     return { fired: false, transport: 'none' };
   }
 
@@ -579,7 +589,7 @@ class HapticsEngine {
   ) {
     if (!this.enabled) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    if (now - this.lastMicroPulseAt < 22) return;
+    if (now - this.lastMicroPulseAt < 75) return;
     this.lastMicroPulseAt = now;
     this.triggerRumble(durationMs, weakMagnitude, strongMagnitude);
   }

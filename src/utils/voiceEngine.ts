@@ -623,6 +623,7 @@ class VoiceEngine {
         if (track.readyState === 'live') {
           const sender = pc.addTrack(track, this.screenStream);
           runtime.screenSenders.push(sender);
+          this.tuneScreenVideoSender(pc, sender, track);
         }
       }
     }
@@ -777,6 +778,63 @@ class VoiceEngine {
     });
   }
 
+  private tuneScreenVideoSender(
+    pc: RTCPeerConnection,
+    sender: RTCRtpSender,
+    track: MediaStreamTrack,
+  ) {
+    if (track.kind !== 'video') return;
+    try {
+      if ('contentHint' in track) {
+        track.contentHint = 'motion';
+      }
+    } catch {
+    }
+
+    try {
+      const caps = RTCRtpReceiver.getCapabilities?.('video');
+      if (caps?.codecs?.length) {
+        const preferred = caps.codecs.filter((c) =>
+          /video\/(vp8|h264)/i.test(c.mimeType),
+        );
+        const others = caps.codecs.filter(
+          (c) => !/video\/(vp8|h264)/i.test(c.mimeType),
+        );
+        if (preferred.length > 0) {
+          const transceiver = pc
+            .getTransceivers()
+            .find((t) => t.sender === sender);
+          if (transceiver && typeof transceiver.setCodecPreferences === 'function') {
+            transceiver.setCodecPreferences([...preferred, ...others]);
+          }
+        }
+      }
+    } catch {
+    }
+
+    try {
+      const params = sender.getParameters();
+      const encodings =
+        Array.isArray(params.encodings) && params.encodings.length > 0
+          ? params.encodings
+          : [{}];
+      encodings[0] = {
+        ...encodings[0],
+        maxBitrate: 4_500_000,
+        maxFramerate: 60,
+        priority: 'high',
+      };
+      sender
+        .setParameters({
+          ...params,
+          degradationPreference: 'maintain-framerate',
+          encodings,
+        })
+        .catch(() => undefined);
+    } catch {
+    }
+  }
+
   private async captureDesktopMediaStream(
     sourceId?: string,
     includeAudio = true,
@@ -792,8 +850,8 @@ class VoiceEngine {
         mandatory: {
           chromeMediaSource: 'desktop',
           chromeMediaSourceId: sourceId,
-          maxWidth: 1920,
-          maxHeight: 1080,
+          maxWidth: 1280,
+          maxHeight: 720,
           maxFrameRate: 60,
         },
       } as unknown as MediaTrackConstraints;
@@ -827,8 +885,8 @@ class VoiceEngine {
 
     return await navigator.mediaDevices.getDisplayMedia({
       video: {
-        width: { ideal: 1920, max: 1920 },
-        height: { ideal: 1080, max: 1080 },
+        width: { ideal: 1280, max: 1280 },
+        height: { ideal: 720, max: 720 },
         frameRate: { ideal: 60, max: 60 },
       },
       audio: includeAudio,
@@ -881,6 +939,7 @@ class VoiceEngine {
       for (const track of stream.getTracks()) {
         const sender = runtime.pc.addTrack(track, stream);
         runtime.screenSenders.push(sender);
+        this.tuneScreenVideoSender(runtime.pc, sender, track);
       }
       this.renegotiatePeer(peerId);
     }

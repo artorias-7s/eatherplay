@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="AetherPlay.App.Views.SettingsDrawerView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:themes="using:AetherPlay.Core.Themes"
+    xmlns:views="using:AetherPlay.App.Views">
+
+    <Grid>
+        <!-- Backdrop scrim -->
+        <Border Background="#9904060C" Tapped="OnBackdropTapped" />
+
+        <!-- Frosted Right Slide Drawer -->
+        <Border
+            x:Name="DrawerSurface"
+            Width="740"
+            HorizontalAlignment="Right"
+            Background="#E60B101C"
+            BorderBrush="#2AFFFFFF"
+            BorderThickness="1,0,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="206" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left Category Sidebar -->
+                <Border
+                    Grid.Column="0"
+                    Padding="18,24"
+                    Background="#55060810"
+                    BorderBrush="#1AFFFFFF"
+                    BorderThickness="0,0,1,0">
+                    <StackPanel Spacing="6">
+                        <TextBlock Margin="8,0,0,12" FontSize="19" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Settings" />
+
+                        <Button Tag="General" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="General" />
+                        <Button Tag="Appearance" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="Appearance &amp; Themes" />
+                        <Button Tag="Display" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="Display" />
+                        <Button Tag="Overlay" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="Control Center Overlay" />
+                        <Button Tag="Audio" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="Audio &amp; Music" />
+                        <Button Tag="Controller" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="Controller &amp; Mapping" />
+                        <Button Tag="AccountKeys" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="API Keys &amp; Steam" />
+                        <Button Tag="Updates" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="System Update" />
+                        <Button Tag="About" Click="OnTabClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Style="{StaticResource AetherPillButtonStyle}" Content="About AetherPlay" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Right Content Pane -->
+                <Grid Grid.Column="1" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0" Padding="24,22,24,0">
+                        <TextBlock x:Name="ActiveSectionTitle" FontSize="20" FontWeight="SemiBold" Foreground="#F8FAFC" Text="General" />
+                        <Button HorizontalAlignment="Right" Click="OnCloseClicked" Style="{StaticResource AetherCircleIconButtonStyle}">
+                            <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="13" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+
+                    <ScrollViewer Grid.Row="1" Padding="24,4,24,28">
+                        <StackPanel Spacing="18">
+                            <!-- GENERAL -->
+                            <StackPanel x:Name="GeneralPanel" Spacing="14">
+                                <ToggleSwitch x:Name="AutoStartToggle" Header="Launch AetherPlay on Windows startup" Toggled="OnGeneralToggled" />
+                                <ToggleSwitch x:Name="DndToggle" Header="Do Not Disturb (Silence Friend Notifications)" Toggled="OnGeneralToggled" />
+                                <Border Padding="16" Background="#14FFFFFF" BorderBrush="#20FFFFFF" BorderThickness="1" CornerRadius="16">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" Text="PC Game Auto-Discovery" />
+                                        <TextBlock FontSize="12" Foreground="#94A3B8" Text="Scan Steam, Epic Games, and Windows Registry installs." />
+                                        <Button Click="OnScanPcGamesClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Scan Installed Games" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- APPEARANCE -->
+                            <StackPanel x:Name="AppearancePanel" Spacing="16" Visibility="Collapsed">
+                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Console Generation Themes" />
+                                <ItemsControl x:Name="ThemesItems">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapGrid Orientation="Horizontal" ItemWidth="228" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="themes:ConsoleThemeDefinition">
+                                            <Button
+                                                Width="216"
+                                                Margin="0,0,10,10"
+                                                Padding="12"
+                                                HorizontalContentAlignment="Left"
+                                                Background="#14FFFFFF"
+                                                BorderBrush="#26FFFFFF"
+                                                BorderThickness="1"
+                                                CornerRadius="14"
+                                                Click="OnThemeCardClicked"
+                                                Tag="{x:Bind Id}">
+                                                <StackPanel Spacing="6">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <Ellipse Width="14" Height="14" Fill="{x:Bind AccentHex, Converter={StaticResource HexToBrush}}" />
+                                                        <Ellipse Width="14" Height="14" Fill="{x:Bind SecondaryHex, Converter={StaticResource HexToBrush}}" />
+                                                        <TextBlock FontSize="10" VerticalAlignment="Center" Foreground="#94A3B8" Text="{x:Bind Generation}" />
+                                                    </StackPanel>
+                                                    <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="#F8FAFC" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock FontSize="11" Foreground="#94A3B8" Text="{x:Bind Subtitle}" TextWrapping="Wrap" MaxLines="2" />
+                                                </StackPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Background Visual Mode" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Tag="Theme" Click="OnBgModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Theme Ambient" />
+                                    <Button Tag="DynamicGame" Click="OnBgModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Dynamic Game Art" />
+                                    <Button Tag="CustomImage" Click="OnBgModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Custom Image" />
+                                    <Button Tag="CustomVideo" Click="OnBgModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Custom Video" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button Click="OnPickBgImageClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Choose Background Image" />
+                                    <Button Click="OnPickBgVideoClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Choose Looping Video" />
+                                </StackPanel>
+                            </StackPanel>
+
+                            <!-- DISPLAY -->
+                            <StackPanel x:Name="DisplayPanel" Spacing="14" Visibility="Collapsed">
+                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Window Mode" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Tag="Borderless" Click="OnDisplayModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Borderless" />
+                                    <Button Tag="Fullscreen" Click="OnDisplayModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Fullscreen" />
+                                    <Button Tag="Windowed" Click="OnDisplayModeClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Windowed" />
+                                </StackPanel>
+                                <ComboBox x:Name="ResolutionCombo" Header="Target Resolution" Width="220" SelectionChanged="OnResolutionChanged" />
+                                <ToggleSwitch x:Name="VsyncToggle" Header="VSync &amp; Frame Pacing" Toggled="OnDisplayToggled" />
+                                <ToggleSwitch x:Name="HwAccelToggle" Header="Hardware Composition Acceleration" Toggled="OnDisplayToggled" />
+                            </StackPanel>
+
+                            <!-- OVERLAY -->
+                            <StackPanel x:Name="OverlayPanel" Spacing="14" Visibility="Collapsed">
+                                <TextBlock FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" Text="In-Game Control Center Position" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Tag="Bottom" Click="OnOverlayPosClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Bottom Dock" />
+                                    <Button Tag="Top" Click="OnOverlayPosClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Top Dock" />
+                                    <Button Tag="Side" Click="OnOverlayPosClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Side Dock" />
+                                </StackPanel>
+                                <Slider x:Name="OverlayOpacitySlider" Header="Glass Opacity" Minimum="35" Maximum="98" ValueChanged="OnOverlaySliderChanged" />
+                                <Slider x:Name="OverlayBlurSlider" Header="Backdrop Blur (px)" Minimum="0" Maximum="48" ValueChanged="OnOverlaySliderChanged" />
+                            </StackPanel>
+
+                            <!-- AUDIO -->
+                            <StackPanel x:Name="AudioPanel" Spacing="14" Visibility="Collapsed">
+                                <ToggleSwitch x:Name="MasterSoundToggle" Header="Launcher Audio Enabled" Toggled="OnAudioToggled" />
+                                <ToggleSwitch x:Name="SfxToggle" Header="Navigation &amp; Launch Sound Effects" Toggled="OnAudioToggled" />
+                                <ToggleSwitch x:Name="MusicToggle" Header="Screen-Aware Background Music" Toggled="OnAudioToggled" />
+                                <Slider x:Name="MasterVolumeSlider" Header="Master Volume (%)" Minimum="0" Maximum="100" ValueChanged="OnAudioSliderChanged" />
+                                <Slider x:Name="SfxVolumeSlider" Header="SFX Volume (%)" Minimum="0" Maximum="100" ValueChanged="OnAudioSliderChanged" />
+                                <Slider x:Name="MusicVolumeSlider" Header="Music Volume (%)" Minimum="0" Maximum="100" ValueChanged="OnAudioSliderChanged" />
+
+                                <Border Padding="14" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="16">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock FontSize="13" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Custom Screen Music Tracks" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Click="OnPickMenuAudioClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Choose Main Menu Music" />
+                                            <Button Click="OnClearMenuAudioClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Clear Menu Music" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="MenuAudioFileText" FontSize="11" Foreground="#94A3B8" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Click="OnPickWelcomeAudioClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Choose Welcome Music" />
+                                            <Button Click="OnClearWelcomeAudioClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Clear Welcome Music" />
+                                        </StackPanel>
+                                        <TextBlock x:Name="WelcomeAudioFileText" FontSize="11" Foreground="#94A3B8" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- CONTROLLER -->
+                            <StackPanel x:Name="ControllerPanel" Spacing="14" Visibility="Collapsed">
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <ToggleSwitch x:Name="HapticsToggle" Header="Controller Vibration (Only on actual nav changes)" Toggled="OnHapticsToggled" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <Button Click="OnTestHapticsClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Test Vibration" />
+                                    <Button Click="OnOpenControllerGuideClicked" Style="{StaticResource AetherPillButtonStyle}" Content="View Controller Shortcut Guide" />
+                                </StackPanel>
+                                <views:ControllerMappingView x:Name="MappingView" />
+                            </StackPanel>
+
+                            <!-- API KEYS & STEAM -->
+                            <StackPanel x:Name="AccountKeysPanel" Spacing="12" Visibility="Collapsed">
+                                <TextBlock FontSize="13" Foreground="#94A3B8" Text="API keys are encrypted locally using Windows DPAPI (ProtectedData)." TextWrapping="Wrap" />
+                                <TextBox x:Name="SteamIdBox" Header="SteamID64" PlaceholderText="76561198000000000" Style="{StaticResource AetherGlassInputStyle}" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Click="OnAutoDetectSteamClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Auto-Detect SteamID" />
+                                    <Button Click="OnSyncSteamClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Sync Steam Trophies" />
+                                </StackPanel>
+                                <PasswordBox x:Name="SteamGridKeyBox" Header="SteamGridDB API Key" Style="{StaticResource AetherGlassPasswordStyle}" />
+                                <PasswordBox x:Name="SteamWebKeyBox" Header="Steam Web API Key" Style="{StaticResource AetherGlassPasswordStyle}" />
+                                <Button Click="OnSaveKeysClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Save Encrypted Keys" />
+                            </StackPanel>
+
+                            <!-- UPDATES -->
+                            <StackPanel x:Name="UpdatesPanel" Spacing="14" Visibility="Collapsed">
+                                <Border Padding="16" Background="#14FFFFFF" BorderBrush="#22FFFFFF" BorderThickness="1" CornerRadius="16">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock x:Name="VersionText" FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" />
+                                        <TextBlock x:Name="UpdateStatusText" FontSize="13" Foreground="#94A3B8" TextWrapping="Wrap" />
+                                        <ProgressBar
+                                            x:Name="UpdateProgressBar"
+                                            Minimum="0"
+                                            Maximum="100"
+                                            Visibility="Collapsed" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button Click="OnCheckUpdatesClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Check for System Update" />
+                                            <Button x:Name="DownloadUpdateBtn" Click="OnDownloadUpdateClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Download Update" Visibility="Collapsed" />
+                                            <Button x:Name="InstallUpdateBtn" Click="OnInstallUpdateClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Install &amp; Restart" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- ABOUT -->
+                            <StackPanel x:Name="AboutPanel" Spacing="10" Visibility="Collapsed">
+                                <TextBlock FontSize="18" FontWeight="SemiBold" Foreground="#F8FAFC" Text="AetherPlay Native Console Shell" />
+                                <TextBlock FontSize="13" Foreground="#CBD5E1" TextWrapping="Wrap" Text="Built natively on .NET 8 LTS, WinUI 3, Windows App SDK, Direct Composition animations, WASAPI audio, XInput/Windows.Gaming.Input/HidSharp controller pipelines, and SQLite + DPAPI local storage." />
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

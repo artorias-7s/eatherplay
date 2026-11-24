@@ -1,12 +1,14 @@
 import { createClient, Session, SupabaseClient } from '@supabase/supabase-js';
 import { APP_CONFIG, isSupabaseConfigured } from '../config';
-import type { EmailConfirmedSignalPayload } from './platformBridge';
+import { normalizeProfileEffect } from '../components/ProfileEffectFrame';
+import { readLocalMediaBytes, type EmailConfirmedSignalPayload } from './platformBridge';
 import {
   ChatMessage,
   ExeGame,
   FriendRecord,
   PartyGroup,
   PartyMessage,
+  ProfileEffectId,
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
@@ -41,7 +43,7 @@ function isUniqueViolationError(err: unknown): boolean {
 function createConfiguredClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) {
     console.error(
-      '[Supabase] Client unavailable: missing SUPABASE_URL or SUPABASE_ANON_KEY in src/config.js',
+      '[Supabase] Client unavailable: missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in environment',
     );
     return null;
   }
@@ -235,6 +237,7 @@ function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfil
     avatarIsVideo: Boolean(row.avatar_is_video),
     bannerUrl: String(row.banner_url || ''),
     accentColor: String(row.accent_color || '#3B82F6'),
+    profileEffect: normalizeProfileEffect(row.profile_effect),
     bio: String(row.bio || ''),
     discordUsername: String(row.discord_username || ''),
     steamId64: String(row.steam_id64 || ''),
@@ -283,6 +286,7 @@ export type CloudSignUpResult =
 
 export async function checkUsernameAvailability(
   rawUsername: string,
+  excludeUserId?: string,
 ): Promise<{ available: boolean; reason?: string }> {
   const cleanUsername = String(rawUsername || '').trim();
   if (cleanUsername.length < 2 || cleanUsername.length > 24) {
@@ -302,14 +306,17 @@ export async function checkUsernameAvailability(
 
   const sb = getSupabase();
   if (!sb) {
-    return { available: false, reason: 'Configure config.js to enable Aether Accounts.' };
+    return {
+      available: false,
+      reason: 'Configure Supabase environment variables to enable Aether Accounts.',
+    };
   }
 
-  const { data: ilikeMatches, error: ilikeErr } = await sb
-    .from('profiles')
-    .select('id')
-    .ilike('username', cleanUsername)
-    .limit(1);
+  let ilikeQuery = sb.from('profiles').select('id').ilike('username', cleanUsername);
+  if (excludeUserId) {
+    ilikeQuery = ilikeQuery.neq('id', excludeUserId);
+  }
+  const { data: ilikeMatches, error: ilikeErr } = await ilikeQuery.limit(1);
 
   if (!ilikeErr && Array.isArray(ilikeMatches) && ilikeMatches.length > 0) {
     return {
@@ -318,11 +325,23 @@ export async function checkUsernameAvailability(
     };
   }
 
-  const { data: rpcAvailable, error: rpcErr } = await sb.rpc('is_username_available', {
-    candidate_username: cleanUsername,
-  });
+  const rpcAttempt = excludeUserId
+    ? await sb.rpc('is_username_available', {
+        candidate_username: cleanUsername,
+        exclude_user_id: excludeUserId,
+      })
+    : await sb.rpc('is_username_available', {
+        candidate_username: cleanUsername,
+      });
 
-  if (!rpcErr && rpcAvailable === false) {
+  if (rpcAttempt.error && excludeUserId) {
+    const legacyRpc = await sb.rpc('is_username_available', {
+      candidate_username: cleanUsername,
+    });
+    if (!legacyRpc.error && legacyRpc.data === false) {
+      return { available: false, reason: 'That Gamertag is already taken — choose another' };
+    }
+  } else if (!rpcAttempt.error && rpcAttempt.data === false) {
     return {
       available: false,
       reason: 'That Gamertag is already taken — choose another',
@@ -337,7 +356,7 @@ export async function resendSignupVerificationEmail(
   emailRedirectTo?: string,
 ): Promise<void> {
   const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+  if (!sb) throw new Error('Configure Supabase environment variables to enable Aether Accounts.');
 
   const emailCheck = validateRealEmail(rawEmail);
   if (!emailCheck.valid) {
@@ -364,7 +383,7 @@ export async function signUpCloudAccount(params: {
   emailRedirectTo?: string;
 }): Promise<CloudSignUpResult> {
   const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+  if (!sb) throw new Error('Configure Supabase environment variables to enable Aether Accounts.');
 
   const emailCheck = validateRealEmail(params.email);
   if (!emailCheck.valid) {
@@ -473,7 +492,7 @@ export async function signInCloudAccount(
   options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
 ): Promise<{ profile: UserProfile; refreshToken?: string; session?: Session | null }> {
   const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+  if (!sb) throw new Error('Configure Supabase environment variables to enable Aether Accounts.');
 
   const { data: authData, error: authErr } = await sb.auth.signInWithPassword({
     email: email.trim().toLowerCase(),
@@ -572,7 +591,7 @@ export async function completeEmailConfirmationFromSignal(
   options?: { fallbackUsername?: string; fallbackTermsAcceptedAt?: string },
 ): Promise<{ profile: UserProfile; refreshToken?: string; session: Session | null }> {
   const sb = getSupabase();
-  if (!sb) throw new Error('Configure config.js to enable Aether Accounts.');
+  if (!sb) throw new Error('Configure Supabase environment variables to enable Aether Accounts.');
 
   if (signal.error) {
     throw new Error(
@@ -787,6 +806,7 @@ export async function updateCloudProfile(
     avatar_is_video: boolean;
     banner_url: string;
     accent_color: string;
+    profile_effect: ProfileEffectId;
     bio: string;
     discord_username: string;
     steam_id64: string;
@@ -805,9 +825,13 @@ export async function updateCloudProfile(
   if (!sb) throw new Error('Supabase not configured');
 
   if (patch.username !== undefined) {
-    const check = evaluateTextSafety(patch.username);
+    const clean = patch.username.trim();
+    if (clean.length < 2 || clean.length > 24) {
+      throw new Error('Gamertag must be between 2 and 24 characters.');
+    }
+    const check = evaluateTextSafety(clean);
     if (!check.allowed) throw new Error(check.reason);
-    patch.username = check.sanitizedText;
+    patch.username = check.sanitizedText.trim();
   }
   if (patch.bio !== undefined) {
     const check = evaluateTextSafety(patch.bio);
@@ -815,18 +839,42 @@ export async function updateCloudProfile(
     patch.bio = check.sanitizedText;
   }
 
-  const { data, error } = await sb
+  let { data, error } = await sb
     .from('profiles')
     .update({ ...patch, last_seen_at: new Date().toISOString() })
     .eq('id', userId)
     .select('*')
     .single();
 
+  if (
+    error &&
+    patch.profile_effect !== undefined &&
+    (error.code === 'PGRST204' || /profile_effect/i.test(error.message || ''))
+  ) {
+    const fallbackPatch = { ...patch };
+    delete fallbackPatch.profile_effect;
+    const retry = await sb
+      .from('profiles')
+      .update({ ...fallbackPatch, last_seen_at: new Date().toISOString() })
+      .eq('id', userId)
+      .select('*')
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
+
   if (error || !data) {
+    if (isUniqueViolationError(error)) {
+      throw new Error('That Gamertag is already taken — choose another.');
+    }
     const msg = logSupabaseError('profiles.update', error || 'Profile update failed');
     throw new Error(msg);
   }
-  return mapProfileRow(data);
+  const mapped = mapProfileRow(data);
+  if (patch.profile_effect !== undefined && !('profile_effect' in data)) {
+    mapped.profileEffect = patch.profile_effect;
+  }
+  return mapped;
 }
 
 export async function uploadProfileMediaToCloud(
@@ -836,7 +884,7 @@ export async function uploadProfileMediaToCloud(
   hintIsVideo = false,
 ): Promise<string> {
   const sb = getSupabase();
-  if (!sb) throw new Error('Supabase not configured');
+  if (!sb) throw new Error('Supabase is not configured in this build.');
   if (!userId || !localMediaUrl) {
     throw new Error('Missing user ID or media source.');
   }
@@ -844,18 +892,49 @@ export async function uploadProfileMediaToCloud(
     return localMediaUrl;
   }
 
-  const resp = await fetch(localMediaUrl);
-  if (!resp.ok) {
-    throw new Error('Unable to read selected media file for upload.');
-  }
-  const blob = await resp.blob();
-  const maxBytes = 15 * 1024 * 1024;
-  if (blob.size > maxBytes) {
-    throw new Error('Selected media exceeds the 15 MB cloud profile upload limit.');
+  const { data: sessionData } = await sb.auth.getSession();
+  if (!sessionData?.session?.user) {
+    throw new Error('Your Aether Account session expired. Please sign in again to upload media.');
   }
 
+  const maxBytes = 15 * 1024 * 1024;
+  let uploadPayload: Blob;
+  let detectedType = '';
+
   const lowerUrl = localMediaUrl.toLowerCase();
-  let contentType = blob.type || '';
+  if (localMediaUrl.startsWith('media://')) {
+    const ipcFile = await readLocalMediaBytes(localMediaUrl);
+    if (ipcFile && ipcFile.bytes && ipcFile.bytes.byteLength > 0) {
+      if (ipcFile.bytes.byteLength > maxBytes) {
+        throw new Error('Selected media exceeds the 15 MB cloud profile upload limit.');
+      }
+      detectedType = ipcFile.mimeType || '';
+      const copied = new Uint8Array(ipcFile.bytes.byteLength);
+      copied.set(ipcFile.bytes);
+      uploadPayload = new Blob([copied.buffer], {
+        type: detectedType || 'application/octet-stream',
+      });
+    } else {
+      throw new Error('Unable to read local media file via desktop bridge.');
+    }
+  } else {
+    let resp: Response;
+    try {
+      resp = await fetch(localMediaUrl);
+    } catch {
+      throw new Error('Unable to read selected media file for upload.');
+    }
+    if (!resp.ok) {
+      throw new Error('Unable to read selected media file for upload.');
+    }
+    uploadPayload = await resp.blob();
+    if (uploadPayload.size > maxBytes) {
+      throw new Error('Selected media exceeds the 15 MB cloud profile upload limit.');
+    }
+    detectedType = uploadPayload.type || '';
+  }
+
+  let contentType = detectedType;
   let ext = 'png';
   if (contentType.includes('mp4') || lowerUrl.endsWith('.mp4')) {
     contentType = 'video/mp4';
@@ -888,17 +967,27 @@ export async function uploadProfileMediaToCloud(
   const objectPath = `${userId}/${bucket}-${Date.now()}.${ext}`;
   const { error: uploadErr } = await sb.storage
     .from(bucket)
-    .upload(objectPath, blob, { contentType, upsert: true });
+    .upload(objectPath, uploadPayload, { contentType, upsert: true });
   if (uploadErr) {
-    const msg = logSupabaseError(`storage.upload(${bucket})`, uploadErr);
-    throw new Error(msg);
+    const rawMsg = logSupabaseError(`storage.upload(${bucket})`, uploadErr);
+    if (/bucket not found/i.test(rawMsg)) {
+      throw new Error(
+        `Supabase Storage bucket "${bucket}" does not exist. Run supabase/schema.sql to create it.`,
+      );
+    }
+    if (/row-level security|policy|unauthorized|jwt/i.test(rawMsg)) {
+      throw new Error(
+        'Cloud upload rejected by storage permissions. Sign out and back in, then retry.',
+      );
+    }
+    throw new Error(rawMsg);
   }
 
   const { data } = sb.storage.from(bucket).getPublicUrl(objectPath);
   if (!data?.publicUrl) {
     throw new Error('Uploaded file URL could not be resolved.');
   }
-  return data.publicUrl;
+  return `${data.publicUrl}?v=${Date.now()}`;
 }
 
 export type ProfilesRealtimeCallbacks =

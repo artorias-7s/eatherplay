@@ -1,4 +1,7 @@
 import {
+  sanitizePersistedControllerMappings,
+} from './controllerMapping';
+import {
   ArtworkFetchResult,
   DEFAULT_LAUNCHER_SETTINGS,
   DownloadItem,
@@ -54,6 +57,9 @@ interface ElectronBridge {
     previousUrl?: string,
   ) => Promise<{ mediaUrl: string; fileName: string; isVideo: boolean } | null>;
   deleteMediaUrl: (mediaUrl: string) => Promise<boolean>;
+  readMediaForUpload?: (
+    mediaUrl: string,
+  ) => Promise<{ bytes: Uint8Array; mimeType: string; fileName: string }>;
   pickExeFile: () => Promise<{
     exePath: string;
     title: string;
@@ -303,6 +309,9 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
             ...DEFAULT_LAUNCHER_SETTINGS.overlay,
             ...(raw?.settings?.overlay || {}),
           },
+          controllerMappings: sanitizePersistedControllerMappings(
+            raw?.settings?.controllerMappings,
+          ),
         },
         wishlist: Array.isArray(raw?.wishlist) ? raw.wishlist : [],
         pinnedGameIds: Array.isArray(raw?.pinnedGameIds) ? raw.pinnedGameIds : [],
@@ -345,6 +354,9 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
           ...DEFAULT_LAUNCHER_SETTINGS.overlay,
           ...(parsed?.settings?.overlay || {}),
         },
+        controllerMappings: sanitizePersistedControllerMappings(
+          parsed?.settings?.controllerMappings,
+        ),
       },
       wishlist: Array.isArray(parsed?.wishlist) ? parsed.wishlist : [],
       pinnedGameIds: Array.isArray(parsed?.pinnedGameIds) ? parsed.pinnedGameIds : [],
@@ -447,6 +459,15 @@ export async function pickLocalMediaFile(
     };
     input.click();
   });
+}
+
+export async function readLocalMediaBytes(
+  mediaUrl: string,
+): Promise<{ bytes: Uint8Array; mimeType: string; fileName: string } | null> {
+  if (mediaUrl.startsWith('media://') && window.electronAPI?.readMediaForUpload) {
+    return window.electronAPI.readMediaForUpload(mediaUrl);
+  }
+  return null;
 }
 
 export async function triggerNativeToast(

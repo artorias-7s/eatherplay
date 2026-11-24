@@ -17,7 +17,7 @@ interface TrackMetrics {
   stride: number;
 }
 
-export const LauncherStage: React.FC<LauncherStageProps> = ({
+const LauncherStageInner: React.FC<LauncherStageProps> = ({
   games,
   themeId,
   selectedIndex,
@@ -153,3 +153,5 @@ export const LauncherStage: React.FC<LauncherStageProps> = ({
     </div>
   );
 };
+
+export const LauncherStage = React.memo(LauncherStageInner);

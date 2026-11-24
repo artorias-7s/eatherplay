@@ -1,3 +1,5 @@
+import type { PersistedControllerMappings } from '../utils/controllerMapping';
+
 export type ThemeId =
   | 'aether-white-gold'
   | 'aether-midnight-black'
@@ -62,6 +64,15 @@ export interface PublicSteamSummary {
   totalCount: number;
 }
 
+export type ProfileEffectId =
+  | 'none'
+  | 'neon-pulse'
+  | 'cosmic-aurora'
+  | 'crimson-ember'
+  | 'holo-prism'
+  | 'cyber-grid'
+  | 'golden-halo';
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -71,6 +82,7 @@ export interface UserProfile {
   avatarIsVideo: boolean;
   bannerUrl: string;
   accentColor: string;
+  profileEffect?: ProfileEffectId;
   bio: string;
   discordUsername: string;
   steamId64: string;
@@ -265,6 +277,7 @@ export interface LauncherSettings {
   welcomeAudioUrl: string;
   welcomeAudioName: string;
   hapticsEnabled: boolean;
+  controllerMappings?: PersistedControllerMappings;
   doNotDisturb: boolean;
   display: DisplaySettings;
   overlay: OverlaySettings;
@@ -293,6 +306,7 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   welcomeAudioUrl: '',
   welcomeAudioName: '',
   hapticsEnabled: true,
+  controllerMappings: {},
   doNotDisturb: false,
   autoStartOnBoot: false,
   display: {

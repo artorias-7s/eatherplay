@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="AetherPlay.App.Views.OverlayWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:AetherPlay.App.Controls"
+    Title="AetherPlay Control Center">
+
+    <Grid Background="#C8070B14" Padding="24" RowSpacing="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0">
+            <StackPanel Orientation="Horizontal" Spacing="12">
+                <Border
+                    Padding="10,4"
+                    Background="#28F5C451"
+                    BorderBrush="#77F5C451"
+                    BorderThickness="1"
+                    CornerRadius="999">
+                    <TextBlock FontSize="11" FontWeight="Bold" Foreground="#FDE68A" Text="AETHERPLAY OVERLAY" />
+                </Border>
+                <TextBlock x:Name="ActiveGameText" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Foreground="#F8FAFC" />
+            </StackPanel>
+
+            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="12">
+                <TextBlock x:Name="ClockText" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Foreground="#CBD5E1" />
+                <Button Click="OnToggleMusicClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Toggle Music" />
+                <Button Click="OnCloseClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Close Overlay" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Control Center Module Strip -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8">
+            <Button Tag="FriendsChat" Click="OnModuleClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Friends &amp; Chat" />
+            <Button Tag="Screenshot" Click="OnModuleClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Screenshot Capture" />
+            <Button Tag="Navigator" Click="OnModuleClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Web Navigator" />
+            <Button Tag="Downloads" Click="OnModuleClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Downloads" />
+            <Button Tag="GameTrophies" Click="OnModuleClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Game &amp; Trophies" />
+        </StackPanel>
+
+        <!-- Active Module Body -->
+        <Border
+            Grid.Row="2"
+            Padding="22"
+            Background="#990D1322"
+            BorderBrush="#24FFFFFF"
+            BorderThickness="1"
+            CornerRadius="20">
+            <Grid>
+                <StackPanel x:Name="FriendsModulePanel" Spacing="10">
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" Text="In-Game Friends &amp; Voice Lounge" />
+                    <TextBlock FontSize="13" Foreground="#94A3B8" Text="Real-time voice party, WebRTC screen share, and 24h ephemeral direct chats connect in Stage 4." TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel x:Name="ScreenshotModulePanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Instant Frame Capture" />
+                    <TextBlock x:Name="ScreenshotStatusText" FontSize="13" Foreground="#94A3B8" TextWrapping="Wrap" />
+                    <Button Click="OnCaptureScreenshotClicked" Style="{StaticResource AetherPillButtonStyle}" Content="Capture Screen Now" />
+                </StackPanel>
+
+                <StackPanel x:Name="NavigatorModulePanel" Spacing="12" Visibility="Collapsed">
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Quick Web Navigator" />
+                    <TextBlock FontSize="13" Foreground="#94A3B8" Text="Launch guides, wikis, or walkthrough links safely without minimizing fullscreen borderless games." TextWrapping="Wrap" />
+                </StackPanel>
+
+                <StackPanel x:Name="DownloadsModulePanel" Spacing="10" Visibility="Collapsed">
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Active Downloads &amp; Updates" />
+                    <TextBlock FontSize="13" Foreground="#94A3B8" Text="All launcher assets and builds are up to date." />
+                </StackPanel>
+
+                <StackPanel x:Name="TrophiesModulePanel" Spacing="10" Visibility="Collapsed">
+                    <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#F8FAFC" Text="Session Game &amp; Trophies" />
+                    <TextBlock FontSize="13" Foreground="#94A3B8" Text="Achievement progress syncs automatically when Steam Web API is linked." />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <controls:ControllerPromptBarControl Grid.Row="3" ActiveScope="overlay" IsControllerConnected="True" />
+    </Grid>
+</Window>

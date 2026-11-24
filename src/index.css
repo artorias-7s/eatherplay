@@ -122,22 +122,19 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
   transition:
     transform 380ms cubic-bezier(0.16, 1, 0.3, 1),
     opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform, opacity;
 }
 
 .aether-opacity-transition {
   transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity;
 }
 
 .aether-hero-layer {
-  transition: opacity 450ms cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity;
+  transition: opacity 850ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes aether-hero-kenburns {
   0% {
-    transform: scale3d(1.04, 1.04, 1);
+    transform: scale3d(1.035, 1.035, 1);
   }
   100% {
     transform: scale3d(1, 1, 1);
@@ -146,7 +143,6 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 
 .aether-hero-kenburns {
   animation: aether-hero-kenburns 1600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform;
 }
 
 .aether-hero-kenburns-paused {
@@ -167,7 +163,102 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 
 .aether-stagger-reveal {
   animation: aether-stagger-reveal 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: transform, opacity;
+}
+
+@keyframes aether-effect-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes aether-effect-breathe {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.98);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+.aether-effect-ring {
+  position: absolute;
+  inset: -2.5px;
+  border-radius: 9999px;
+  padding: 2px;
+  pointer-events: none;
+  z-index: 5;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  animation: aether-effect-spin 5.5s linear infinite;
+}
+
+.aether-effect-aura {
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 1;
+  filter: blur(5px);
+  animation: aether-effect-breathe 3.2s ease-in-out infinite;
+}
+
+.aether-effect-neon-pulse {
+  background: conic-gradient(from 0deg, #38bdf8, #6366f1, #22d3ee, #38bdf8);
+}
+.aether-effect-aura-neon-pulse {
+  background: radial-gradient(circle, rgba(56, 189, 248, 0.52), transparent 72%);
+}
+
+.aether-effect-cosmic-aurora {
+  background: conic-gradient(from 40deg, #34d399, #38bdf8, #a78bfa, #34d399);
+}
+.aether-effect-aura-cosmic-aurora {
+  background: radial-gradient(circle, rgba(167, 139, 250, 0.48), rgba(52, 211, 153, 0.25), transparent 72%);
+}
+
+.aether-effect-crimson-ember {
+  background: conic-gradient(from 20deg, #fb7185, #f97316, #facc15, #fb7185);
+}
+.aether-effect-aura-crimson-ember {
+  background: radial-gradient(circle, rgba(249, 115, 22, 0.54), transparent 72%);
+}
+
+.aether-effect-holo-prism {
+  background: conic-gradient(from 90deg, #f472b6, #a78bfa, #38bdf8, #4ade80, #facc15, #f472b6);
+}
+.aether-effect-aura-holo-prism {
+  background: radial-gradient(circle, rgba(244, 114, 182, 0.46), rgba(56, 189, 248, 0.3), transparent 74%);
+}
+
+.aether-effect-cyber-grid {
+  background: conic-gradient(from 120deg, #e879f9, #22d3ee, #f43f5e, #e879f9);
+}
+.aether-effect-aura-cyber-grid {
+  background: radial-gradient(circle, rgba(232, 121, 249, 0.5), rgba(34, 211, 238, 0.26), transparent 72%);
+}
+
+.aether-effect-golden-halo {
+  background: conic-gradient(from 0deg, #fef08a, #f59e0b, #fde68a, #f59e0b);
+}
+.aether-effect-aura-golden-halo {
+  background: radial-gradient(circle, rgba(245, 158, 11, 0.55), transparent 72%);
+}
+
+[data-effect-paused="true"] .aether-effect-ring,
+[data-effect-paused="true"] .aether-effect-aura {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -180,7 +271,9 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 
   .aether-sheen-once,
   .aether-hero-kenburns,
-  .aether-stagger-reveal {
+  .aether-stagger-reveal,
+  .aether-effect-ring,
+  .aether-effect-aura {
     animation: none !important;
   }
 }
@@ -199,7 +292,9 @@ html[data-game-standby="true"] .bg-black\/80 {
 }
 
 html[data-game-standby="true"] .aether-sheen-once,
-html[data-game-standby="true"] .aether-hero-kenburns {
+html[data-game-standby="true"] .aether-hero-kenburns,
+html[data-game-standby="true"] .aether-effect-ring,
+html[data-game-standby="true"] .aether-effect-aura {
   animation: none !important;
   transform: scale3d(1, 1, 1);
 }

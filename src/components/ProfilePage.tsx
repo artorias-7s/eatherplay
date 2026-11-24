@@ -20,6 +20,7 @@ import { useController, useControllerScopeActions } from '../context/ControllerC
 import {
   ExeGame,
   LauncherSettings,
+  ProfileEffectId,
   SteamGameTrophySummary,
   SteamSyncData,
   SteamTrophyReport,
@@ -36,6 +37,7 @@ import { evaluateTextSafety } from '../utils/safetyModeration';
 import {
   LivePresenceSnapshot,
   applyLivePresenceToProfile,
+  checkUsernameAvailability,
   fetchUserPinnedGames,
   fetchUserProfileById,
   fetchUserWishlist,
@@ -46,6 +48,11 @@ import {
   uploadProfileMediaToCloud,
 } from '../utils/supabaseClient';
 import { ControllerGlyph } from './ControllerGlyph';
+import {
+  PROFILE_EFFECT_OPTIONS,
+  ProfileEffectFrame,
+  normalizeProfileEffect,
+} from './ProfileEffectFrame';
 import { SteamStatusBadge } from './SteamStatusBadge';
 
 interface ProfilePageProps {
@@ -121,11 +128,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const isViewingFriend = Boolean(viewedUserId && viewedUserId !== profile.id);
 
   const [tab, setTab] = useState<'overview' | 'wishlist' | 'trophies'>('overview');
+  const [editingUsername, setEditingUsername] = useState(profile.username);
   const [editingBio, setEditingBio] = useState(profile.bio);
   const [editingDiscord, setEditingDiscord] = useState(profile.discordUsername);
   const [editingSteamId, setEditingSteamId] = useState(
     profile.steamId64 || settings.steamId64 || '',
   );
+  const [editingEffect, setEditingEffect] = useState<ProfileEffectId>(() =>
+    normalizeProfileEffect(profile.profileEffect),
+  );
+  const [savingDetails, setSavingDetails] = useState(false);
   const [wishlistInput, setWishlistInput] = useState('');
   const [trophyAppId, setTrophyAppId] = useState('');
   const [trophyReport, setTrophyReport] = useState<SteamTrophyReport | null>(null);
@@ -150,7 +162,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   });
   const autoSyncedOnOpenRef = useRef(false);
 
-  const { layout, pulseNav } = useController();
+  const { layout } = useController();
   const syncing = syncingSteam || localSyncing;
 
   useEffect(() => {
@@ -163,7 +175,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const cycleProfileTab = (dir: -1 | 1) => {
     const idx = profileTabs.indexOf(tab);
     const nextIdx = (idx + dir + profileTabs.length) % profileTabs.length;
-    pulseNav();
     setTab(profileTabs[nextIdx]);
   };
 
@@ -397,9 +408,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
     if (isViewingFriend) return;
 
+    setEditingUsername(profile.username);
     setEditingBio(profile.bio);
     setEditingDiscord(profile.discordUsername);
     setEditingSteamId(profile.steamId64 || settings.steamId64 || '');
+    setEditingEffect(normalizeProfileEffect(profile.profileEffect));
     setStatusError(null);
     setStatusNotice(null);
 
@@ -424,7 +437,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     isViewingFriend,
     profile.bio,
     profile.discordUsername,
+    profile.profileEffect,
     profile.steamId64,
+    profile.username,
     resolveCredentials,
     runFullSteamSync,
     selectedSyncedGame,
@@ -505,6 +520,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             ? `Cloud avatar upload failed: ${err.message}`
             : 'Unable to upload avatar to Supabase Storage.',
         );
+        return;
       } finally {
         setUploadingMedia(null);
       }
@@ -541,6 +557,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             ? `Cloud banner upload failed: ${err.message}`
             : 'Unable to upload banner to Supabase Storage.',
         );
+        return;
       } finally {
         setUploadingMedia(null);
       }
@@ -572,8 +589,22 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   const handleSaveDetails = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingDetails) return;
     setStatusError(null);
     setStatusNotice(null);
+
+    const rawUsername = editingUsername.trim();
+    if (rawUsername.length < 2 || rawUsername.length > 24) {
+      setStatusError('Gamertag must be between 2 and 24 characters.');
+      return;
+    }
+
+    const usernameCheck = evaluateTextSafety(rawUsername);
+    if (!usernameCheck.allowed) {
+      setStatusError(usernameCheck.reason || 'Gamertag blocked by safety policy.');
+      return;
+    }
+    const cleanUsername = usernameCheck.sanitizedText.trim();
 
     const bioCheck = evaluateTextSafety(editingBio);
     if (!bioCheck.allowed) {
@@ -582,29 +613,55 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
 
     const cleanSteamId = editingSteamId.trim();
-    const updated: UserProfile = {
-      ...profile,
-      bio: bioCheck.sanitizedText,
-      discordUsername: editingDiscord.trim(),
-      steamId64: cleanSteamId,
-    };
+    const nextEffect = normalizeProfileEffect(editingEffect);
 
-    if (profile.isCloudAccount) {
-      try {
-        await updateCloudProfile(profile.id, {
+    setSavingDetails(true);
+    try {
+      if (
+        profile.isCloudAccount &&
+        cleanUsername.toLowerCase() !== profile.username.trim().toLowerCase()
+      ) {
+        const avail = await checkUsernameAvailability(cleanUsername, profile.id);
+        if (!avail.available) {
+          setStatusError(avail.reason || 'That Gamertag is already taken — choose another.');
+          return;
+        }
+      }
+
+      const updated: UserProfile = {
+        ...profile,
+        username: cleanUsername,
+        bio: bioCheck.sanitizedText,
+        discordUsername: editingDiscord.trim(),
+        steamId64: cleanSteamId,
+        profileEffect: nextEffect,
+      };
+
+      if (profile.isCloudAccount) {
+        const cloudUpdated = await updateCloudProfile(profile.id, {
+          username: updated.username,
           bio: updated.bio,
           discord_username: updated.discordUsername,
           steam_id64: updated.steamId64,
           accent_color: updated.accentColor,
+          profile_effect: nextEffect,
         });
-      } catch (err) {
-        setStatusError(err instanceof Error ? err.message : 'Unable to save profile.');
-        return;
+        onUpdateProfile({
+          ...updated,
+          ...cloudUpdated,
+          profileEffect: nextEffect,
+          email: updated.email || cloudUpdated.email,
+        });
+      } else {
+        onUpdateProfile(updated);
       }
-    }
 
-    onUpdateProfile(updated);
-    setStatusNotice('Profile customization saved.');
+      setStatusNotice('Profile customization saved.');
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Unable to save profile.');
+    } finally {
+      setSavingDetails(false);
+    }
   };
 
   const handleAddManualWishlist = async (e: React.FormEvent) => {
@@ -778,55 +835,59 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           <div className="absolute bottom-4 left-6 right-6 z-20 flex items-end justify-between gap-4">
             <div className="flex items-end gap-4 min-w-0">
               <div className="relative shrink-0">
-                {isViewingFriend ? (
-                  <button
-                    type="button"
-                    data-focusable="true"
-                    disabled={!displayProfile.avatarUrl}
-                    onClick={() => {
-                      if (displayProfile.avatarUrl) setAvatarLightboxOpen(true);
-                    }}
-                    title={
-                      displayProfile.avatarUrl
-                        ? 'Expand full uncropped avatar'
-                        : displayProfile.username
-                    }
-                    className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-white/25 bg-[#06080D] shrink-0 group cursor-pointer disabled:cursor-default"
-                  >
-                    {displayProfile.avatarUrl ? (
-                      displayProfile.avatarIsVideo ? (
-                        <video
-                          src={displayProfile.avatarUrl}
-                          autoPlay={!gameRunning}
-                          loop
-                          muted
-                          playsInline
-                          className="w-full h-full object-cover"
-                        />
+                <ProfileEffectFrame
+                  effect={isViewingFriend ? displayProfile.profileEffect : editingEffect}
+                  paused={gameRunning}
+                  className="w-20 h-20"
+                >
+                  {isViewingFriend ? (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      disabled={!displayProfile.avatarUrl}
+                      onClick={() => {
+                        if (displayProfile.avatarUrl) setAvatarLightboxOpen(true);
+                      }}
+                      title={
+                        displayProfile.avatarUrl
+                          ? 'Expand full uncropped avatar'
+                          : displayProfile.username
+                      }
+                      className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-white/25 bg-[#06080D] shrink-0 group cursor-pointer disabled:cursor-default"
+                    >
+                      {displayProfile.avatarUrl ? (
+                        displayProfile.avatarIsVideo ? (
+                          <video
+                            src={displayProfile.avatarUrl}
+                            autoPlay={!gameRunning}
+                            loop
+                            muted
+                            playsInline
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={displayProfile.avatarUrl}
+                            alt={displayProfile.username}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        )
                       ) : (
-                        <img
-                          src={displayProfile.avatarUrl}
-                          alt={displayProfile.username}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      )
-                    ) : (
-                      <div
-                        className="w-full h-full flex items-center justify-center font-display text-2xl font-bold text-white"
-                        style={{ backgroundColor: `${displayProfile.accentColor}38` }}
-                      >
-                        {displayProfile.username.slice(0, 1).toUpperCase()}
-                      </div>
-                    )}
-                    {displayProfile.avatarUrl && (
-                      <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                        <Expand className="w-5 h-5 text-white" />
-                      </span>
-                    )}
-                  </button>
-                ) : (
-                  <>
+                        <div
+                          className="w-full h-full flex items-center justify-center font-display text-2xl font-bold text-white"
+                          style={{ backgroundColor: `${displayProfile.accentColor}38` }}
+                        >
+                          {displayProfile.username.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      {displayProfile.avatarUrl && (
+                        <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                          <Expand className="w-5 h-5 text-white" />
+                        </span>
+                      )}
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       data-focusable="true"
@@ -865,19 +926,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         <Camera className="w-5 h-5 text-white" />
                       </span>
                     </button>
-                    {displayProfile.avatarUrl && (
-                      <button
-                        type="button"
-                        data-focusable="true"
-                        onClick={() => setAvatarLightboxOpen(true)}
-                        title="View full uncropped avatar"
-                        aria-label="View full uncropped avatar"
-                        className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-[#0B0F18] hover:bg-white/20 border border-white/25 text-white flex items-center justify-center shadow-lg"
-                      >
-                        <Expand className="w-3 h-3" />
-                      </button>
-                    )}
-                  </>
+                  )}
+                </ProfileEffectFrame>
+                {!isViewingFriend && displayProfile.avatarUrl && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => setAvatarLightboxOpen(true)}
+                    title="View full uncropped avatar"
+                    aria-label="View full uncropped avatar"
+                    className="absolute -bottom-1 -right-1 z-20 w-6 h-6 rounded-full bg-[#0B0F18] hover:bg-white/20 border border-white/25 text-white flex items-center justify-center shadow-lg"
+                  >
+                    <Expand className="w-3 h-3" />
+                  </button>
                 )}
               </div>
 
@@ -1168,6 +1229,27 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               ) : (
                 <form onSubmit={handleSaveDetails} className="lg:col-span-5 space-y-4">
                   <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="prof-gamertag" className="block text-xs text-slate-300">
+                        Gamertag
+                      </label>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {profile.tagCode}
+                      </span>
+                    </div>
+                    <input
+                      id="prof-gamertag"
+                      type="text"
+                      minLength={2}
+                      maxLength={24}
+                      value={editingUsername}
+                      onChange={(e) => setEditingUsername(e.target.value)}
+                      placeholder="Enter your Gamertag..."
+                      className="w-full bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
                     <label htmlFor="prof-bio" className="block text-xs text-slate-300">
                       Bio / Status
                     </label>
@@ -1232,12 +1314,47 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     </div>
                   </div>
 
+                  <div className="space-y-2">
+                    <span className="block text-xs text-slate-300">Profile Effect</span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {PROFILE_EFFECT_OPTIONS.map((opt) => {
+                        const active = editingEffect === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => {
+                              setEditingEffect(opt.id);
+                              onUpdateProfile({ ...profile, profileEffect: opt.id });
+                            }}
+                            className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left transition-colors ${
+                              active
+                                ? 'bg-white/15 border-white/50 text-white'
+                                : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="w-4 h-4 rounded-full shrink-0 border border-white/25"
+                              style={{ background: opt.swatch }}
+                            />
+                            <span className="text-[11px] font-medium truncate">
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <button
                     type="submit"
                     data-focusable="true"
-                    className="w-full py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
+                    disabled={savingDetails}
+                    className="w-full py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#06080D]"
                   >
-                    Save Profile Customization
+                    {savingDetails ? 'Saving Customization...' : 'Save Profile Customization'}
                   </button>
                 </form>
               )}

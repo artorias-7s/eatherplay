@@ -8,6 +8,10 @@ let wantVisible = false;
 
 function applyTopMostOverlayState(win) {
   if (!win || win.isDestroyed()) return;
+  try {
+    win.webContents.setBackgroundThrottling(false);
+  } catch {
+  }
   const primary = screen.getPrimaryDisplay();
   const { x, y, width, height } = primary.bounds;
   win.setBounds({ x, y, width, height });
@@ -62,6 +66,10 @@ function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
     } else if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow.setIgnoreMouseEvents(true);
       overlayWindow.hide();
+      try {
+        overlayWindow.webContents.setBackgroundThrottling(true);
+      } catch {
+      }
     }
   });
 
@@ -85,6 +93,7 @@ function hideOverlay() {
       overlayWindow.setIgnoreMouseEvents(true);
       overlayWindow.setAlwaysOnTop(false);
       overlayWindow.hide();
+      overlayWindow.webContents.setBackgroundThrottling(true);
     } catch {
     }
   }

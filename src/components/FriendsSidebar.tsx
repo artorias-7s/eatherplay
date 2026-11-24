@@ -61,6 +61,7 @@ import {
   togglePartyReaction,
 } from '../utils/supabaseClient';
 import { ControllerGlyph } from './ControllerGlyph';
+import { ProfileEffectFrame } from './ProfileEffectFrame';
 import {
   SearchableEmojiPicker,
   SearchableGifPicker,
@@ -352,7 +353,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
   const onClearUnreadRef = useRef(onClearUnread);
   onClearUnreadRef.current = onClearUnread;
 
-  const { layout, pulseNav } = useController();
+  const { layout } = useController();
   const voice = useVoiceState();
   const cloudConfigured = isSupabaseConfigured();
   const cloudReady = cloudConfigured && currentUser.isCloudAccount;
@@ -697,7 +698,6 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     const idx = FRIENDS_TABS.findIndex((t) => t.id === tab);
     const nextIdx = (idx + dir + FRIENDS_TABS.length) % FRIENDS_TABS.length;
     audioEngine.playNavigate();
-    pulseNav();
     setSelectedFriend(null);
     setSelectedParty(null);
     setTab(FRIENDS_TABS[nextIdx].id);
@@ -1134,40 +1134,42 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
   const renderAvatarCircle = (user: UserProfile, sizeClass = 'w-10 h-10') => {
     const speaking = Boolean(voice.speakingMap[user.id]);
     return (
-      <div
-        className={`relative ${sizeClass} rounded-full overflow-hidden bg-[#06080D] shrink-0 flex items-center justify-center transition-all ${
-          speaking
-            ? 'ring-2 ring-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.85)]'
-            : 'border border-white/20'
-        }`}
-      >
-        {user.avatarUrl ? (
-          user.avatarIsVideo ? (
-            <video
-              src={user.avatarUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="w-full h-full object-cover"
-            />
+      <ProfileEffectFrame effect={user.profileEffect} className={sizeClass}>
+        <div
+          className={`relative w-full h-full rounded-full overflow-hidden bg-[#06080D] shrink-0 flex items-center justify-center transition-all ${
+            speaking
+              ? 'ring-2 ring-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.85)]'
+              : 'border border-white/20'
+          }`}
+        >
+          {user.avatarUrl ? (
+            user.avatarIsVideo ? (
+              <video
+                src={user.avatarUrl}
+                autoPlay
+                loop
+                muted
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <img
+                src={user.avatarUrl}
+                alt={user.username}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            )
           ) : (
-            <img
-              src={user.avatarUrl}
-              alt={user.username}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          )
-        ) : (
-          <span
-            className="w-full h-full flex items-center justify-center text-sm font-bold text-white"
-            style={{ backgroundColor: `${user.accentColor || '#3B82F6'}44` }}
-          >
-            {user.username.slice(0, 1).toUpperCase()}
-          </span>
-        )}
-      </div>
+            <span
+              className="w-full h-full flex items-center justify-center text-sm font-bold text-white"
+              style={{ backgroundColor: `${user.accentColor || '#3B82F6'}44` }}
+            >
+              {user.username.slice(0, 1).toUpperCase()}
+            </span>
+          )}
+        </div>
+      </ProfileEffectFrame>
     );
   };
 
@@ -1308,7 +1310,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto launcher-scroll p-5 flex flex-col gap-4">
           {!cloudConfigured && (
             <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs text-amber-200 leading-relaxed">
-              Configure config.js to enable Aether Accounts
+              Configure Supabase (.env) to enable Aether Accounts
             </div>
           )}
 

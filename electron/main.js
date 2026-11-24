@@ -507,11 +507,24 @@ function createMainWindow() {
   const triggerLightweightRepaint = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (activeGameChild) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(false);
+      } catch {
+      }
       mainWindow.webContents.invalidate();
     }
   };
   mainWindow.on('focus', triggerLightweightRepaint);
   mainWindow.on('restore', triggerLightweightRepaint);
+  mainWindow.on('blur', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (activeGameChild) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(true);
+      } catch {
+      }
+    }
+  });
 
   mainWindow.on('closed', () => {
     unregisterOverlayShortcuts();
@@ -570,14 +583,21 @@ app.whenReady().then(() => {
     callback(preferred ? preferred.deviceId : '');
   });
 
-  protocol.handle('media', (request) => {
+  protocol.handle('media', async (request) => {
     const url = new URL(request.url);
     const relPath = path.posix.join(url.hostname, decodeURIComponent(url.pathname));
     const resolved = storage.resolveMediaFilePath(relPath);
     if (!resolved || !fs.existsSync(resolved)) {
       return new Response('Not found', { status: 404 });
     }
-    return net.fetch(pathToFileURL(resolved).toString());
+    const resp = await net.fetch(pathToFileURL(resolved).toString());
+    const headers = new Headers(resp.headers);
+    headers.set('Access-Control-Allow-Origin', '*');
+    return new Response(resp.body, {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers,
+    });
   });
 
   setupDownloadManager(broadcast, (note) => {
@@ -663,6 +683,7 @@ ipcMain.handle('media:pickAndCopy', async (_e, { kind, previousUrl }) => {
 });
 
 ipcMain.handle('media:delete', (_e, mediaUrl) => storage.deleteMediaUrl(mediaUrl));
+ipcMain.handle('media:readForUpload', (_e, mediaUrl) => storage.readMediaForUpload(mediaUrl));
 
 ipcMain.handle('game:pickExe', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -736,6 +757,12 @@ ipcMain.handle('game:launch', async (_e, game) => {
     activeGameChild = child;
     activeGameMeta = { id: game.id, title: game.title, startedAt: Date.now() };
     registerShortcut(currentShortcut);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(true);
+      } catch {
+      }
+    }
     broadcast('game:stateChanged', { running: true, game: activeGameMeta });
 
     let released = false;
@@ -749,6 +776,12 @@ ipcMain.handle('game:launch', async (_e, game) => {
       if (activeGameChild === child) {
         activeGameChild = null;
         activeGameMeta = null;
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.setBackgroundThrottling(false);
+        } catch {
+        }
       }
       unregisterOverlayShortcuts();
       hideOverlay();
@@ -778,6 +811,12 @@ ipcMain.handle('game:forceQuit', () => {
     }
     activeGameChild = null;
     activeGameMeta = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(false);
+      } catch {
+      }
+    }
     unregisterOverlayShortcuts();
     hideOverlay();
     broadcast('overlay:toggled', false);

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   avatar_is_video BOOLEAN NOT NULL DEFAULT FALSE,
   banner_url TEXT DEFAULT '',
   accent_color TEXT NOT NULL DEFAULT '#3B82F6',
+  profile_effect TEXT NOT NULL DEFAULT 'none',
   bio TEXT NOT NULL DEFAULT '',
   discord_username TEXT NOT NULL DEFAULT '',
   steam_id64 TEXT NOT NULL DEFAULT '',
@@ -52,6 +53,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS profile_effect TEXT NOT NULL DEFAULT 'none';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_persona TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_bronze INT NOT NULL DEFAULT 0;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_silver INT NOT NULL DEFAULT 0;
@@ -102,7 +104,11 @@ BEFORE INSERT ON public.profiles
 FOR EACH ROW
 EXECUTE FUNCTION public.assign_player_tag();
 
-CREATE OR REPLACE FUNCTION public.is_username_available(candidate_username TEXT)
+DROP FUNCTION IF EXISTS public.is_username_available(TEXT);
+CREATE OR REPLACE FUNCTION public.is_username_available(
+  candidate_username TEXT,
+  exclude_user_id UUID DEFAULT NULL
+)
 RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
@@ -113,10 +119,11 @@ AS $$
     SELECT 1
     FROM public.profiles
     WHERE lower(btrim(username)) = lower(btrim(COALESCE(candidate_username, '')))
+      AND (exclude_user_id IS NULL OR id <> exclude_user_id)
   );
 $$;
 
-GRANT EXECUTE ON FUNCTION public.is_username_available(TEXT) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.is_username_available(TEXT, UUID) TO anon, authenticated;
 
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS TRIGGER

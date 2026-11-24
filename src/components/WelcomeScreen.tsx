@@ -38,6 +38,7 @@ import {
 } from '../utils/supabaseClient';
 import { CONSOLE_THEMES } from '../utils/themes';
 import { ControllerGlyph } from './ControllerGlyph';
+import { ProfileEffectFrame } from './ProfileEffectFrame';
 import { TermsModal } from './TermsModal';
 import { ThemeBackdrop } from './ThemeBackdrop';
 
@@ -337,7 +338,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure config.js to enable Aether Accounts.');
+      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
       return;
     }
 
@@ -363,7 +364,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure config.js to enable Aether Accounts.');
+      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
       return;
     }
     setBusy(true);
@@ -404,7 +405,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure config.js to enable Aether Accounts.');
+      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
       return;
     }
 
@@ -664,7 +665,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               >
                 {!cloudReady && (
                   <div className="max-w-lg mx-auto p-4 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-center text-xs text-amber-200 leading-relaxed">
-                    Configure config.js to enable Aether Accounts
+                    Configure Supabase (.env) to enable Aether Accounts
                   </div>
                 )}
 
@@ -692,31 +693,33 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                             background: `radial-gradient(circle at 30% 30%, ${accent}66, rgba(10,14,24,0.9))`,
                           }}
                         >
-                          <div className="w-full h-full rounded-full overflow-hidden border-2 border-white/30 bg-[#080B12] flex items-center justify-center">
-                            {prof.avatarUrl ? (
-                              prof.avatarIsVideo ? (
-                                <video
-                                  src={prof.avatarUrl}
-                                  autoPlay
-                                  loop
-                                  muted
-                                  playsInline
-                                  className="w-full h-full object-cover"
-                                />
+                          <ProfileEffectFrame effect={prof.profileEffect} className="w-full h-full">
+                            <div className="w-full h-full rounded-full overflow-hidden border-2 border-white/30 bg-[#080B12] flex items-center justify-center">
+                              {prof.avatarUrl ? (
+                                prof.avatarIsVideo ? (
+                                  <video
+                                    src={prof.avatarUrl}
+                                    autoPlay
+                                    loop
+                                    muted
+                                    playsInline
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <img
+                                    src={prof.avatarUrl}
+                                    alt={prof.username}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                )
                               ) : (
-                                <img
-                                  src={prof.avatarUrl}
-                                  alt={prof.username}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                              )
-                            ) : (
-                              <span className="font-display text-3xl font-bold text-white">
-                                {prof.username.slice(0, 1).toUpperCase()}
-                              </span>
-                            )}
-                          </div>
+                                <span className="font-display text-3xl font-bold text-white">
+                                  {prof.username.slice(0, 1).toUpperCase()}
+                                </span>
+                              )}
+                            </div>
+                          </ProfileEffectFrame>
                         </button>
 
                         <button
@@ -788,7 +791,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     <p className="text-xs text-slate-300 mt-0.5">
                       {cloudReady
                         ? 'Synced Aether Account with sequential #00001 tag'
-                        : 'Configure config.js to enable Aether Accounts'}
+                        : 'Configure Supabase (.env) to enable Aether Accounts'}
                     </p>
                   </div>
                   <button
@@ -806,7 +809,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
                 {!cloudReady && (
                   <p className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-200">
-                    Configure config.js to enable Aether Accounts
+                    Configure Supabase (.env) to enable Aether Accounts
                   </p>
                 )}
 

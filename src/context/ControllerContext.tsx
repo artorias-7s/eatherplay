@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -11,7 +12,26 @@ import { ControllerGlyph, GamepadLayout } from '../components/ControllerGlyph';
 import { ControllerKeyboardModal } from '../components/ControllerKeyboardModal';
 import { useGamepadHaptics } from '../hooks/useGamepadHaptics';
 import { audioEngine } from '../utils/audioEngine';
+import {
+  applyButtonAssignment,
+  ConflictCheckResult,
+  ControllerActionId,
+  ControllerBindingMap,
+  ControllerProfileId,
+  decodeRawHatDirection,
+  detectControllerProfile,
+  DetectedControllerProfile,
+  extractProfileOverrides,
+  findMappingConflict,
+  getDefaultBindingsForProfile,
+  normalizeStandardButtonPress,
+  PersistedControllerMappings,
+  resolveEffectiveBindings,
+  sanitizePersistedControllerMappings,
+} from '../utils/controllerMapping';
 import { hapticsEngine } from '../utils/hapticsEngine';
+
+const MAPPING_STORAGE_KEY = 'aetherplay_controller_mappings_v1';
 
 export type ControllerScopeName =
   | 'vk'
@@ -26,8 +46,8 @@ export type ControllerScopeName =
 export interface ScopeHandlers {
   onBack?: () => void;
   onAnyButton?: () => void;
-  onPrev?: () => void;
-  onNext?: () => void;
+  onPrev?: () => boolean | void;
+  onNext?: () => boolean | void;
   onLaunch?: () => void;
   onLb?: () => void;
   onRb?: () => void;
@@ -67,6 +87,12 @@ interface VirtualKeyboardState {
   targetEl: HTMLInputElement | HTMLTextAreaElement | null;
 }
 
+export interface PendingMappingConflict {
+  targetActionId: ControllerActionId;
+  buttonIndex: number;
+  conflict: ConflictCheckResult;
+}
+
 export type FocusedControlKind = 'default' | 'range' | 'input';
 
 interface ControllerContextValue {
@@ -98,6 +124,43 @@ interface ControllerContextValue {
   openKeyboardForInput: (input: HTMLInputElement | HTMLTextAreaElement) => void;
   rightStickRef: React.MutableRefObject<{ x: number; y: number }>;
   subscribeRightStick: (listener: (x: number, y: number) => void) => () => void;
+  detectedProfile: DetectedControllerProfile;
+  padButtonCount: number;
+  pressedPhysicalButtons: number[];
+  effectiveBindings: ControllerBindingMap;
+  customMappings: PersistedControllerMappings;
+  captureActionId: ControllerActionId | null;
+  captureConflict: PendingMappingConflict | null;
+  mappingError: string | null;
+  startButtonCapture: (actionId: ControllerActionId) => void;
+  cancelButtonCapture: () => void;
+  resolveMappingConflict: (mode: 'swap' | 'replace' | 'cancel') => void;
+  clearMappingNotice: () => void;
+  restoreDefaultMappings: (profileId?: ControllerProfileId) => void;
+  syncPersistedMappings: (
+    mappings: PersistedControllerMappings | undefined,
+    onPersist?: (next: PersistedControllerMappings) => void,
+  ) => void;
+  setLiveMonitorEnabled: (enabled: boolean) => void;
+}
+
+function loadLocalFallbackMappings(): PersistedControllerMappings {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(MAPPING_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizePersistedControllerMappings(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalFallbackMappings(mappings: PersistedControllerMappings) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(MAPPING_STORAGE_KEY, JSON.stringify(mappings));
+  } catch {
+  }
 }
 
 function applyStickDeadzone(raw: number, deadzone = 0.08): number {
@@ -154,12 +217,12 @@ function getActiveScopeElement(): {
   return null;
 }
 
-type Direction = 'up' | 'down' | 'left' | 'right';
+export type NavigationDirection = 'up' | 'down' | 'left' | 'right';
 
-function findNextSpatialTarget(
+export function findNextSpatialTarget(
   current: HTMLElement,
   candidates: HTMLElement[],
-  dir: Direction,
+  dir: NavigationDirection,
 ): HTMLElement | null {
   const c = current.getBoundingClientRect();
   const cx = c.left + c.width / 2;
@@ -279,15 +342,15 @@ function getControlKind(el: HTMLElement | null): FocusedControlKind {
   return 'default';
 }
 
-function isPadButtonPressed(pad: Gamepad, idx: number): boolean {
-  const btn = pad.buttons[idx];
-  if (!btn) return false;
-  if (btn.pressed) return true;
-  if (idx === 6 || idx === 7) {
-    return (btn.value ?? 0) > 0.55;
+function arraysEqual(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
   }
-  return false;
+  return true;
 }
+
+const DEFAULT_IDLE_PROFILE = detectControllerProfile('', 'standard');
 
 export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
@@ -305,6 +368,18 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const [focusedControlKind, setFocusedControlKind] =
     useState<FocusedControlKind>('default');
   const [hapticsEnabled, setHapticsEnabled] = useState(true);
+
+  const [detectedProfile, setDetectedProfile] =
+    useState<DetectedControllerProfile>(DEFAULT_IDLE_PROFILE);
+  const [padButtonCount, setPadButtonCount] = useState(17);
+  const [pressedPhysicalButtons, setPressedPhysicalButtons] = useState<number[]>([]);
+  const [customMappings, setCustomMappings] = useState<PersistedControllerMappings>(() =>
+    loadLocalFallbackMappings(),
+  );
+  const [captureActionId, setCaptureActionId] = useState<ControllerActionId | null>(null);
+  const [captureConflict, setCaptureConflict] =
+    useState<PendingMappingConflict | null>(null);
+  const [mappingError, setMappingError] = useState<string | null>(null);
 
   const {
     pulseNav,
@@ -335,7 +410,11 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const globalShortcutsRef = useRef<GlobalShortcutHandlers>({});
   const focusedElRef = useRef<HTMLElement | null>(null);
   const focusHistoryRef = useRef<
-    Array<{ scopeEl: HTMLElement; focusedEl: HTMLElement | null; launcherZone: 'carousel' | 'header' | 'footer' }>
+    Array<{
+      scopeEl: HTMLElement;
+      focusedEl: HTMLElement | null;
+      launcherZone: 'carousel' | 'header' | 'footer';
+    }>
   >([]);
   const prevScopeElRef = useRef<HTMLElement | null>(null);
   const inputModeRef = useRef<'gamepad' | 'pointer'>('pointer');
@@ -349,9 +428,185 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const rightStickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rightStickListenersRef = useRef<Set<(x: number, y: number) => void>>(new Set());
 
+  const detectedProfileRef = useRef<DetectedControllerProfile>(detectedProfile);
+  const customMappingsRef = useRef<PersistedControllerMappings>(customMappings);
+  const effectiveBindingsRef = useRef<ControllerBindingMap>(
+    resolveEffectiveBindings(detectedProfile, customMappings),
+  );
+  const captureActionRef = useRef<ControllerActionId | null>(null);
+  const awaitCaptureReleaseRef = useRef(false);
+  const liveMonitorEnabledRef = useRef(false);
+  const lastPressedMonitorRef = useRef<number[]>([]);
+  const persistMappingsFnRef = useRef<
+    ((next: PersistedControllerMappings) => void) | null
+  >(null);
+
+  const effectiveBindings = useMemo(
+    () => resolveEffectiveBindings(detectedProfile, customMappings),
+    [detectedProfile, customMappings],
+  );
+
   inputModeRef.current = inputMode;
   launcherZoneRef.current = launcherZone;
   layoutOverriddenRef.current = layoutOverridden;
+  detectedProfileRef.current = detectedProfile;
+  customMappingsRef.current = customMappings;
+  effectiveBindingsRef.current = effectiveBindings;
+  captureActionRef.current = captureActionId;
+
+  const commitMappings = useCallback(
+    (nextAll: PersistedControllerMappings) => {
+      const sanitized = sanitizePersistedControllerMappings(nextAll);
+      customMappingsRef.current = sanitized;
+      effectiveBindingsRef.current = resolveEffectiveBindings(
+        detectedProfileRef.current,
+        sanitized,
+      );
+      setCustomMappings(sanitized);
+      saveLocalFallbackMappings(sanitized);
+      persistMappingsFnRef.current?.(sanitized);
+    },
+    [],
+  );
+
+  const commitEffectiveBindingsForActiveProfile = useCallback(
+    (nextBindings: ControllerBindingMap) => {
+      const profile = detectedProfileRef.current;
+      const overrides = extractProfileOverrides(profile, nextBindings);
+      const nextAll: PersistedControllerMappings = { ...customMappingsRef.current };
+      if (Object.keys(overrides).length > 0) {
+        nextAll[profile.id] = overrides;
+      } else {
+        delete nextAll[profile.id];
+      }
+      commitMappings(nextAll);
+    },
+    [commitMappings],
+  );
+
+  const syncPersistedMappings = useCallback(
+    (
+      mappings: PersistedControllerMappings | undefined,
+      onPersist?: (next: PersistedControllerMappings) => void,
+    ) => {
+      if (onPersist) {
+        persistMappingsFnRef.current = onPersist;
+      }
+      if (!mappings) return;
+      const sanitized = sanitizePersistedControllerMappings(mappings);
+      const localFallback = loadLocalFallbackMappings();
+      const merged: PersistedControllerMappings = {
+        ...localFallback,
+        ...sanitized,
+      };
+      if (JSON.stringify(merged) !== JSON.stringify(customMappingsRef.current)) {
+        customMappingsRef.current = merged;
+        effectiveBindingsRef.current = resolveEffectiveBindings(
+          detectedProfileRef.current,
+          merged,
+        );
+        setCustomMappings(merged);
+        saveLocalFallbackMappings(merged);
+      }
+    },
+    [],
+  );
+
+  const startButtonCapture = useCallback((actionId: ControllerActionId) => {
+    setMappingError(null);
+    setCaptureConflict(null);
+    awaitCaptureReleaseRef.current = false;
+    captureActionRef.current = actionId;
+    setCaptureActionId(actionId);
+  }, []);
+
+  const cancelButtonCapture = useCallback(() => {
+    captureActionRef.current = null;
+    awaitCaptureReleaseRef.current = false;
+    setCaptureActionId(null);
+    setCaptureConflict(null);
+  }, []);
+
+  const clearMappingNotice = useCallback(() => {
+    setMappingError(null);
+  }, []);
+
+  const resolveMappingConflict = useCallback(
+    (mode: 'swap' | 'replace' | 'cancel') => {
+      const pending = captureConflict;
+      if (!pending) return;
+
+      if (mode === 'cancel') {
+        setCaptureConflict(null);
+        setMappingError(null);
+        audioEngine.playBack();
+        return;
+      }
+
+      const currentBindings = resolveEffectiveBindings(
+        detectedProfileRef.current,
+        customMappingsRef.current,
+      );
+      const result = applyButtonAssignment(
+        currentBindings,
+        pending.targetActionId,
+        pending.buttonIndex,
+        mode,
+      );
+
+      if (!result.changed) {
+        audioEngine.playError();
+        setMappingError(
+          result.blockedReason || 'Unable to update button assignment.',
+        );
+        return;
+      }
+
+      setCaptureConflict(null);
+      setMappingError(null);
+      commitEffectiveBindingsForActiveProfile(result.nextBindings);
+      audioEngine.playConfirm();
+      pulseConfirm();
+    },
+    [captureConflict, commitEffectiveBindingsForActiveProfile, pulseConfirm],
+  );
+
+  const restoreDefaultMappings = useCallback(
+    (profileId?: ControllerProfileId) => {
+      const targetProfileId = profileId ?? detectedProfileRef.current.id;
+      const nextAll: PersistedControllerMappings = { ...customMappingsRef.current };
+      delete nextAll[targetProfileId];
+      setCaptureConflict(null);
+      setMappingError(null);
+      cancelButtonCapture();
+      commitMappings(nextAll);
+      audioEngine.playConfirm();
+      pulseConfirm();
+    },
+    [cancelButtonCapture, commitMappings, pulseConfirm],
+  );
+
+  const setLiveMonitorEnabled = useCallback((enabled: boolean) => {
+    liveMonitorEnabledRef.current = enabled;
+    if (!enabled) {
+      lastPressedMonitorRef.current = [];
+      setPressedPhysicalButtons([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!captureActionId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelButtonCapture();
+        audioEngine.playBack();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [captureActionId, cancelButtonCapture]);
 
   const emitRightStick = useCallback((x: number, y: number) => {
     if (rightStickRef.current.x === x && rightStickRef.current.y === y) return;
@@ -501,7 +756,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (el.type === 'range') {
           audioEngine.playConfirm();
-          pulseNav();
+          pulseConfirm();
           return;
         }
         openKeyboardForInput(el);
@@ -534,7 +789,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       pulseConfirm();
       el.click();
     },
-    [openKeyboardForInput, pulseConfirm, pulseNav],
+    [openKeyboardForInput, pulseConfirm],
   );
 
   const toggleLayout = useCallback(() => {
@@ -594,15 +849,19 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     let disposed = false;
     let timerId = 0;
     let rafId = 0;
-    let prevButtons: boolean[] = [];
+    let preferredPadIndex: number | null = null;
+    const prevButtonsByPad = new Map<number, boolean[]>();
+    const lastEdgeAtByPad = new Map<number, number[]>();
+    const lastGlobalBtnAt: Record<number, number> = {};
     let comboSelectStartLock = false;
-    let lastDir: Direction | null = null;
+    let lastDir: NavigationDirection | null = null;
     let dirPressedAt = 0;
     let lastDirStepAt = 0;
     let lastCatTime = 0;
     let lastPollAt = 0;
     let lastGuideTriggerAt = -1000;
     let prevScopeKey = '';
+    let lastPadSignature = '';
 
     const scheduleNext = () => {
       if (disposed) return;
@@ -612,17 +871,17 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       const inBackgroundGameStandby =
         standbyModeRef.current && !windowFocusedRef.current;
 
-      const delay = inBackgroundGameStandby
-        ? 50
-        : !gamepadConnectedRef.current
-          ? 120
+      const delay = !gamepadConnectedRef.current
+        ? 1400
+        : inBackgroundGameStandby
+          ? 50
           : standbyModeRef.current
             ? 32
             : 16;
 
       timerId = window.setTimeout(() => {
         if (disposed) return;
-        if (inBackgroundGameStandby) {
+        if (!gamepadConnectedRef.current || inBackgroundGameStandby) {
           poll(performance.now());
         } else {
           rafId = requestAnimationFrame(poll);
@@ -630,17 +889,95 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       }, delay);
     };
 
-    const updateGamepadStatus = () => {
-      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const active = Array.from(pads).find((p) => p && p.connected) ?? null;
+    const pickActivePad = (pads: (Gamepad | null)[]): Gamepad | null => {
+      const connected = pads.filter((p): p is Gamepad => Boolean(p && p.connected));
+      if (connected.length === 0) return null;
+
+      for (const candidate of connected) {
+        const prev = prevButtonsByPad.get(candidate.index) || [];
+        const candProfile = detectControllerProfile(candidate.id, candidate.mapping);
+        const hasNewInput = candidate.buttons.some((_b, idx) => {
+          const down = normalizeStandardButtonPress(candidate, idx, candProfile);
+          return down && !prev[idx];
+        });
+        if (hasNewInput) {
+          preferredPadIndex = candidate.index;
+          return candidate;
+        }
+      }
+
+      if (preferredPadIndex !== null) {
+        const same = connected.find((c) => c.index === preferredPadIndex);
+        if (same) return same;
+      }
+
+      const stdPad = connected.find((c) => c.mapping === 'standard') || connected[0];
+      preferredPadIndex = stdPad.index;
+      return stdPad;
+    };
+
+    const syncActivePadMetadata = (active: Gamepad | null) => {
+      const sig = active
+        ? `${active.index}:${active.id}:${active.mapping}:${active.buttons.length}`
+        : 'disconnected';
+      if (sig === lastPadSignature) return;
+      lastPadSignature = sig;
+
+      if (!active) {
+        setGamepadName(null);
+        setPadButtonCount(17);
+        const fallbackProfile = detectControllerProfile('', 'standard');
+        detectedProfileRef.current = fallbackProfile;
+        effectiveBindingsRef.current = resolveEffectiveBindings(
+          fallbackProfile,
+          customMappingsRef.current,
+        );
+        setDetectedProfile(fallbackProfile);
+        if (lastPressedMonitorRef.current.length > 0) {
+          lastPressedMonitorRef.current = [];
+          setPressedPhysicalButtons([]);
+        }
+        return;
+      }
+
+      const nextProfile = detectControllerProfile(active.id, active.mapping);
+      detectedProfileRef.current = nextProfile;
+      effectiveBindingsRef.current = resolveEffectiveBindings(
+        nextProfile,
+        customMappingsRef.current,
+      );
+      setDetectedProfile(nextProfile);
+      setPadButtonCount(Math.max(12, active.buttons.length));
+      setGamepadName(active.id.split('(')[0].trim());
+
+      if (!layoutOverriddenRef.current) {
+        setLayout(nextProfile.promptLayout);
+      }
+    };
+
+    const updateGamepadStatus = (e?: GamepadEvent) => {
+      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+      if (e?.type === 'gamepadconnected' && e.gamepad) {
+        preferredPadIndex = e.gamepad.index;
+      }
+      if (e?.type === 'gamepaddisconnected' && e.gamepad) {
+        prevButtonsByPad.delete(e.gamepad.index);
+        lastEdgeAtByPad.delete(e.gamepad.index);
+        if (preferredPadIndex === e.gamepad.index) {
+          preferredPadIndex = null;
+        }
+        if (captureActionRef.current) {
+          cancelButtonCapture();
+        }
+      }
+      const active = pickActivePad(pads);
       const connected = Boolean(active);
       gamepadConnectedRef.current = connected;
       setGamepadConnected(connected);
-      setGamepadName(active ? active.id.split('(')[0].trim() : null);
+      syncActivePadMetadata(active);
 
-      if (active && !layoutOverriddenRef.current) {
-        const isXbox = /xbox|xinput|045e/i.test(active.id);
-        setLayout(isXbox ? 'xbox' : 'symbols');
+      if (connected && !disposed) {
+        scheduleNext();
       }
     };
 
@@ -650,7 +987,10 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       );
     };
 
-    const tryStepRangeSlider = (current: HTMLElement | null, dir: Direction): boolean => {
+    const tryStepRangeSlider = (
+      current: HTMLElement | null,
+      dir: NavigationDirection,
+    ): boolean => {
       if (
         !current ||
         (dir !== 'left' && dir !== 'right') ||
@@ -679,20 +1019,24 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       return true;
     };
 
-    const handleDirection = (dir: Direction) => {
+    const handleDirection = (dir: NavigationDirection) => {
       const active = getActiveScopeElement();
       if (!active) return;
 
       if (active.scope === 'launcher' && launcherZoneRef.current === 'carousel') {
         const h = handlersRef.current.launcher;
         if (dir === 'left') {
-          pulseNav();
-          h?.onPrev?.();
+          const moved = h?.onPrev?.();
+          if (moved === true) {
+            pulseNav();
+          }
           return;
         }
         if (dir === 'right') {
-          pulseNav();
-          h?.onNext?.();
+          const moved = h?.onNext?.();
+          if (moved === true) {
+            pulseNav();
+          }
           return;
         }
         if (dir === 'up') {
@@ -740,7 +1084,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           }
           if (current) {
             const next = findNextSpatialTarget(current, items, dir);
-            if (next) {
+            if (next && next !== current) {
               audioEngine.playNavigate();
               pulseNav();
               setControllerFocus(next);
@@ -772,7 +1116,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       const next = findNextSpatialTarget(current, candidates, dir);
-      if (next) {
+      if (next && next !== current) {
         audioEngine.playNavigate();
         pulseNav();
         setControllerFocus(next);
@@ -849,27 +1193,49 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       }
     };
 
+    const resolveStickDirection = (
+      leftX: number,
+      leftY: number,
+      prevDir: NavigationDirection | null,
+    ): NavigationDirection | null => {
+      const upThresh = prevDir === 'up' ? -0.38 : -0.55;
+      const downThresh = prevDir === 'down' ? 0.38 : 0.55;
+      const leftThresh = prevDir === 'left' ? -0.38 : -0.55;
+      const rightThresh = prevDir === 'right' ? 0.38 : 0.55;
+
+      if (Math.abs(leftY) >= Math.abs(leftX)) {
+        if (leftY < upThresh) return 'up';
+        if (leftY > downThresh) return 'down';
+        if (leftX < leftThresh) return 'left';
+        if (leftX > rightThresh) return 'right';
+      } else {
+        if (leftX < leftThresh) return 'left';
+        if (leftX > rightThresh) return 'right';
+        if (leftY < upThresh) return 'up';
+        if (leftY > downThresh) return 'down';
+      }
+      return null;
+    };
+
     const poll = (now: number) => {
       if (disposed) return;
 
       const minStepMs = standbyModeRef.current ? 40 : 14;
-      if (now - lastPollAt < minStepMs) {
+      if (gamepadConnectedRef.current && now - lastPollAt < minStepMs) {
         scheduleNext();
         return;
       }
       lastPollAt = now;
 
-      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const pad = Array.from(pads).find((p) => p && p.connected);
+      const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
+      const pad = pickActivePad(pads);
       const hasPad = Boolean(pad);
       hapticsEngine.setActivePadIndex(pad ? pad.index : null);
       if (hasPad !== gamepadConnectedRef.current) {
         gamepadConnectedRef.current = hasPad;
         setGamepadConnected(hasPad);
       }
-
-      const active = getActiveScopeElement();
-      syncScopeTransitions(active);
+      syncActivePadMetadata(pad);
 
       if (!pad) {
         emitRightStick(0, 0);
@@ -877,332 +1243,454 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
-      {
-        const pressedNow = pad.buttons.map((_, i) => isPadButtonPressed(pad, i));
-        const isPressed = (idx: number) => Boolean(pressedNow[idx]);
-        const justPressed = (idx: number) => isPressed(idx) && !prevButtons[idx];
+      const active = getActiveScopeElement();
+      syncScopeTransitions(active);
 
-        const selectAndStartDown = isPressed(8) && isPressed(9);
-        if (!selectAndStartDown) {
-          comboSelectStartLock = false;
-        }
-        const selectOrStartJustPressed = justPressed(8) || justPressed(9);
-        const guideComboEdge = selectAndStartDown && selectOrStartJustPressed && !comboSelectStartLock;
-        if (guideComboEdge) {
-          comboSelectStartLock = true;
-        }
+      const padProfile = detectedProfileRef.current;
+      const bindings = effectiveBindingsRef.current;
+      const prevButtons = prevButtonsByPad.get(pad.index) || [];
+      const padEdgeTimes = lastEdgeAtByPad.get(pad.index) || [];
+      const pressedNow = pad.buttons.map((_, i) =>
+        normalizeStandardButtonPress(pad, i, padProfile),
+      );
 
-        if ((justPressed(16) || guideComboEdge) && now - lastGuideTriggerAt >= 500) {
-          lastGuideTriggerAt = now;
-          audioEngine.unlockAndStart();
-          audioEngine.playNotification();
-          pulseConfirm();
-          globalShortcutsRef.current.onGuide?.();
-          prevButtons = pressedNow;
-          scheduleNext();
-          return;
-        }
-
-        if (standbyModeRef.current && !windowFocusedRef.current) {
-          emitRightStick(0, 0);
-          prevButtons = pressedNow;
-          scheduleNext();
-          return;
-        }
-
-        const leftX = pad.axes[0] ?? 0;
-        const leftY = pad.axes[1] ?? 0;
-        const rightX = pad.axes[2] ?? 0;
-        const rightY = pad.axes[3] ?? 0;
-
-        if (
-          !standbyModeRef.current &&
-          active?.scope === 'launcher' &&
-          launcherZoneRef.current === 'carousel'
-        ) {
-          emitRightStick(
-            applyStickDeadzone(rightX, 0.08),
-            applyStickDeadzone(rightY, 0.08),
+      for (const p of pads) {
+        if (p && p.connected && p.index !== pad.index) {
+          const otherProfile = detectControllerProfile(p.id, p.mapping);
+          prevButtonsByPad.set(
+            p.index,
+            p.buttons.map((_, i) => normalizeStandardButtonPress(p, i, otherProfile)),
           );
-        } else {
-          emitRightStick(0, 0);
         }
-
-        let dir: Direction | null = null;
-        if (isPressed(12) || leftY < -0.52) dir = 'up';
-        else if (isPressed(13) || leftY > 0.52) dir = 'down';
-        else if (isPressed(14) || leftX < -0.52) dir = 'left';
-        else if (isPressed(15) || leftX > 0.52) dir = 'right';
-
-        const anyButtonEdge = pressedNow.some((p, i) => p && !prevButtons[i]);
-        const anyStickActive =
-          Boolean(dir) || Math.abs(rightX) > 0.2 || Math.abs(rightY) > 0.2;
-
-        if (anyButtonEdge || anyStickActive) {
-          if (!standbyModeRef.current && !document.hasFocus()) {
-            window.focus();
-          }
-          audioEngine.unlockAndStart();
-          if (inputModeRef.current !== 'gamepad') {
-            setInputMode('gamepad');
-            inputModeRef.current = 'gamepad';
-            if (
-              active &&
-              !(active.scope === 'launcher' && launcherZoneRef.current === 'carousel')
-            ) {
-              ensureFocusInScope(active.el);
-            }
-          }
-        }
-
-        if (active?.scope === 'welcome') {
-          if (
-            justPressed(0) ||
-            justPressed(1) ||
-            justPressed(2) ||
-            justPressed(3) ||
-            justPressed(9)
-          ) {
-            audioEngine.playConfirm();
-            pulseConfirm();
-            handlersRef.current.welcome?.onAnyButton?.();
-          }
-          prevButtons = pressedNow;
-          scheduleNext();
-          return;
-        }
-
-        if (dir) {
-          if (dir !== lastDir) {
-            lastDir = dir;
-            dirPressedAt = now;
-            lastDirStepAt = now;
-            handleDirection(dir);
-          } else {
-            const heldMs = now - dirPressedAt;
-            const currentFocused = focusedElRef.current;
-            const onRange =
-              currentFocused instanceof HTMLInputElement &&
-              currentFocused.type === 'range';
-            const repeatInterval =
-              active?.scope === 'launcher' && launcherZoneRef.current === 'carousel'
-                ? 210
-                : onRange
-                  ? 95
-                  : 145;
-            if (heldMs > 290 && now - lastDirStepAt > repeatInterval) {
-              lastDirStepAt = now;
-              handleDirection(dir);
-            }
-          }
-        } else {
-          lastDir = null;
-        }
-
-        const strictTrap = active?.el.dataset.controllerTrap === 'strict';
-        const g = globalShortcutsRef.current;
-
-        if (active?.scope === 'vk') {
-          if (justPressed(0)) {
-            const cur = ensureFocusInScope(active.el);
-            if (cur) activateFocusedElement(cur);
-          }
-          if (justPressed(1)) {
-            audioEngine.playBack();
-            setVkState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
-          }
-          if (justPressed(2)) {
-            audioEngine.playNavigate();
-            dispatchVkAction('vk-backspace');
-          }
-          if (justPressed(3)) {
-            audioEngine.playNavigate();
-            dispatchVkAction('vk-space');
-          }
-          if (justPressed(4)) {
-            audioEngine.playNavigate();
-            dispatchVkAction('vk-shift');
-          }
-          if (justPressed(9)) {
-            audioEngine.playConfirm();
-            pulseConfirm();
-            dispatchVkAction('vk-confirm');
-          }
-        } else if (active?.scope === 'select-picker') {
-          if (justPressed(0)) {
-            const cur = ensureFocusInScope(active.el);
-            if (cur) activateFocusedElement(cur);
-          }
-          if (justPressed(1)) {
-            audioEngine.playBack();
-            setSelectState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
-          }
-        } else if (active?.scope === 'modal' || active?.scope === 'overlay') {
-          const scopeH = handlersRef.current[active.scope];
-          if (justPressed(0)) {
-            const cur = ensureFocusInScope(active.el);
-            if (cur) activateFocusedElement(cur);
-          }
-          if (justPressed(1)) {
-            audioEngine.playBack();
-            scopeH?.onBack?.();
-          }
-          if (justPressed(2)) {
-            if (scopeH?.onX) {
-              scopeH.onX();
-            } else if (!strictTrap && active.scope === 'modal') {
-              pulseConfirm();
-              g.onX?.();
-            }
-          }
-          if (justPressed(3)) {
-            if (scopeH?.onY) {
-              scopeH.onY();
-            } else if (!strictTrap) {
-              pulseConfirm();
-              g.onY?.();
-            }
-          }
-          if (justPressed(6) && !strictTrap) {
-            if (scopeH?.onLt) {
-              scopeH.onLt();
-            } else {
-              pulseConfirm();
-              g.onLt?.();
-            }
-          }
-          if (justPressed(7) && !strictTrap) {
-            if (scopeH?.onRt) {
-              scopeH.onRt();
-            } else {
-              pulseConfirm();
-              g.onRt?.();
-            }
-          }
-          if (justPressed(8) && !comboSelectStartLock) {
-            if (scopeH?.onSelect) {
-              scopeH.onSelect();
-            } else if (!strictTrap) {
-              pulseConfirm();
-              g.onSelect?.();
-            }
-          }
-          if (justPressed(9) && !comboSelectStartLock) {
-            if (scopeH?.onStart) {
-              scopeH.onStart();
-            } else if (!strictTrap) {
-              pulseConfirm();
-              g.onStart?.();
-            }
-          }
-          if ((justPressed(4) || justPressed(5)) && now - lastCatTime > 200) {
-            if (justPressed(4)) scopeH?.onLb?.();
-            if (justPressed(5)) scopeH?.onRb?.();
-            lastCatTime = now;
-          }
-        } else if (active?.scope === 'account' || active?.scope === 'profile-page') {
-          const scopeH = handlersRef.current[active.scope];
-          if (justPressed(0)) {
-            const cur = ensureFocusInScope(active.el);
-            if (cur) activateFocusedElement(cur);
-          }
-          if (justPressed(1)) {
-            audioEngine.playBack();
-            scopeH?.onBack?.();
-          }
-          if (active.scope === 'profile-page' && !strictTrap) {
-            if (justPressed(2)) {
-              pulseConfirm();
-              g.onX?.();
-            }
-            if (justPressed(3)) {
-              pulseConfirm();
-              g.onY?.();
-            }
-            if (justPressed(6)) {
-              pulseConfirm();
-              g.onLt?.();
-            }
-            if (justPressed(7)) {
-              pulseConfirm();
-              g.onRt?.();
-            }
-            if (justPressed(8) && !comboSelectStartLock) {
-              pulseConfirm();
-              (scopeH?.onSelect || g.onSelect)?.();
-            }
-          }
-          if (justPressed(9) && !comboSelectStartLock && !strictTrap) {
-            pulseConfirm();
-            (scopeH?.onStart || g.onStart)?.();
-          }
-          if (
-            active.scope === 'profile-page' &&
-            (justPressed(4) || justPressed(5)) &&
-            now - lastCatTime > 200
-          ) {
-            if (justPressed(4)) scopeH?.onLb?.();
-            if (justPressed(5)) scopeH?.onRb?.();
-            lastCatTime = now;
-          }
-        } else if (active?.scope === 'launcher') {
-          const h = handlersRef.current.launcher;
-          if (justPressed(0)) {
-            if (launcherZoneRef.current === 'carousel') {
-              pulseConfirm();
-              h?.onLaunch?.();
-            } else {
-              const zoneEl = active.el.querySelector<HTMLElement>(
-                `[data-controller-zone="${launcherZoneRef.current}"]`,
-              );
-              const cur = zoneEl ? ensureFocusInScope(zoneEl) : null;
-              if (cur) activateFocusedElement(cur);
-            }
-          }
-          if (justPressed(1)) {
-            if (launcherZoneRef.current !== 'carousel') {
-              setLauncherZone('carousel');
-              clearControllerFocus();
-              audioEngine.playBack();
-            } else {
-              audioEngine.playBack();
-              h?.onBack?.();
-            }
-          }
-          if (justPressed(2)) {
-            pulseConfirm();
-            (h?.onX || g.onX)?.();
-          }
-          if (justPressed(3)) {
-            pulseConfirm();
-            (h?.onY || g.onY)?.();
-          }
-          if (justPressed(6)) {
-            pulseConfirm();
-            (h?.onLt || g.onLt)?.();
-          }
-          if (justPressed(7)) {
-            pulseConfirm();
-            (h?.onRt || g.onRt)?.();
-          }
-          if (justPressed(9) && !comboSelectStartLock) {
-            pulseConfirm();
-            (h?.onStart || g.onStart)?.();
-          }
-          if (justPressed(8) && !comboSelectStartLock) {
-            pulseConfirm();
-            (h?.onSelect || g.onSelect)?.();
-          }
-          if ((justPressed(4) || justPressed(5)) && now - lastCatTime > 160) {
-            if (justPressed(4)) h?.onLb?.();
-            if (justPressed(5)) h?.onRb?.();
-            lastCatTime = now;
-          }
-        }
-
-        prevButtons = pressedNow;
       }
 
+      if (liveMonitorEnabledRef.current) {
+        const downIndices: number[] = [];
+        for (let i = 0; i < pressedNow.length; i += 1) {
+          if (pressedNow[i]) downIndices.push(i);
+        }
+        if (!arraysEqual(downIndices, lastPressedMonitorRef.current)) {
+          lastPressedMonitorRef.current = downIndices;
+          setPressedPhysicalButtons(downIndices);
+        }
+      }
+
+      const capturingFor = captureActionRef.current;
+      if (capturingFor) {
+        emitRightStick(0, 0);
+        const capturedIndex = pressedNow.findIndex((down, i) => down && !prevButtons[i]);
+        prevButtonsByPad.set(pad.index, pressedNow);
+        if (capturedIndex >= 0) {
+          captureActionRef.current = null;
+          awaitCaptureReleaseRef.current = true;
+          setCaptureActionId(null);
+
+          const conflict = findMappingConflict(bindings, capturingFor, capturedIndex);
+          if (!conflict.hasConflict) {
+            const applied = applyButtonAssignment(
+              bindings,
+              capturingFor,
+              capturedIndex,
+              'assign',
+            );
+            setCaptureConflict(null);
+            setMappingError(null);
+            if (applied.changed) {
+              commitEffectiveBindingsForActiveProfile(applied.nextBindings);
+              audioEngine.playConfirm();
+              pulseConfirm();
+            } else {
+              audioEngine.playSelect();
+            }
+          } else {
+            audioEngine.playSelect();
+            setMappingError(null);
+            setCaptureConflict({
+              targetActionId: capturingFor,
+              buttonIndex: capturedIndex,
+              conflict,
+            });
+          }
+        }
+        scheduleNext();
+        return;
+      }
+
+      if (awaitCaptureReleaseRef.current) {
+        if (pressedNow.some(Boolean)) {
+          prevButtonsByPad.set(pad.index, pressedNow);
+          scheduleNext();
+          return;
+        }
+        awaitCaptureReleaseRef.current = false;
+      }
+
+      const isBtnPressed = (idx: number | null | undefined) =>
+        typeof idx === 'number' && idx >= 0 ? Boolean(pressedNow[idx]) : false;
+
+      const justBtnPressed = (idx: number | null | undefined) => {
+        if (typeof idx !== 'number' || idx < 0) return false;
+        if (!pressedNow[idx] || prevButtons[idx]) return false;
+        const prevPadEdge = padEdgeTimes[idx] ?? -1000;
+        if (now - prevPadEdge < 75) return false;
+        const prevGlobalEdge = lastGlobalBtnAt[idx] ?? -1000;
+        if (now - prevGlobalEdge < 40) return false;
+        padEdgeTimes[idx] = now;
+        lastGlobalBtnAt[idx] = now;
+        return true;
+      };
+
+      const isActionDown = (action: ControllerActionId) => isBtnPressed(bindings[action]);
+      const justAction = (action: ControllerActionId) => justBtnPressed(bindings[action]);
+
+      lastEdgeAtByPad.set(pad.index, padEdgeTimes);
+
+      const selectIdx = bindings.select;
+      const startIdx = bindings.start;
+      const selectAndStartDown =
+        typeof selectIdx === 'number' &&
+        typeof startIdx === 'number' &&
+        selectIdx !== startIdx &&
+        isBtnPressed(selectIdx) &&
+        isBtnPressed(startIdx);
+      if (!selectAndStartDown) {
+        comboSelectStartLock = false;
+      }
+      const selectOrStartJustPressed =
+        (typeof selectIdx === 'number' &&
+          Boolean(pressedNow[selectIdx]) &&
+          !prevButtons[selectIdx]) ||
+        (typeof startIdx === 'number' &&
+          Boolean(pressedNow[startIdx]) &&
+          !prevButtons[startIdx]);
+      const guideComboEdge =
+        selectAndStartDown && selectOrStartJustPressed && !comboSelectStartLock;
+      if (guideComboEdge) {
+        comboSelectStartLock = true;
+      }
+
+      if ((justAction('guide') || guideComboEdge) && now - lastGuideTriggerAt >= 500) {
+        lastGuideTriggerAt = now;
+        audioEngine.unlockAndStart();
+        audioEngine.playNotification();
+        pulseConfirm();
+        globalShortcutsRef.current.onGuide?.();
+        prevButtonsByPad.set(pad.index, pressedNow);
+        scheduleNext();
+        return;
+      }
+
+      if (standbyModeRef.current && !windowFocusedRef.current) {
+        emitRightStick(0, 0);
+        prevButtonsByPad.set(pad.index, pressedNow);
+        scheduleNext();
+        return;
+      }
+
+      const leftX = pad.axes[0] ?? 0;
+      const leftY = pad.axes[1] ?? 0;
+      const rightX = pad.axes[2] ?? 0;
+      const rightY =
+        !padProfile.isStandardMapping &&
+        (padProfile.id === 'ds4' || padProfile.id === 'dualsense') &&
+        pad.axes.length >= 6
+          ? (pad.axes[5] ?? 0)
+          : (pad.axes[3] ?? 0);
+
+      if (
+        !standbyModeRef.current &&
+        active?.scope === 'launcher' &&
+        launcherZoneRef.current === 'carousel'
+      ) {
+        emitRightStick(
+          applyStickDeadzone(rightX, 0.08),
+          applyStickDeadzone(rightY, 0.08),
+        );
+      } else {
+        emitRightStick(0, 0);
+      }
+
+      let dir: NavigationDirection | null = null;
+      if (isActionDown('navUp')) dir = 'up';
+      else if (isActionDown('navDown')) dir = 'down';
+      else if (isActionDown('navLeft')) dir = 'left';
+      else if (isActionDown('navRight')) dir = 'right';
+
+      if (!dir && !padProfile.isStandardMapping && pad.axes.length >= 10) {
+        dir = decodeRawHatDirection(pad.axes[9]);
+      }
+
+      if (!dir) {
+        dir = resolveStickDirection(leftX, leftY, lastDir);
+      }
+
+      const anyButtonEdge = pressedNow.some((p, i) => p && !prevButtons[i]);
+      const anyStickActive =
+        Boolean(dir) || Math.abs(rightX) > 0.2 || Math.abs(rightY) > 0.2;
+
+      if (anyButtonEdge || anyStickActive) {
+        if (!standbyModeRef.current && !document.hasFocus()) {
+          window.focus();
+        }
+        audioEngine.unlockAndStart();
+        if (inputModeRef.current !== 'gamepad') {
+          setInputMode('gamepad');
+          inputModeRef.current = 'gamepad';
+          if (
+            active &&
+            !(active.scope === 'launcher' && launcherZoneRef.current === 'carousel')
+          ) {
+            ensureFocusInScope(active.el);
+          }
+        }
+      }
+
+      if (active?.scope === 'welcome') {
+        if (
+          justAction('confirm') ||
+          justAction('back') ||
+          justAction('addGame') ||
+          justAction('quickFriends') ||
+          justAction('start')
+        ) {
+          audioEngine.playConfirm();
+          pulseConfirm();
+          handlersRef.current.welcome?.onAnyButton?.();
+        }
+        prevButtonsByPad.set(pad.index, pressedNow);
+        scheduleNext();
+        return;
+      }
+
+      if (dir) {
+        if (dir !== lastDir) {
+          lastDir = dir;
+          dirPressedAt = now;
+          lastDirStepAt = now;
+          handleDirection(dir);
+        } else {
+          const heldMs = now - dirPressedAt;
+          const currentFocused = focusedElRef.current;
+          const onRange =
+            currentFocused instanceof HTMLInputElement &&
+            currentFocused.type === 'range';
+          const repeatInterval =
+            active?.scope === 'launcher' && launcherZoneRef.current === 'carousel'
+              ? 210
+              : onRange
+                ? 95
+                : 145;
+          if (heldMs > 290 && now - lastDirStepAt > repeatInterval) {
+            lastDirStepAt = now;
+            handleDirection(dir);
+          }
+        }
+      } else {
+        lastDir = null;
+      }
+
+      const strictTrap = active?.el.dataset.controllerTrap === 'strict';
+      const g = globalShortcutsRef.current;
+
+      if (active?.scope === 'vk') {
+        if (justAction('confirm')) {
+          const cur = ensureFocusInScope(active.el);
+          if (cur) activateFocusedElement(cur);
+        }
+        if (justAction('back')) {
+          audioEngine.playBack();
+          setVkState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
+        }
+        if (justAction('addGame')) {
+          audioEngine.playNavigate();
+          dispatchVkAction('vk-backspace');
+        }
+        if (justAction('quickFriends')) {
+          audioEngine.playNavigate();
+          dispatchVkAction('vk-space');
+        }
+        if (justAction('lb')) {
+          audioEngine.playNavigate();
+          dispatchVkAction('vk-shift');
+        }
+        if (justAction('start')) {
+          audioEngine.playConfirm();
+          pulseConfirm();
+          dispatchVkAction('vk-confirm');
+        }
+      } else if (active?.scope === 'select-picker') {
+        if (justAction('confirm')) {
+          const cur = ensureFocusInScope(active.el);
+          if (cur) activateFocusedElement(cur);
+        }
+        if (justAction('back')) {
+          audioEngine.playBack();
+          setSelectState((prev) => ({ ...prev, isOpen: false, targetEl: null }));
+        }
+      } else if (active?.scope === 'modal' || active?.scope === 'overlay') {
+        const scopeH = handlersRef.current[active.scope];
+        if (justAction('confirm')) {
+          const cur = ensureFocusInScope(active.el);
+          if (cur) activateFocusedElement(cur);
+        }
+        if (justAction('back')) {
+          audioEngine.playBack();
+          scopeH?.onBack?.();
+        }
+        if (justAction('addGame')) {
+          if (scopeH?.onX) {
+            scopeH.onX();
+          } else if (!strictTrap && active.scope === 'modal') {
+            pulseConfirm();
+            g.onX?.();
+          }
+        }
+        if (justAction('quickFriends')) {
+          if (scopeH?.onY) {
+            scopeH.onY();
+          } else if (!strictTrap) {
+            pulseConfirm();
+            g.onY?.();
+          }
+        }
+        if (justAction('lt') && !strictTrap) {
+          if (scopeH?.onLt) {
+            scopeH.onLt();
+          } else {
+            pulseConfirm();
+            g.onLt?.();
+          }
+        }
+        if (justAction('rt') && !strictTrap) {
+          if (scopeH?.onRt) {
+            scopeH.onRt();
+          } else {
+            pulseConfirm();
+            g.onRt?.();
+          }
+        }
+        if (justAction('select') && !comboSelectStartLock) {
+          if (scopeH?.onSelect) {
+            scopeH.onSelect();
+          } else if (!strictTrap) {
+            pulseConfirm();
+            g.onSelect?.();
+          }
+        }
+        if (justAction('start') && !comboSelectStartLock) {
+          if (scopeH?.onStart) {
+            scopeH.onStart();
+          } else if (!strictTrap) {
+            pulseConfirm();
+            g.onStart?.();
+          }
+        }
+        if ((justAction('lb') || justAction('rb')) && now - lastCatTime > 200) {
+          if (justAction('lb')) scopeH?.onLb?.();
+          if (justAction('rb')) scopeH?.onRb?.();
+          lastCatTime = now;
+        }
+      } else if (active?.scope === 'account' || active?.scope === 'profile-page') {
+        const scopeH = handlersRef.current[active.scope];
+        if (justAction('confirm')) {
+          const cur = ensureFocusInScope(active.el);
+          if (cur) activateFocusedElement(cur);
+        }
+        if (justAction('back')) {
+          audioEngine.playBack();
+          scopeH?.onBack?.();
+        }
+        if (active.scope === 'profile-page' && !strictTrap) {
+          if (justAction('addGame')) {
+            pulseConfirm();
+            g.onX?.();
+          }
+          if (justAction('quickFriends')) {
+            pulseConfirm();
+            g.onY?.();
+          }
+          if (justAction('lt')) {
+            pulseConfirm();
+            g.onLt?.();
+          }
+          if (justAction('rt')) {
+            pulseConfirm();
+            g.onRt?.();
+          }
+          if (justAction('select') && !comboSelectStartLock) {
+            pulseConfirm();
+            (scopeH?.onSelect || g.onSelect)?.();
+          }
+        }
+        if (justAction('start') && !comboSelectStartLock && !strictTrap) {
+          pulseConfirm();
+          (scopeH?.onStart || g.onStart)?.();
+        }
+        if (
+          active.scope === 'profile-page' &&
+          (justAction('lb') || justAction('rb')) &&
+          now - lastCatTime > 200
+        ) {
+          if (justAction('lb')) scopeH?.onLb?.();
+          if (justAction('rb')) scopeH?.onRb?.();
+          lastCatTime = now;
+        }
+      } else if (active?.scope === 'launcher') {
+        const h = handlersRef.current.launcher;
+        if (justAction('confirm')) {
+          if (launcherZoneRef.current === 'carousel') {
+            pulseConfirm();
+            h?.onLaunch?.();
+          } else {
+            const zoneEl = active.el.querySelector<HTMLElement>(
+              `[data-controller-zone="${launcherZoneRef.current}"]`,
+            );
+            const cur = zoneEl ? ensureFocusInScope(zoneEl) : null;
+            if (cur) activateFocusedElement(cur);
+          }
+        }
+        if (justAction('back')) {
+          if (launcherZoneRef.current !== 'carousel') {
+            setLauncherZone('carousel');
+            clearControllerFocus();
+            audioEngine.playBack();
+          } else {
+            audioEngine.playBack();
+            h?.onBack?.();
+          }
+        }
+        if (justAction('addGame')) {
+          pulseConfirm();
+          (h?.onX || g.onX)?.();
+        }
+        if (justAction('quickFriends')) {
+          pulseConfirm();
+          (h?.onY || g.onY)?.();
+        }
+        if (justAction('lt')) {
+          pulseConfirm();
+          (h?.onLt || g.onLt)?.();
+        }
+        if (justAction('rt')) {
+          pulseConfirm();
+          (h?.onRt || g.onRt)?.();
+        }
+        if (justAction('start') && !comboSelectStartLock) {
+          pulseConfirm();
+          (h?.onStart || g.onStart)?.();
+        }
+        if (justAction('select') && !comboSelectStartLock) {
+          pulseConfirm();
+          (h?.onSelect || g.onSelect)?.();
+        }
+        if ((justAction('lb') || justAction('rb')) && now - lastCatTime > 160) {
+          if (justAction('lb')) h?.onLb?.();
+          if (justAction('rb')) h?.onRb?.();
+          lastCatTime = now;
+        }
+      }
+
+      prevButtonsByPad.set(pad.index, pressedNow);
       scheduleNext();
     };
 
@@ -1221,7 +1709,9 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, [
     activateFocusedElement,
+    cancelButtonCapture,
     clearControllerFocus,
+    commitEffectiveBindingsForActiveProfile,
     emitRightStick,
     ensureFocusInScope,
     pulseConfirm,
@@ -1309,6 +1799,21 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         openKeyboardForInput,
         rightStickRef,
         subscribeRightStick,
+        detectedProfile,
+        padButtonCount,
+        pressedPhysicalButtons,
+        effectiveBindings,
+        customMappings,
+        captureActionId,
+        captureConflict,
+        mappingError,
+        startButtonCapture,
+        cancelButtonCapture,
+        resolveMappingConflict,
+        clearMappingNotice,
+        restoreDefaultMappings,
+        syncPersistedMappings,
+        setLiveMonitorEnabled,
       }}
     >
       {children}
@@ -1446,3 +1951,5 @@ export function useGlobalControllerShortcuts(
     });
   }, [enabled, registerGlobalShortcuts]);
 }
+
+export { getDefaultBindingsForProfile };

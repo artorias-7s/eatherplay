@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickAndCopyMedia: (kind, previousUrl) =>
     ipcRenderer.invoke('media:pickAndCopy', { kind, previousUrl }),
   deleteMediaUrl: (mediaUrl) => ipcRenderer.invoke('media:delete', mediaUrl),
+  readMediaForUpload: (mediaUrl) => ipcRenderer.invoke('media:readForUpload', mediaUrl),
   pickExeFile: () => ipcRenderer.invoke('game:pickExe'),
   scanInstalledGames: () => ipcRenderer.invoke('games:scanInstalled'),
   launchExeGame: (game) => ipcRenderer.invoke('game:launch', game),

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useController } from '../context/ControllerContext';
 import { BackgroundMode, ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from '../utils/themes';
 
@@ -21,7 +22,7 @@ interface Particle {
   phase: number;
 }
 
-export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
+const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
   themeId,
   backgroundMode,
   dynamicHeroUrl,
@@ -31,7 +32,9 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const parallaxRef = useRef<HTMLDivElement | null>(null);
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
+  const { rightStickRef, subscribeRightStick } = useController();
 
   const isDynamicGameArt = backgroundMode === 'dynamic-game';
   const resolvedHeroUrl = isDynamicGameArt ? dynamicHeroUrl || '' : '';
@@ -49,51 +52,191 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
   );
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
   const activeUrlRef = useRef<string>(resolvedHeroUrl);
+  const requestedUrlRef = useRef<string>(resolvedHeroUrl);
   const activeSlotRef = useRef<0 | 1>(0);
+  const loadSeqRef = useRef<number>(0);
 
   useEffect(() => {
+    let cancelled = false;
+    let rafId = 0;
+    let cleanupTimer = 0;
+    const seq = ++loadSeqRef.current;
+    requestedUrlRef.current = resolvedHeroUrl;
+
     if (!isDynamicGameArt || !resolvedHeroUrl) {
       activeUrlRef.current = '';
       setVisibleSlot(null);
-      setHeroSlots(['', '']);
+      if (!isDynamicGameArt) {
+        setHeroSlots(['', '']);
+      } else {
+        cleanupTimer = window.setTimeout(() => {
+          if (!cancelled && loadSeqRef.current === seq) {
+            setHeroSlots(['', '']);
+          }
+        }, 950);
+      }
+      return () => {
+        cancelled = true;
+        if (cleanupTimer) window.clearTimeout(cleanupTimer);
+      };
+    }
+
+    if (resolvedHeroUrl === activeUrlRef.current && !failedUrls[resolvedHeroUrl]) {
       return;
     }
 
-    if (resolvedHeroUrl === activeUrlRef.current) return;
+    if (failedUrls[resolvedHeroUrl]) {
+      activeUrlRef.current = '';
+      setVisibleSlot(null);
+      cleanupTimer = window.setTimeout(() => {
+        if (!cancelled && loadSeqRef.current === seq) {
+          setHeroSlots(['', '']);
+        }
+      }, 950);
+      return () => {
+        cancelled = true;
+        if (cleanupTimer) window.clearTimeout(cleanupTimer);
+      };
+    }
 
-    const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
-    const oldSlot: 0 | 1 = nextSlot === 0 ? 1 : 0;
-    activeUrlRef.current = resolvedHeroUrl;
-    activeSlotRef.current = nextSlot;
-
-    setHeroSlots((prev) =>
-      nextSlot === 0 ? [resolvedHeroUrl, prev[1]] : [prev[0], resolvedHeroUrl],
-    );
-    setSlotEpochs((prev) =>
-      nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
-    );
-
-    let cancelled = false;
-    const rafId = window.requestAnimationFrame(() => {
-      if (!cancelled && activeSlotRef.current === nextSlot) {
-        setVisibleSlot(nextSlot);
+    const commitLoadedUrl = () => {
+      if (cancelled || loadSeqRef.current !== seq || requestedUrlRef.current !== resolvedHeroUrl) {
+        return;
       }
-    });
+      const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+      const oldSlot: 0 | 1 = nextSlot === 0 ? 1 : 0;
+      activeUrlRef.current = resolvedHeroUrl;
+      activeSlotRef.current = nextSlot;
 
-    const cleanupTimer = window.setTimeout(() => {
-      if (!cancelled && activeSlotRef.current === nextSlot) {
-        setHeroSlots((prev) =>
-          oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
-        );
+      setHeroSlots((prev) =>
+        nextSlot === 0 ? [resolvedHeroUrl, prev[1]] : [prev[0], resolvedHeroUrl],
+      );
+      setSlotEpochs((prev) =>
+        nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
+      );
+
+      rafId = window.requestAnimationFrame(() => {
+        if (!cancelled && loadSeqRef.current === seq && activeSlotRef.current === nextSlot) {
+          setVisibleSlot(nextSlot);
+        }
+      });
+
+      cleanupTimer = window.setTimeout(() => {
+        if (!cancelled && loadSeqRef.current === seq && activeSlotRef.current === nextSlot) {
+          setHeroSlots((prev) =>
+            oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
+          );
+        }
+      }, 950);
+    };
+
+    const preload = new Image();
+    preload.referrerPolicy = 'no-referrer';
+    preload.onload = () => {
+      if (typeof preload.decode === 'function') {
+        preload.decode().catch(() => undefined).finally(commitLoadedUrl);
+      } else {
+        commitLoadedUrl();
       }
-    }, 500);
+    };
+    preload.onerror = () => {
+      if (cancelled || loadSeqRef.current !== seq) return;
+      setFailedUrls((prev) => ({ ...prev, [resolvedHeroUrl]: true }));
+      if (requestedUrlRef.current === resolvedHeroUrl) {
+        activeUrlRef.current = '';
+        setVisibleSlot(null);
+        cleanupTimer = window.setTimeout(() => {
+          if (!cancelled && loadSeqRef.current === seq) {
+            setHeroSlots(['', '']);
+          }
+        }, 950);
+      }
+    };
+    preload.src = resolvedHeroUrl;
 
     return () => {
       cancelled = true;
-      window.cancelAnimationFrame(rafId);
-      window.clearTimeout(cleanupTimer);
+      preload.onload = null;
+      preload.onerror = null;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (cleanupTimer) window.clearTimeout(cleanupTimer);
     };
-  }, [isDynamicGameArt, resolvedHeroUrl]);
+  }, [failedUrls, isDynamicGameArt, resolvedHeroUrl]);
+
+  useEffect(() => {
+    const el = parallaxRef.current;
+    if (!el) return;
+    if (!isDynamicGameArt || paused) {
+      el.style.transform = 'perspective(1200px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)';
+      return;
+    }
+
+    let targetX = rightStickRef.current.x;
+    let targetY = rightStickRef.current.y;
+    let curX = 0;
+    let curY = 0;
+    let rafId = 0;
+    let lastTime = 0;
+
+    const applyTransform = (x: number, y: number) => {
+      const node = parallaxRef.current;
+      if (!node) return;
+      const tx = (-x * 10).toFixed(2);
+      const ty = (-y * 8).toFixed(2);
+      const rx = (-y * 1.6).toFixed(3);
+      const ry = (x * 1.6).toFixed(3);
+      node.style.transform = `perspective(1200px) translate3d(${tx}px, ${ty}px, 0) rotateX(${rx}deg) rotateY(${ry}deg) scale3d(1.035, 1.035, 1)`;
+    };
+
+    const tick = (now: number) => {
+      const prev = lastTime || now;
+      const dt = Math.min(0.05, Math.max(0.004, (now - prev) / 1000));
+      lastTime = now;
+      const alpha = 1 - Math.exp(-10 * dt);
+      curX += (targetX - curX) * alpha;
+      curY += (targetY - curY) * alpha;
+
+      const settled =
+        Math.abs(targetX) < 0.001 &&
+        Math.abs(targetY) < 0.001 &&
+        Math.abs(curX) < 0.0015 &&
+        Math.abs(curY) < 0.0015;
+
+      if (settled) {
+        curX = 0;
+        curY = 0;
+        applyTransform(0, 0);
+        rafId = 0;
+        lastTime = 0;
+        return;
+      }
+
+      applyTransform(curX, curY);
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const ensureLoop = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    applyTransform(0, 0);
+    if (Math.abs(targetX) > 0.001 || Math.abs(targetY) > 0.001) {
+      ensureLoop();
+    }
+
+    const unsubscribe = subscribeRightStick((sx, sy) => {
+      targetX = sx;
+      targetY = sy;
+      ensureLoop();
+    });
+
+    return () => {
+      unsubscribe();
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [isDynamicGameArt, paused, rightStickRef, subscribeRightStick]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -121,11 +264,35 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     let rafId = 0;
     let width = (canvas.width = window.innerWidth);
     let height = (canvas.height = window.innerHeight);
+    let cachedGradients: CanvasGradient[] = [];
+
+    const rebuildGradients = () => {
+      cachedGradients = [];
+      if (theme.visualStyle === 'waves' || theme.visualStyle === 'aurora') {
+        for (let w = 0; w < 3; w++) {
+          const baseY = height * (0.38 + w * 0.14);
+          const amp = height * (0.07 + w * 0.025);
+          const grad = ctx.createLinearGradient(0, baseY - amp, width, height);
+          const color =
+            w === 0
+              ? theme.accentHex
+              : w === 1
+                ? theme.secondaryHex
+                : theme.retroColors?.[2] || theme.accentHex;
+          grad.addColorStop(0, `${color}${w === 0 ? '24' : '14'}`);
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          cachedGradients.push(grad);
+        }
+      }
+    };
+
+    rebuildGradients();
 
     const onResize = () => {
       if (!canvas) return;
       width = canvas.width = window.innerWidth;
       height = canvas.height = window.innerHeight;
+      rebuildGradients();
     };
     window.addEventListener('resize', onResize);
 
@@ -142,7 +309,10 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     let t = 0;
 
     const renderFrame = () => {
-      if (disposed) return;
+      if (disposed || document.hidden) {
+        rafId = 0;
+        return;
+      }
       ctx.clearRect(0, 0, width, height);
 
       if (theme.visualStyle === 'waves' || theme.visualStyle === 'aurora') {
@@ -161,17 +331,10 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
           ctx.lineTo(width, height);
           ctx.closePath();
 
-          const grad = ctx.createLinearGradient(0, baseY - amp, width, height);
-          const color =
-            w === 0
-              ? theme.accentHex
-              : w === 1
-                ? theme.secondaryHex
-                : theme.retroColors?.[2] || theme.accentHex;
-          grad.addColorStop(0, `${color}${w === 0 ? '24' : '14'}`);
-          grad.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx.fillStyle = grad;
-          ctx.fill();
+          if (cachedGradients[w]) {
+            ctx.fillStyle = cachedGradients[w];
+            ctx.fill();
+          }
         }
       }
 
@@ -199,12 +362,28 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
       rafId = requestAnimationFrame(renderFrame);
     };
 
-    rafId = requestAnimationFrame(renderFrame);
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(renderFrame);
+    }
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [backgroundMode, theme, paused]);
 
@@ -218,49 +397,58 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
         style={{ background: theme.bgGradient }}
       />
 
-      {isDynamicGameArt &&
-        ([0, 1] as const).map((slotIdx) => {
-          const url = heroSlots[slotIdx];
-          const hasValidUrl = Boolean(url) && !failedUrls[url];
-          const isVisible = hasValidUrl && visibleSlot === slotIdx;
+      {isDynamicGameArt && (
+        <div
+          ref={parallaxRef}
+          className="absolute inset-0 overflow-hidden"
+          style={{
+            transform: 'perspective(1200px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) scale3d(1.035, 1.035, 1)',
+          }}
+        >
+          {([0, 1] as const).map((slotIdx) => {
+            const url = heroSlots[slotIdx];
+            const hasValidUrl = Boolean(url) && !failedUrls[url];
+            const isVisible = hasValidUrl && visibleSlot === slotIdx;
 
-          return (
-            <div
-              key={slotIdx}
-              className="aether-hero-layer absolute inset-0 overflow-hidden"
-              style={{
-                opacity: isVisible ? 1 : 0,
-                transition: paused ? 'none' : undefined,
-              }}
-            >
-              {hasValidUrl && (
-                <>
-                  <img
-                    key={`hero-slot-${slotIdx}-${slotEpochs[slotIdx]}`}
-                    src={url}
-                    alt=""
-                    aria-hidden="true"
-                    referrerPolicy="no-referrer"
-                    onError={() =>
-                      setFailedUrls((prev) => ({ ...prev, [url]: true }))
-                    }
-                    className={`w-full h-full object-cover ${
-                      paused ? 'aether-hero-kenburns-paused' : 'aether-hero-kenburns'
-                    }`}
-                  />
-                  <div
-                    aria-hidden="true"
-                    className="absolute inset-0"
-                    style={{
-                      background:
-                        'radial-gradient(ellipse at 50% 42%, rgba(6,8,13,0.18) 0%, rgba(6,8,13,0.68) 72%, rgba(6,8,13,0.92) 100%)',
-                    }}
-                  />
-                </>
-              )}
-            </div>
-          );
-        })}
+            return (
+              <div
+                key={slotIdx}
+                className="aether-hero-layer absolute inset-0 overflow-hidden"
+                style={{
+                  opacity: isVisible ? 1 : 0,
+                  transition: paused ? 'none' : undefined,
+                }}
+              >
+                {hasValidUrl && (
+                  <>
+                    <img
+                      key={`hero-slot-${slotIdx}-${slotEpochs[slotIdx]}`}
+                      src={url}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedUrls((prev) => ({ ...prev, [url]: true }))
+                      }
+                      className={`w-full h-full object-cover ${
+                        paused ? 'aether-hero-kenburns-paused' : 'aether-hero-kenburns'
+                      }`}
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0"
+                      style={{
+                        background:
+                          'radial-gradient(ellipse at 50% 42%, rgba(6,8,13,0.18) 0%, rgba(6,8,13,0.68) 72%, rgba(6,8,13,0.92) 100%)',
+                      }}
+                    />
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {backgroundMode === 'custom-image' && customImageUrl && (
         <img
@@ -297,3 +485,5 @@ export const ThemeBackdrop: React.FC<ThemeBackdropProps> = ({
     </div>
   );
 };
+
+export const ThemeBackdrop = React.memo(ThemeBackdropInner);

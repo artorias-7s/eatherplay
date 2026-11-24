@@ -1,6 +1,40 @@
 import { ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from './themes';
 
+export type MusicScene = 'welcome' | 'dashboard';
+
+interface CustomAudioEntry {
+  id: number;
+  url: string;
+  scene: MusicScene;
+  generation: number;
+  el: HTMLAudioElement;
+  state: 'starting' | 'playing' | 'blocked' | 'fading-out' | 'disposed';
+  fadeInRafId: number | null;
+  fadeOutRafId: number | null;
+  fadeOutTimerId: number | null;
+}
+
+interface AmbientSceneInstance {
+  scene: MusicScene;
+  themeId: ThemeId;
+  sceneGain: GainNode;
+  oscillators: OscillatorNode[];
+  loopTimer: number | null;
+  disposed: boolean;
+  cleanupTimer: number | null;
+}
+
+export interface AudioEngineDebugState {
+  scene: MusicScene;
+  activeTrackKind: 'custom' | 'ambient' | 'none';
+  activeCustomUrl: string;
+  activeAudioCount: number;
+  fadingOutCount: number;
+  ambientLoopActive: boolean;
+  playing: boolean;
+}
+
 class ConsoleAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -22,21 +56,39 @@ class ConsoleAudioEngine {
   private themeId: ThemeId = 'aether-white-gold';
   private customAudioUrl = '';
   private welcomeCustomAudioUrl = '';
-  private activeAudioElUrl = '';
-  private customAudioEl: HTMLAudioElement | null = null;
-  private fadeRafId: number | null = null;
+
+  private nextEntryId = 1;
+  private trackGeneration = 0;
+  private activeEntry: CustomAudioEntry | null = null;
+  private audioEntries = new Set<CustomAudioEntry>();
+
+  private activeAmbient: AmbientSceneInstance | null = null;
+  private retiringAmbients = new Set<AmbientSceneInstance>();
+
   private retryGestureBound = false;
   private globalUnlockBound = false;
 
-  private padOscillators: OscillatorNode[] = [];
-  private loopTimer: number | null = null;
   private inGameSuspended = false;
+  private standaloneOverlayMode = false;
   private bootPlayed = false;
-  private musicScene: 'welcome' | 'dashboard' = 'welcome';
+  private musicScene: MusicScene = 'welcome';
   private playbackListeners = new Set<(playing: boolean) => void>();
 
   constructor() {
     this.bindGlobalGestureUnlock();
+  }
+
+  public setStandaloneOverlayMode(enabled: boolean) {
+    this.standaloneOverlayMode = enabled;
+    if (enabled) {
+      this.bootPlayed = true;
+      this.trackGeneration += 1;
+      this.retireAmbientInstance(this.activeAmbient, 0);
+      this.retireAllRetiringAmbientsImmediate();
+      this.retireAllCustomEntries(0);
+      this.syncChannelGains();
+      this.notifyPlaybackListeners();
+    }
   }
 
   private bindGlobalGestureUnlock() {
@@ -46,7 +98,9 @@ class ConsoleAudioEngine {
       window.removeEventListener('pointerdown', onFirstGesture, true);
       window.removeEventListener('keydown', onFirstGesture, true);
       window.removeEventListener('click', onFirstGesture, true);
-      this.unlockAndStart();
+      if (!this.standaloneOverlayMode) {
+        this.unlockAndStart();
+      }
     };
     window.addEventListener('pointerdown', onFirstGesture, { capture: true, passive: true });
     window.addEventListener('keydown', onFirstGesture, { capture: true, passive: true });
@@ -66,14 +120,47 @@ class ConsoleAudioEngine {
     };
   }
 
+  public getMusicScene(): MusicScene {
+    return this.musicScene;
+  }
+
+  public getMusicState(): AudioEngineDebugState {
+    let fadingOutCount = 0;
+    this.audioEntries.forEach((entry) => {
+      if (entry.state === 'fading-out') fadingOutCount += 1;
+    });
+    const activeCustomUrl = this.getActiveCustomAudioUrl();
+    const activeAmbient = Boolean(this.activeAmbient && !this.activeAmbient.disposed);
+    const activeTrackKind =
+      this.activeEntry && this.activeEntry.state !== 'disposed'
+        ? 'custom'
+        : activeAmbient
+          ? 'ambient'
+          : 'none';
+    return {
+      scene: this.musicScene,
+      activeTrackKind,
+      activeCustomUrl,
+      activeAudioCount: this.audioEntries.size,
+      fadingOutCount,
+      ambientLoopActive: activeAmbient,
+      playing: this.isMusicPlaying(),
+    };
+  }
+
   public isMusicPlaying(): boolean {
-    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+    if (!this.shouldPlayMusic()) {
       return false;
     }
     if (this.getActiveCustomAudioUrl()) {
-      return Boolean(this.customAudioEl && !this.customAudioEl.paused);
+      return Boolean(
+        this.activeEntry &&
+          this.activeEntry.state !== 'disposed' &&
+          this.activeEntry.state !== 'fading-out' &&
+          !this.activeEntry.el.paused,
+      );
     }
-    return this.padOscillators.length > 0;
+    return Boolean(this.activeAmbient && !this.activeAmbient.disposed);
   }
 
   private ensureContext(): AudioContext | null {
@@ -145,7 +232,13 @@ class ConsoleAudioEngine {
   }
 
   private getEffectiveMusicGainValue(): number {
-    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+    if (
+      this.standaloneOverlayMode ||
+      !this.enabled ||
+      !this.musicEnabled ||
+      this.musicManuallyPaused ||
+      this.inGameSuspended
+    ) {
       return 0;
     }
     return Math.max(0, Math.min(1, this.musicVolume * 0.55));
@@ -176,96 +269,173 @@ class ConsoleAudioEngine {
   }
 
   private getTargetCustomVolume(): number {
-    if (!this.enabled || !this.musicEnabled || this.musicManuallyPaused || this.inGameSuspended) {
+    if (!this.shouldPlayMusic()) {
       return 0;
     }
     return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume * 0.92));
   }
 
-  private cancelFade() {
-    if (this.fadeRafId !== null && typeof window !== 'undefined') {
-      window.cancelAnimationFrame(this.fadeRafId);
-      this.fadeRafId = null;
+  private cancelEntryFadeIn(entry: CustomAudioEntry) {
+    if (entry.fadeInRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(entry.fadeInRafId);
     }
+    entry.fadeInRafId = null;
   }
 
-  private fadeAudioElement(
-    el: HTMLAudioElement,
+  private cancelEntryFadeOut(entry: CustomAudioEntry) {
+    if (entry.fadeOutRafId !== null && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(entry.fadeOutRafId);
+    }
+    entry.fadeOutRafId = null;
+    if (entry.fadeOutTimerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(entry.fadeOutTimerId);
+    }
+    entry.fadeOutTimerId = null;
+  }
+
+  private fadeActiveEntryVolume(
+    entry: CustomAudioEntry,
     toVolume: number,
     durationMs: number,
     onDone?: () => void,
   ) {
-    if (typeof window === 'undefined') {
-      el.volume = Math.max(0, Math.min(1, toVolume));
-      onDone?.();
+    if (
+      entry.state === 'disposed' ||
+      entry.state === 'fading-out' ||
+      entry.state === 'blocked'
+    ) {
       return;
     }
-    this.cancelFade();
-    const fromVolume = el.volume;
+    this.cancelEntryFadeIn(entry);
     const target = Math.max(0, Math.min(1, toVolume));
-    if (durationMs <= 16 || Math.abs(target - fromVolume) < 0.005) {
-      el.volume = target;
+    const fromVolume = entry.el.volume;
+
+    if (
+      typeof window === 'undefined' ||
+      durationMs <= 16 ||
+      Math.abs(target - fromVolume) < 0.005
+    ) {
+      entry.el.volume = target;
       onDone?.();
       return;
     }
 
     const startTime = performance.now();
     const tick = (now: number) => {
-      if (this.customAudioEl !== el && toVolume > 0) {
+      if (
+        entry.state === 'disposed' ||
+        entry.state === 'fading-out' ||
+        this.activeEntry !== entry
+      ) {
+        entry.fadeInRafId = null;
         return;
       }
       const progress = Math.min(1, (now - startTime) / durationMs);
       const eased = 1 - Math.pow(1 - progress, 2);
-      el.volume = Math.max(0, Math.min(1, fromVolume + (target - fromVolume) * eased));
+      entry.el.volume = Math.max(
+        0,
+        Math.min(1, fromVolume + (target - fromVolume) * eased),
+      );
       if (progress < 1) {
-        this.fadeRafId = window.requestAnimationFrame(tick);
+        entry.fadeInRafId = window.requestAnimationFrame(tick);
       } else {
-        this.fadeRafId = null;
+        entry.fadeInRafId = null;
         onDone?.();
       }
     };
-    this.fadeRafId = window.requestAnimationFrame(tick);
+    entry.fadeInRafId = window.requestAnimationFrame(tick);
+  }
+
+  private disposeEntryImmediate(entry: CustomAudioEntry) {
+    if (entry.state === 'disposed') return;
+    entry.state = 'disposed';
+    this.cancelEntryFadeIn(entry);
+    this.cancelEntryFadeOut(entry);
+    if (this.activeEntry === entry) {
+      this.activeEntry = null;
+    }
+    this.audioEntries.delete(entry);
+    try {
+      entry.el.volume = 0;
+      entry.el.pause();
+      entry.el.src = '';
+    } catch {
+    }
+  }
+
+  private retireEntry(entry: CustomAudioEntry | null, fadeOutMs = 320) {
+    if (!entry || entry.state === 'disposed') return;
+    if (this.activeEntry === entry) {
+      this.activeEntry = null;
+    }
+    this.cancelEntryFadeIn(entry);
+
+    if (
+      entry.state === 'starting' ||
+      entry.state === 'blocked' ||
+      fadeOutMs <= 0 ||
+      entry.el.paused ||
+      entry.el.volume <= 0.01 ||
+      typeof window === 'undefined'
+    ) {
+      this.disposeEntryImmediate(entry);
+      return;
+    }
+
+    if (entry.state === 'fading-out') {
+      return;
+    }
+
+    entry.state = 'fading-out';
+    const startVol = entry.el.volume;
+    const startedAt = performance.now();
+
+    const stepOut = (now: number) => {
+      if (entry.state !== 'fading-out') return;
+      const p = Math.min(1, (now - startedAt) / fadeOutMs);
+      entry.el.volume = Math.max(0, startVol * (1 - p));
+      if (p < 1) {
+        entry.fadeOutRafId = window.requestAnimationFrame(stepOut);
+      } else {
+        this.disposeEntryImmediate(entry);
+      }
+    };
+
+    entry.fadeOutRafId = window.requestAnimationFrame(stepOut);
+    entry.fadeOutTimerId = window.setTimeout(() => {
+      this.disposeEntryImmediate(entry);
+    }, fadeOutMs + 60);
+  }
+
+  private retireAllCustomEntries(fadeOutMs: number) {
+    const snapshot = Array.from(this.audioEntries);
+    for (const entry of snapshot) {
+      if (fadeOutMs <= 0 || entry.state === 'fading-out') {
+        this.disposeEntryImmediate(entry);
+      } else {
+        this.retireEntry(entry, fadeOutMs);
+      }
+    }
+    if (fadeOutMs <= 0) {
+      this.activeEntry = null;
+    }
   }
 
   private bindAutoplayGestureRetry() {
-    if (this.retryGestureBound || typeof window === 'undefined') return;
+    if (this.standaloneOverlayMode || this.retryGestureBound || typeof window === 'undefined') {
+      return;
+    }
     this.retryGestureBound = true;
     const retry = () => {
       window.removeEventListener('pointerdown', retry, true);
       window.removeEventListener('keydown', retry, true);
       this.retryGestureBound = false;
-      this.unlockAndStart();
+      if (!this.standaloneOverlayMode) {
+        this.unlockAndStart();
+      }
     };
     window.addEventListener('pointerdown', retry, { capture: true, once: true });
     window.addEventListener('keydown', retry, { capture: true, once: true });
-  }
-
-  private stopAndDisposeCustomElement(fadeOutMs = 350) {
-    const oldEl = this.customAudioEl;
-    this.customAudioEl = null;
-    this.activeAudioElUrl = '';
-    this.cancelFade();
-    if (!oldEl) return;
-
-    if (fadeOutMs <= 0 || oldEl.paused || oldEl.volume <= 0.01 || typeof window === 'undefined') {
-      oldEl.pause();
-      oldEl.src = '';
-      return;
-    }
-
-    const startVol = oldEl.volume;
-    const startedAt = performance.now();
-    const stepOut = (now: number) => {
-      const p = Math.min(1, (now - startedAt) / fadeOutMs);
-      oldEl.volume = Math.max(0, startVol * (1 - p));
-      if (p < 1) {
-        window.requestAnimationFrame(stepOut);
-      } else {
-        oldEl.pause();
-        oldEl.src = '';
-      }
-    };
-    window.requestAnimationFrame(stepOut);
   }
 
   private getActiveCustomAudioUrl(): string {
@@ -276,6 +446,7 @@ class ConsoleAudioEngine {
 
   private shouldPlayMusic(): boolean {
     return (
+      !this.standaloneOverlayMode &&
       this.enabled &&
       this.musicEnabled &&
       !this.musicManuallyPaused &&
@@ -283,33 +454,69 @@ class ConsoleAudioEngine {
     );
   }
 
-  private startCustomAudioElement(url: string) {
-    if (typeof window === 'undefined') return;
+  private startCustomAudioElement(url: string, generation: number) {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
     const audio = new Audio(url);
     audio.loop = true;
     audio.preload = 'auto';
     audio.volume = 0;
 
-    this.customAudioEl = audio;
-    this.activeAudioElUrl = url;
+    const entry: CustomAudioEntry = {
+      id: this.nextEntryId++,
+      url,
+      scene: this.musicScene,
+      generation,
+      el: audio,
+      state: 'starting',
+      fadeInRafId: null,
+      fadeOutRafId: null,
+      fadeOutTimerId: null,
+    };
 
-    if (this.shouldPlayMusic()) {
-      const targetVol = this.getTargetCustomVolume();
-      audio
-        .play()
-        .then(() => {
-          if (this.customAudioEl === audio && this.shouldPlayMusic()) {
-            this.fadeAudioElement(audio, targetVol, 550);
+    this.audioEntries.add(entry);
+    this.activeEntry = entry;
+
+    if (!this.shouldPlayMusic()) {
+      this.notifyPlaybackListeners();
+      return;
+    }
+
+    const targetVol = this.getTargetCustomVolume();
+    Promise.resolve(audio.play())
+      .then(() => {
+        if (
+          entry.state !== 'starting' ||
+          this.activeEntry !== entry ||
+          this.trackGeneration !== generation ||
+          !this.shouldPlayMusic()
+        ) {
+          if (entry.state !== 'fading-out') {
+            this.disposeEntryImmediate(entry);
+          } else {
+            try {
+              audio.pause();
+            } catch {
+            }
           }
-          this.notifyPlaybackListeners();
-        })
-        .catch(() => {
+          return;
+        }
+        entry.state = 'playing';
+        this.fadeActiveEntryVolume(entry, targetVol, 480);
+        this.notifyPlaybackListeners();
+      })
+      .catch(() => {
+        if (
+          entry.state === 'starting' &&
+          this.activeEntry === entry &&
+          this.trackGeneration === generation
+        ) {
+          entry.state = 'blocked';
           this.bindAutoplayGestureRetry();
           this.notifyPlaybackListeners();
-        });
-    } else {
-      this.notifyPlaybackListeners();
-    }
+        } else if (entry.state !== 'fading-out') {
+          this.disposeEntryImmediate(entry);
+        }
+      });
   }
 
   private syncActiveMusicTrack(forceRestart = false) {
@@ -317,39 +524,74 @@ class ConsoleAudioEngine {
     const shouldPlay = this.shouldPlayMusic();
 
     if (desiredUrl) {
-      this.stopAmbientLoop();
+      this.retireAmbientInstance(this.activeAmbient, forceRestart ? 300 : 200);
 
-      if (forceRestart || desiredUrl !== this.activeAudioElUrl || !this.customAudioEl) {
-        this.stopAndDisposeCustomElement(260);
-        this.startCustomAudioElement(desiredUrl);
+      const current = this.activeEntry;
+      const needsNewElement =
+        forceRestart ||
+        !current ||
+        current.state === 'disposed' ||
+        current.state === 'fading-out' ||
+        current.url !== desiredUrl ||
+        current.scene !== this.musicScene;
+
+      if (needsNewElement) {
+        this.trackGeneration += 1;
+        const gen = this.trackGeneration;
+        this.retireAllCustomEntries(320);
+        this.startCustomAudioElement(desiredUrl, gen);
         return;
       }
 
-      if (this.customAudioEl) {
+      if (current) {
         if (shouldPlay) {
           const targetVol = this.getTargetCustomVolume();
-          if (this.customAudioEl.paused) {
-            this.customAudioEl.volume = 0;
-            this.customAudioEl
-              .play()
+          if (current.el.paused) {
+            if (current.state === 'starting') {
+              return;
+            }
+            const gen = this.trackGeneration;
+            current.state = 'starting';
+            current.el.volume = 0;
+            Promise.resolve(current.el.play())
               .then(() => {
-                if (this.customAudioEl && this.shouldPlayMusic()) {
-                  this.fadeAudioElement(this.customAudioEl, targetVol, 450);
+                if (
+                  current.state !== 'starting' ||
+                  this.activeEntry !== current ||
+                  this.trackGeneration !== gen ||
+                  !this.shouldPlayMusic()
+                ) {
+                  if (current.state !== 'fading-out') {
+                    this.disposeEntryImmediate(current);
+                  }
+                  return;
                 }
+                current.state = 'playing';
+                this.fadeActiveEntryVolume(current, targetVol, 420);
                 this.notifyPlaybackListeners();
               })
               .catch(() => {
-                this.bindAutoplayGestureRetry();
-                this.notifyPlaybackListeners();
+                if (current.state === 'starting' && this.activeEntry === current) {
+                  current.state = 'blocked';
+                  this.bindAutoplayGestureRetry();
+                  this.notifyPlaybackListeners();
+                }
               });
-          } else {
-            this.fadeAudioElement(this.customAudioEl, targetVol, 220);
+          } else if (
+            current.state === 'playing' &&
+            Math.abs(current.el.volume - targetVol) > 0.01
+          ) {
+            this.fadeActiveEntryVolume(current, targetVol, 200);
             this.notifyPlaybackListeners();
           }
-        } else if (!this.customAudioEl.paused) {
-          this.fadeAudioElement(this.customAudioEl, 0, 220, () => {
-            if (!this.shouldPlayMusic()) {
-              this.customAudioEl?.pause();
+        } else if (!current.el.paused && current.state !== 'fading-out') {
+          const gen = this.trackGeneration;
+          this.fadeActiveEntryVolume(current, 0, 220, () => {
+            if (!this.shouldPlayMusic() || this.trackGeneration !== gen) {
+              try {
+                current.el.pause();
+              } catch {
+              }
               this.notifyPlaybackListeners();
             }
           });
@@ -360,23 +602,24 @@ class ConsoleAudioEngine {
       return;
     }
 
-    if (this.customAudioEl || this.activeAudioElUrl) {
-      this.stopAndDisposeCustomElement(280);
+    if (this.audioEntries.size > 0) {
+      this.retireAllCustomEntries(300);
     }
 
     if (shouldPlay) {
       this.ensureContext();
-      if (forceRestart) {
-        this.stopAmbientLoop();
-      }
-      this.startAmbientLoop();
+      this.startAmbientLoop(forceRestart);
     } else {
-      this.stopAmbientLoop();
+      this.retireAmbientInstance(this.activeAmbient, 220);
     }
     this.notifyPlaybackListeners();
   }
 
   public unlockAndStart() {
+    if (this.standaloneOverlayMode) {
+      this.ensureContext();
+      return;
+    }
     const ctx = this.ensureContext();
     if (!this.bootPlayed) {
       this.bootPlayed = true;
@@ -384,27 +627,30 @@ class ConsoleAudioEngine {
         this.playWelcomeStartupChime();
       }
     }
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
   }
 
   public setEnabled(enabled: boolean) {
+    if (this.enabled === enabled) return;
     this.enabled = enabled;
     this.syncChannelGains();
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
   }
 
   public setSfxEnabled(enabled: boolean) {
+    if (this.sfxEnabled === enabled) return;
     this.sfxEnabled = enabled;
     this.syncChannelGains();
   }
 
   public setMusicEnabled(enabled: boolean) {
+    if (this.musicEnabled === enabled && (!enabled || !this.musicManuallyPaused)) return;
     this.musicEnabled = enabled;
     if (enabled) {
       this.musicManuallyPaused = false;
     }
     this.syncChannelGains();
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
   }
 
   public toggleMusicPlayback(): boolean {
@@ -415,34 +661,41 @@ class ConsoleAudioEngine {
       this.musicManuallyPaused = !this.musicManuallyPaused;
     }
     this.syncChannelGains();
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
     return !this.musicManuallyPaused;
   }
 
   public setMusicPaused(paused: boolean) {
+    if (this.musicManuallyPaused === paused) return;
     this.musicManuallyPaused = paused;
     this.syncChannelGains();
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
   }
 
   public setMasterVolume(vol: number) {
-    this.masterVolume = Math.max(0, Math.min(1, vol));
+    const clamped = Math.max(0, Math.min(1, vol));
+    if (Math.abs(this.masterVolume - clamped) < 0.001) return;
+    this.masterVolume = clamped;
     this.syncChannelGains();
-    if (this.customAudioEl && this.shouldPlayMusic()) {
-      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 120);
+    if (this.activeEntry && this.activeEntry.state === 'playing' && this.shouldPlayMusic()) {
+      this.fadeActiveEntryVolume(this.activeEntry, this.getTargetCustomVolume(), 120);
     }
   }
 
   public setSfxVolume(vol: number) {
-    this.sfxVolume = Math.max(0, Math.min(1, vol));
+    const clamped = Math.max(0, Math.min(1, vol));
+    if (Math.abs(this.sfxVolume - clamped) < 0.001) return;
+    this.sfxVolume = clamped;
     this.syncChannelGains();
   }
 
   public setMusicVolume(vol: number) {
-    this.musicVolume = Math.max(0, Math.min(1, vol));
+    const clamped = Math.max(0, Math.min(1, vol));
+    if (Math.abs(this.musicVolume - clamped) < 0.001) return;
+    this.musicVolume = clamped;
     this.syncChannelGains();
-    if (this.customAudioEl && this.shouldPlayMusic()) {
-      this.fadeAudioElement(this.customAudioEl, this.getTargetCustomVolume(), 120);
+    if (this.activeEntry && this.activeEntry.state === 'playing' && this.shouldPlayMusic()) {
+      this.fadeActiveEntryVolume(this.activeEntry, this.getTargetCustomVolume(), 120);
     }
   }
 
@@ -455,12 +708,11 @@ class ConsoleAudioEngine {
       this.musicScene === 'dashboard' &&
       this.ctx
     ) {
-      this.stopAmbientLoop();
-      this.startAmbientLoop();
+      this.startAmbientLoop(true);
     }
   }
 
-  public setMusicScene(scene: 'welcome' | 'dashboard') {
+  public setMusicScene(scene: MusicScene) {
     if (this.musicScene === scene) return;
     this.musicScene = scene;
     this.syncActiveMusicTrack(true);
@@ -470,7 +722,6 @@ class ConsoleAudioEngine {
     const changed = this.customAudioUrl !== url;
     this.customAudioUrl = url;
     if (forcePlay) {
-      this.musicScene = 'dashboard';
       this.musicManuallyPaused = false;
     }
     if (this.musicScene === 'dashboard' && (changed || forcePlay)) {
@@ -481,8 +732,7 @@ class ConsoleAudioEngine {
   public setWelcomeCustomAudio(url: string, forcePlay = false) {
     const changed = this.welcomeCustomAudioUrl !== url;
     this.welcomeCustomAudioUrl = url;
-    if (forcePlay) {
-      this.musicScene = 'welcome';
+    if (forcePlay && this.musicScene === 'welcome') {
       this.musicManuallyPaused = false;
     }
     if (this.musicScene === 'welcome' && (changed || forcePlay)) {
@@ -491,34 +741,66 @@ class ConsoleAudioEngine {
   }
 
   public suspendForGame() {
+    if (this.inGameSuspended) return;
     this.inGameSuspended = true;
+    this.trackGeneration += 1;
     const ctx = this.ctx;
     if (ctx && this.masterGain) {
       const now = ctx.currentTime;
       this.masterGain.gain.cancelScheduledValues(now);
       this.masterGain.gain.setTargetAtTime(0, now, 0.25);
     }
-    if (this.customAudioEl && !this.customAudioEl.paused) {
-      this.fadeAudioElement(this.customAudioEl, 0, 380, () => {
-        if (this.inGameSuspended) this.customAudioEl?.pause();
+    if (this.activeEntry && !this.activeEntry.el.paused) {
+      const entry = this.activeEntry;
+      this.fadeActiveEntryVolume(entry, 0, 360, () => {
+        if (this.inGameSuspended) {
+          try {
+            entry.el.pause();
+          } catch {
+          }
+        }
       });
-    }
-    this.notifyPlaybackListeners();
-    window.setTimeout(() => {
-      if (this.inGameSuspended && this.ctx?.state === 'running') {
-        this.ctx.suspend().catch(() => undefined);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          if (this.inGameSuspended && this.activeEntry === entry && !entry.el.paused) {
+            try {
+              entry.el.volume = 0;
+              entry.el.pause();
+            } catch {
+            }
+            this.notifyPlaybackListeners();
+          }
+        }, 420);
       }
-    }, 650);
+    }
+    this.retireAmbientInstance(this.activeAmbient, 280);
+    this.notifyPlaybackListeners();
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (this.inGameSuspended && this.ctx?.state === 'running') {
+          this.ctx.suspend().catch(() => undefined);
+        }
+      }, 650);
+    }
   }
 
   public resumeFromGame() {
+    if (!this.inGameSuspended) return;
     this.inGameSuspended = false;
     const ctx = this.ensureContext();
     if (ctx && ctx.state === 'suspended') {
       ctx.resume().catch(() => undefined);
     }
     this.syncChannelGains();
-    this.syncActiveMusicTrack();
+    this.syncActiveMusicTrack(false);
+  }
+
+  public disposeAllMusic() {
+    this.trackGeneration += 1;
+    this.retireAmbientInstance(this.activeAmbient, 0);
+    this.retireAllRetiringAmbientsImmediate();
+    this.retireAllCustomEntries(0);
+    this.notifyPlaybackListeners();
   }
 
   private syncChannelGains() {
@@ -568,17 +850,120 @@ class ConsoleAudioEngine {
     });
   }
 
-  private startAmbientLoop() {
+  private cleanupAmbientInstanceImmediate(inst: AmbientSceneInstance) {
+    if (inst.disposed && inst.oscillators.length === 0 && inst.loopTimer === null) return;
+    inst.disposed = true;
+    if (inst.loopTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(inst.loopTimer);
+      inst.loopTimer = null;
+    }
+    if (inst.cleanupTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(inst.cleanupTimer);
+      inst.cleanupTimer = null;
+    }
+    inst.oscillators.forEach((osc) => {
+      try {
+        osc.stop();
+        osc.disconnect();
+      } catch {
+      }
+    });
+    inst.oscillators = [];
+    try {
+      inst.sceneGain.disconnect();
+    } catch {
+    }
+    if (this.activeAmbient === inst) {
+      this.activeAmbient = null;
+    }
+    this.retiringAmbients.delete(inst);
+  }
+
+  private retireAllRetiringAmbientsImmediate() {
+    Array.from(this.retiringAmbients).forEach((inst) => {
+      this.cleanupAmbientInstanceImmediate(inst);
+    });
+  }
+
+  private retireAmbientInstance(inst: AmbientSceneInstance | null, fadeOutMs = 300) {
+    if (!inst) return;
+    if (this.activeAmbient === inst) {
+      this.activeAmbient = null;
+    }
+    inst.disposed = true;
+    if (inst.loopTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(inst.loopTimer);
+      inst.loopTimer = null;
+    }
+    if (fadeOutMs <= 0 || !this.ctx || typeof window === 'undefined') {
+      this.cleanupAmbientInstanceImmediate(inst);
+      return;
+    }
+    this.retiringAmbients.add(inst);
+    try {
+      const now = this.ctx.currentTime;
+      inst.sceneGain.gain.cancelScheduledValues(now);
+      inst.sceneGain.gain.setValueAtTime(
+        Math.max(0.0001, inst.sceneGain.gain.value),
+        now,
+      );
+      inst.sceneGain.gain.exponentialRampToValueAtTime(
+        0.0001,
+        now + fadeOutMs / 1000,
+      );
+    } catch {
+    }
+    if (inst.cleanupTimer !== null) {
+      window.clearTimeout(inst.cleanupTimer);
+    }
+    inst.cleanupTimer = window.setTimeout(() => {
+      this.cleanupAmbientInstanceImmediate(inst);
+    }, fadeOutMs + 60);
+  }
+
+  private startAmbientLoop(forceRestart = false) {
     if (!this.shouldPlayMusic() || this.getActiveCustomAudioUrl()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.musicGain) return;
 
-    if (this.padOscillators.length > 0) return;
+    const current = this.activeAmbient;
+    const sameTrack =
+      current &&
+      !current.disposed &&
+      current.scene === this.musicScene &&
+      (this.musicScene === 'welcome' || current.themeId === this.themeId);
 
-    const theme = CONSOLE_THEMES[this.themeId] || CONSOLE_THEMES['aether-white-gold'];
+    if (!forceRestart && sameTrack) {
+      return;
+    }
+
+    this.retireAllRetiringAmbientsImmediate();
+    if (current) {
+      this.retireAmbientInstance(current, 300);
+    }
+
+    const scene = this.musicScene;
+    const themeId = this.themeId;
+    const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
     const welcomeChord = [174.61, 261.63, 329.63, 392.0];
-    const baseChord = this.musicScene === 'welcome' ? welcomeChord : theme.ambientChord;
+    const baseChord = scene === 'welcome' ? welcomeChord : theme.ambientChord;
     const now = ctx.currentTime;
+
+    const sceneGain = ctx.createGain();
+    sceneGain.gain.setValueAtTime(0.0001, now);
+    sceneGain.gain.linearRampToValueAtTime(1, now + 1.4);
+    sceneGain.connect(this.musicGain);
+
+    const inst: AmbientSceneInstance = {
+      scene,
+      themeId,
+      sceneGain,
+      oscillators: [],
+      loopTimer: null,
+      disposed: false,
+      cleanupTimer: null,
+    };
+    this.activeAmbient = inst;
 
     baseChord.slice(0, 3).forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -587,30 +972,30 @@ class ConsoleAudioEngine {
       osc.frequency.setValueAtTime(freq, now);
       osc.detune.setValueAtTime((i - 1) * 4, now);
 
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(this.musicScene === 'welcome' ? 0.09 : 0.085, now + 2.0);
+      g.gain.setValueAtTime(scene === 'welcome' ? 0.09 : 0.085, now);
 
       osc.connect(g);
-      g.connect(this.musicGain!);
+      g.connect(sceneGain);
       osc.start(now);
-      this.padOscillators.push(osc);
+      inst.oscillators.push(osc);
     });
 
     let step = 0;
     const triggerDroplet = () => {
       if (
+        inst.disposed ||
+        this.activeAmbient !== inst ||
         !this.shouldPlayMusic() ||
         !this.ctx ||
-        !this.musicGain ||
         this.getActiveCustomAudioUrl()
       ) {
         return;
       }
       const chord =
-        this.musicScene === 'welcome'
+        inst.scene === 'welcome'
           ? welcomeChord
-          : CONSOLE_THEMES[this.themeId]?.ambientChord || theme.ambientChord;
-      const freq = chord[step % chord.length] * (this.musicScene === 'welcome' ? 2 : 1.5);
+          : CONSOLE_THEMES[inst.themeId]?.ambientChord || theme.ambientChord;
+      const freq = chord[step % chord.length] * (inst.scene === 'welcome' ? 2 : 1.5);
       step += 1;
 
       const t = this.ctx.currentTime;
@@ -624,28 +1009,13 @@ class ConsoleAudioEngine {
       g.gain.exponentialRampToValueAtTime(0.0001, t + 2.8);
 
       osc.connect(g);
-      g.connect(this.musicGain);
+      g.connect(inst.sceneGain);
       osc.start(t);
       osc.stop(t + 2.9);
     };
 
     triggerDroplet();
-    this.loopTimer = window.setInterval(triggerDroplet, 3600);
-  }
-
-  private stopAmbientLoop() {
-    if (this.loopTimer !== null) {
-      window.clearInterval(this.loopTimer);
-      this.loopTimer = null;
-    }
-    this.padOscillators.forEach((osc) => {
-      try {
-        osc.stop();
-        osc.disconnect();
-      } catch {
-      }
-    });
-    this.padOscillators = [];
+    inst.loopTimer = window.setInterval(triggerDroplet, 3600);
   }
 
   public playNavigate() {

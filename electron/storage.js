@@ -42,17 +42,24 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function loadState() {
-  const { stateFile } = ensureDirs();
-  const state = readJsonSafe(stateFile, {
-    games: [],
-    savedAccounts: [],
-    activeProfileId: null,
-    settings: null,
-    wishlist: [],
-    pinnedGameIds: [],
-    steamSync: null,
-  });
+let cachedState = null;
+
+function cloneStateSafe(obj) {
+  try {
+    return structuredClone(obj);
+  } catch {
+    return JSON.parse(JSON.stringify(obj));
+  }
+}
+
+function normalizeLoadedState(rawState) {
+  const state = rawState && typeof rawState === 'object' ? { ...rawState } : {};
+  if (!Array.isArray(state.games)) state.games = [];
+  if (!Array.isArray(state.wishlist)) state.wishlist = [];
+  if (!Array.isArray(state.pinnedGameIds)) state.pinnedGameIds = [];
+  if (state.activeProfileId === undefined) state.activeProfileId = null;
+  if (state.settings === undefined) state.settings = null;
+  if (state.steamSync === undefined) state.steamSync = null;
 
   if (!Array.isArray(state.savedAccounts)) {
     state.savedAccounts = Array.isArray(state.localProfiles)
@@ -65,13 +72,32 @@ function loadState() {
   return state;
 }
 
+function loadState() {
+  if (cachedState) {
+    return cloneStateSafe(cachedState);
+  }
+  const { stateFile } = ensureDirs();
+  const raw = readJsonSafe(stateFile, {
+    games: [],
+    savedAccounts: [],
+    activeProfileId: null,
+    settings: null,
+    wishlist: [],
+    pinnedGameIds: [],
+    steamSync: null,
+  });
+
+  cachedState = normalizeLoadedState(raw);
+  return cloneStateSafe(cachedState);
+}
+
 function saveState(nextState) {
   const { stateFile } = ensureDirs();
   const current = loadState();
-  const merged = { ...current, ...nextState };
-  delete merged.localProfiles;
+  const merged = normalizeLoadedState({ ...current, ...nextState });
+  cachedState = cloneStateSafe(merged);
   writeJsonAtomic(stateFile, merged);
-  return merged;
+  return cloneStateSafe(merged);
 }
 
 function getSecrets() {
@@ -136,6 +162,64 @@ function resolveMediaFilePath(relativePath) {
   return resolved;
 }
 
+function inferMimeTypeFromExt(ext) {
+  switch (String(ext || '').toLowerCase()) {
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.webm':
+      return 'video/webm';
+    case '.mp4':
+      return 'video/mp4';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function readMediaForUpload(mediaUrl, maxBytes = 15 * 1024 * 1024) {
+  if (!mediaUrl || typeof mediaUrl !== 'string' || !mediaUrl.startsWith('media://')) {
+    throw new Error('Invalid local media URL.');
+  }
+  let relPath = '';
+  try {
+    const parsed = new URL(mediaUrl);
+    relPath = path.posix.join(parsed.hostname, decodeURIComponent(parsed.pathname));
+  } catch {
+    relPath = mediaUrl.slice('media://'.length).split('?')[0];
+  }
+
+  const fullPath = resolveMediaFilePath(relPath);
+  if (!fullPath || !fs.existsSync(fullPath)) {
+    throw new Error('Selected local media file could not be found on disk.');
+  }
+
+  const stat = fs.statSync(fullPath);
+  if (!stat.isFile()) {
+    throw new Error('Selected media path is not a file.');
+  }
+  if (stat.size <= 0) {
+    throw new Error('Selected media file is empty.');
+  }
+  if (stat.size > maxBytes) {
+    const mb = (maxBytes / (1024 * 1024)).toFixed(0);
+    throw new Error(`Selected media file exceeds the ${mb} MB upload limit.`);
+  }
+
+  const buf = fs.readFileSync(fullPath);
+  const ext = path.extname(fullPath).toLowerCase();
+  return {
+    bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    mimeType: inferMimeTypeFromExt(ext),
+    fileName: path.basename(fullPath),
+  };
+}
+
 function copyLocalMedia(sourceFilePath, category = 'media', previousMediaUrl = '') {
   if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
     throw new Error('Selected media file does not exist');
@@ -173,6 +257,7 @@ function deleteMediaUrl(mediaUrl) {
 }
 
 function wipeAllUserData() {
+  cachedState = null;
   const { stateFile, secretsFile, mediaDir, artworkDir } = ensureDirs();
   for (const file of [secretsFile, stateFile]) {
     try {
@@ -206,6 +291,7 @@ module.exports = {
   getSecrets,
   setSecret,
   resolveMediaFilePath,
+  readMediaForUpload,
   copyLocalMedia,
   deleteMediaUrl,
   wipeAllUserData,

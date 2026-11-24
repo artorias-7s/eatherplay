@@ -31,6 +31,21 @@ let beforeInstallFn = null;
 let countdownTimer = null;
 let startupTimer = null;
 let installing = false;
+let checkInFlight = null;
+
+function formatUpdaterError(err) {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  if (/404|latest\.yml|Cannot find latest/i.test(raw)) {
+    return 'No published Windows release manifest (latest.yml) found on GitHub Releases yet.';
+  }
+  if (/ENOTFOUND|ECONNREFUSED|EAI_AGAIN|ERR_INTERNET_DISCONNECTED|net::ERR_/i.test(raw)) {
+    return 'Unable to reach GitHub Releases. Check your internet connection and retry.';
+  }
+  if (/ETIMEDOUT|timeout/i.test(raw)) {
+    return 'System update check timed out while contacting GitHub Releases.';
+  }
+  return raw || 'Unable to check GitHub for updates.';
+}
 
 function emitState(patch) {
   state = {
@@ -85,7 +100,7 @@ function restartAndInstall() {
       emitState({
         status: 'error',
         restartCountdown: null,
-        message: err instanceof Error ? err.message : 'Failed to launch silent updater.',
+        message: formatUpdaterError(err),
       });
     }
   });
@@ -142,20 +157,30 @@ async function checkForUpdates() {
     return state;
   }
 
+  if (checkInFlight) {
+    return checkInFlight;
+  }
+
   emitState({
     status: 'checking',
     message: 'Checking GitHub Releases for updates...',
   });
 
-  try {
-    await autoUpdater.checkForUpdates();
-    return state;
-  } catch (err) {
-    return emitState({
-      status: 'error',
-      message: err instanceof Error ? err.message : 'Unable to check GitHub for updates.',
-    });
-  }
+  checkInFlight = (async () => {
+    try {
+      await autoUpdater.checkForUpdates();
+      return state;
+    } catch (err) {
+      return emitState({
+        status: 'error',
+        message: formatUpdaterError(err),
+      });
+    } finally {
+      checkInFlight = null;
+    }
+  })();
+
+  return checkInFlight;
 }
 
 function initAutoUpdater({ broadcast, onBeforeInstall } = {}) {
@@ -233,7 +258,7 @@ function initAutoUpdater({ broadcast, onBeforeInstall } = {}) {
     emitState({
       status: 'error',
       restartCountdown: null,
-      message: err instanceof Error ? err.message : 'System update check failed.',
+      message: formatUpdaterError(err),
     });
   });
 
