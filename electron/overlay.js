@@ -6,20 +6,50 @@ const { BrowserWindow, screen } = require('electron');
 let overlayWindow = null;
 let wantVisible = false;
 
+let reassertTimer = null;
+
+function clearReassertTimer() {
+  if (reassertTimer) {
+    clearTimeout(reassertTimer);
+    reassertTimer = null;
+  }
+}
+
 function applyTopMostOverlayState(win) {
   if (!win || win.isDestroyed()) return;
+  clearReassertTimer();
   try {
     win.webContents.setBackgroundThrottling(false);
   } catch {
   }
   const primary = screen.getPrimaryDisplay();
   const { x, y, width, height } = primary.bounds;
+  try {
+    if (win.isFullScreen()) {
+      win.setFullScreen(false);
+    }
+  } catch {
+  }
   win.setBounds({ x, y, width, height });
   win.setIgnoreMouseEvents(false);
-  win.setAlwaysOnTop(true, 'screen-saver');
+  win.setAlwaysOnTop(true, 'screen-saver', 1);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.show();
+  try {
+    win.moveTop();
+  } catch {
+  }
   win.focus();
+
+  reassertTimer = setTimeout(() => {
+    reassertTimer = null;
+    if (!wantVisible || !win || win.isDestroyed()) return;
+    try {
+      win.setAlwaysOnTop(true, 'screen-saver', 1);
+      win.moveTop();
+    } catch {
+    }
+  }, 120);
 }
 
 function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
@@ -37,7 +67,8 @@ function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
     y,
     width,
     height,
-    fullscreen: true,
+    fullscreen: false,
+    enableLargerThanScreen: true,
     transparent: true,
     frame: false,
     skipTaskbar: true,
@@ -57,7 +88,7 @@ function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
     },
   });
 
-  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver', 1);
   overlayWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
   overlayWindow.once('ready-to-show', () => {
@@ -79,6 +110,7 @@ function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
   overlayWindow.loadURL(targetUrl);
 
   overlayWindow.on('closed', () => {
+    clearReassertTimer();
     overlayWindow = null;
     wantVisible = false;
   });
@@ -88,6 +120,7 @@ function createOrShowOverlay({ isDev, devServerUrl, distIndexHtml }) {
 
 function hideOverlay() {
   wantVisible = false;
+  clearReassertTimer();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     try {
       overlayWindow.setIgnoreMouseEvents(true);
@@ -101,6 +134,7 @@ function hideOverlay() {
 
 function destroyOverlay() {
   wantVisible = false;
+  clearReassertTimer();
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     try {
       overlayWindow.destroy();

@@ -114,22 +114,31 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 }
 
 .aether-carousel-track {
-  transition: transform 380ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
+}
+
+.aether-card-transition {
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .aether-spring-transition {
   transition:
-    transform 380ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .aether-opacity-transition {
-  transition: opacity 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .aether-hero-layer {
-  transition: opacity 850ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 420ms cubic-bezier(0.4, 0, 1, 1);
+  will-change: opacity;
+}
+
+.aether-hero-layer--visible {
+  transition: opacity 1150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @keyframes aether-hero-kenburns {
@@ -142,7 +151,8 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 }
 
 .aether-hero-kenburns {
-  animation: aether-hero-kenburns 1600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: aether-hero-kenburns 2400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
 }
 
 .aether-hero-kenburns-paused {
@@ -163,6 +173,70 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
 
 .aether-stagger-reveal {
   animation: aether-stagger-reveal 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes aether-switch-reveal-next {
+  0% {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes aether-switch-reveal-prev {
+  0% {
+    opacity: 0;
+    transform: translate3d(-20px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.aether-switch-reveal-next {
+  animation: aether-switch-reveal-next 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.aether-switch-reveal-prev {
+  animation: aether-switch-reveal-prev 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes aether-card-3d-switch-next {
+  0% {
+    transform: perspective(1050px) rotateY(10deg) rotateX(2.5deg) translate3d(18px, 0, -24px) scale3d(0.955, 0.955, 1);
+  }
+  48% {
+    transform: perspective(1050px) rotateY(-2.4deg) rotateX(-0.8deg) translate3d(0, -2px, 14px) scale3d(1.018, 1.018, 1);
+  }
+  100% {
+    transform: perspective(1050px) rotateY(0deg) rotateX(0deg) translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+@keyframes aether-card-3d-switch-prev {
+  0% {
+    transform: perspective(1050px) rotateY(-10deg) rotateX(2.5deg) translate3d(-18px, 0, -24px) scale3d(0.955, 0.955, 1);
+  }
+  48% {
+    transform: perspective(1050px) rotateY(2.4deg) rotateX(-0.8deg) translate3d(0, -2px, 14px) scale3d(1.018, 1.018, 1);
+  }
+  100% {
+    transform: perspective(1050px) rotateY(0deg) rotateX(0deg) translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+}
+
+.aether-card-3d-switch-next {
+  animation: aether-card-3d-switch-next 460ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+  will-change: transform;
+}
+
+.aether-card-3d-switch-prev {
+  animation: aether-card-3d-switch-prev 460ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+  will-change: transform;
 }
 
 @keyframes aether-effect-spin {
@@ -261,19 +335,248 @@ input[type="range"].aether-slider[data-controller-focused="true"]::-webkit-slide
   animation-play-state: paused !important;
 }
 
+@keyframes aether-intro-shell-in {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.84, 0.84, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+@keyframes aether-intro-stroke-draw {
+  0% {
+    stroke-dashoffset: 180;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  65% {
+    stroke-dashoffset: 0;
+    opacity: 0.95;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.25;
+  }
+}
+
+@keyframes aether-intro-fill-bloom {
+  0%,
+  32% {
+    opacity: 0;
+    transform: scale3d(0.97, 0.97, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+@keyframes aether-intro-sheen {
+  0%,
+  36% {
+    opacity: 0;
+    transform: translate3d(-40%, 0, 0) skewX(-20deg);
+  }
+  48% {
+    opacity: 1;
+  }
+  72% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(380%, 0, 0) skewX(-20deg);
+  }
+}
+
+@keyframes aether-intro-flare {
+  0%,
+  30% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scaleX(0.05);
+  }
+  52% {
+    opacity: 0.95;
+    transform: translate3d(-50%, -50%, 0) scaleX(1);
+  }
+  85%,
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scaleX(1.22);
+  }
+}
+
+@keyframes aether-intro-ring-expand {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.7, 0.7, 1);
+  }
+  25% {
+    opacity: 0.58;
+  }
+  100% {
+    opacity: 0;
+    transform: scale3d(2.35, 2.35, 1);
+  }
+}
+
+@keyframes aether-intro-aura-pulse {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.65, 0.65, 1);
+  }
+  45% {
+    opacity: 0.95;
+    transform: scale3d(1.12, 1.12, 1);
+  }
+  100% {
+    opacity: 0.72;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+@keyframes aether-intro-wordmark {
+  0%,
+  40% {
+    opacity: 0;
+    letter-spacing: 0.28em;
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    letter-spacing: -0.02em;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes aether-intro-divider {
+  0%,
+  48% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 0.75;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes aether-intro-subtitle {
+  0%,
+  55% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 0.78;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.aether-intro-emblem-shell {
+  animation: aether-intro-shell-in 1150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-stroke-outer {
+  stroke-dasharray: 180;
+  stroke-dashoffset: 180;
+  animation: aether-intro-stroke-draw 1850ms cubic-bezier(0.22, 1, 0.36, 1) 180ms both;
+}
+
+.aether-intro-stroke-inner {
+  stroke-dasharray: 90;
+  stroke-dashoffset: 90;
+  animation: aether-intro-stroke-draw 1550ms cubic-bezier(0.22, 1, 0.36, 1) 420ms both;
+}
+
+.aether-intro-fill {
+  transform-origin: 50% 50%;
+  animation: aether-intro-fill-bloom 1650ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.aether-intro-core-fill {
+  transform-origin: 50% 50%;
+  animation: aether-intro-fill-bloom 1850ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.aether-intro-sheen {
+  animation: aether-intro-sheen 2400ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-flare {
+  animation: aether-intro-flare 2450ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-ring-1 {
+  animation: aether-intro-ring-expand 2600ms cubic-bezier(0.16, 1, 0.3, 1) 300ms both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-ring-2 {
+  animation: aether-intro-ring-expand 2800ms cubic-bezier(0.16, 1, 0.3, 1) 820ms both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-aura {
+  animation: aether-intro-aura-pulse 2600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-wordmark {
+  animation: aether-intro-wordmark 2750ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-divider {
+  animation: aether-intro-divider 2900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.aether-intro-subtitle {
+  animation: aether-intro-subtitle 3050ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .aether-carousel-track,
+  .aether-card-transition,
   .aether-spring-transition,
   .aether-opacity-transition,
-  .aether-hero-layer {
+  .aether-hero-layer,
+  .aether-hero-layer--visible {
     transition-duration: 1ms !important;
   }
 
   .aether-sheen-once,
   .aether-hero-kenburns,
   .aether-stagger-reveal,
+  .aether-switch-reveal-next,
+  .aether-switch-reveal-prev,
+  .aether-card-3d-switch-next,
+  .aether-card-3d-switch-prev,
   .aether-effect-ring,
-  .aether-effect-aura {
+  .aether-effect-aura,
+  .aether-intro-emblem-shell,
+  .aether-intro-stroke-outer,
+  .aether-intro-stroke-inner,
+  .aether-intro-fill,
+  .aether-intro-core-fill,
+  .aether-intro-sheen,
+  .aether-intro-flare,
+  .aether-intro-ring-1,
+  .aether-intro-ring-2,
+  .aether-intro-aura,
+  .aether-intro-wordmark,
+  .aether-intro-divider,
+  .aether-intro-subtitle {
     animation: none !important;
   }
 }
@@ -293,6 +596,8 @@ html[data-game-standby="true"] .bg-black\/80 {
 
 html[data-game-standby="true"] .aether-sheen-once,
 html[data-game-standby="true"] .aether-hero-kenburns,
+html[data-game-standby="true"] .aether-card-3d-switch-next,
+html[data-game-standby="true"] .aether-card-3d-switch-prev,
 html[data-game-standby="true"] .aether-effect-ring,
 html[data-game-standby="true"] .aether-effect-aura {
   animation: none !important;

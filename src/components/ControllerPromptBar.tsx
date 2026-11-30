@@ -66,9 +66,13 @@ export const ControllerPromptBar: React.FC<ControllerPromptBarProps> = ({
 
     if (activeScope === 'profile-page') {
       return [
+        { button: 'dpad', label: 'Navigate' },
         { button: 'lb', label: 'Prev Tab' },
         { button: 'rb', label: 'Next Tab' },
-        { button: 'confirm', label: 'Select' },
+        {
+          button: 'confirm',
+          label: focusedControlKind === 'input' ? 'Edit Text' : 'Select',
+        },
         { button: 'start', label: 'Settings' },
         { button: 'select', label: 'Friends' },
         { button: 'back', label: 'Close' },
@@ -82,7 +86,6 @@ export const ControllerPromptBar: React.FC<ControllerPromptBarProps> = ({
           { button: 'lb', label: 'Prev Category' },
           { button: 'rb', label: 'Next Category' },
           { button: 'confirm', label: 'Toggle / Edit' },
-          { button: 'rt', label: 'Profile' },
           { button: 'back', label: 'Close' },
         ];
       }
@@ -134,10 +137,9 @@ export const ControllerPromptBar: React.FC<ControllerPromptBarProps> = ({
 
     return [
       { button: 'confirm', label: hasSelectedGame ? 'Play' : 'Select' },
-      { button: 'x', label: 'Search / Add' },
+      { button: 'y', label: 'Search Games (.exe)' },
       { button: 'select', label: 'Friends' },
       { button: 'start', label: 'Settings' },
-      { button: 'rt', label: 'Profile' },
       ...(gameRunning ? [{ button: 'guide' as const, label: 'Overlay' }] : []),
     ];
   }, [

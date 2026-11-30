@@ -94,7 +94,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'AetherPlay/1.0.1',
+        'User-Agent': 'AetherPlay/1.0.6',
       },
     });
     if (!res.ok) return null;
@@ -144,20 +144,20 @@ async function searchOfficialGiphy(trimmedQuery, apiKey, limit) {
   for (const row of json.data) {
     const images = row?.images || {};
     const gifUrl =
-      images.fixed_width?.url ||
-      images.fixed_width_small?.url ||
       images.downsized?.url ||
+      images.fixed_height?.url ||
+      images.fixed_width?.url ||
       images.original?.url ||
       '';
     const previewUrl =
+      images.fixed_height?.webp ||
       images.fixed_width?.webp ||
-      images.fixed_width_small?.webp ||
-      images.fixed_width?.url ||
+      images.downsized?.url ||
       gifUrl;
     const mp4Url =
-      images.fixed_width?.mp4 ||
-      images.fixed_width_small?.mp4 ||
+      images.fixed_height?.mp4 ||
       images.downsized_small?.mp4 ||
+      images.fixed_width?.mp4 ||
       '';
 
     if (!isAllowedSafeGifMediaUrl(gifUrl)) continue;
@@ -194,8 +194,9 @@ async function searchOfficialTenorV2(trimmedQuery, apiKey, limit) {
   const items = [];
   for (const row of json.results) {
     const formats = row?.media_formats || {};
-    const gifUrl = formats.tinygif?.url || formats.gif?.url || '';
-    const mp4Url = formats.tinymp4?.url || formats.mp4?.url || '';
+    const gifUrl = formats.gif?.url || formats.tinygif?.url || '';
+    const previewUrl = formats.tinygif?.url || formats.gif?.url || gifUrl;
+    const mp4Url = formats.mp4?.url || formats.tinymp4?.url || '';
     if (!isAllowedSafeGifMediaUrl(gifUrl)) continue;
 
     const title = String(
@@ -209,7 +210,7 @@ async function searchOfficialTenorV2(trimmedQuery, apiKey, limit) {
       id: `tenor-${row.id || items.length}`,
       title: title || trimmedQuery || 'Trending GIF',
       url: gifUrl,
-      previewUrl: gifUrl,
+      previewUrl: isAllowedSafeGifMediaUrl(previewUrl) ? previewUrl : gifUrl,
       mp4Url: isAllowedSafeGifMediaUrl(mp4Url) ? mp4Url : undefined,
       keywords: trimmedQuery ? [trimmedQuery.toLowerCase()] : ['trending'],
     });
@@ -288,7 +289,7 @@ async function searchPublicGiphyFallback(trimmedQuery, limit) {
 
     const existing = grouped.get(mediaId) || { id: mediaId };
     if (variant === '200w.webp' || variant === 'giphy.webp') {
-      if (!existing.webp || variant === '200w.webp') existing.webp = rawUrl;
+      if (!existing.webp || variant === 'giphy.webp') existing.webp = rawUrl;
     } else if (variant === '200w.gif' || variant === 'giphy.gif') {
       if (!existing.gif || variant === 'giphy.gif') existing.gif = rawUrl;
     } else if (variant === 'giphy.mp4') {

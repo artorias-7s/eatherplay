@@ -4,7 +4,14 @@ import path from 'node:path';
 const ROOT_DIR = process.cwd();
 const PKG_PATH = path.join(ROOT_DIR, 'package.json');
 const ENV_PUBLISH_PATH = path.join(ROOT_DIR, '.env.publish');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
+
+function getOutputDir() {
+  if (fs.existsSync(path.join(DIST_DIR, 'latest.yml'))) return DIST_DIR;
+  if (fs.existsSync(path.join(RELEASE_DIR, 'latest.yml'))) return RELEASE_DIR;
+  return DIST_DIR;
+}
 
 function loadTokenFromEnvPublish() {
   if (!fs.existsSync(ENV_PUBLISH_PATH)) return '';
@@ -30,34 +37,35 @@ function getRepoTarget(pkg) {
   const gh = pubList.find((p) => p && p.provider === 'github') || {};
   return {
     owner: gh.owner || 'artorias-7s',
-    repo: gh.repo || 'AetherPlay-',
+    repo: gh.repo || 'AetherPlay',
   };
 }
 
 function resolveAssetsToUpload() {
-  const latestYmlPath = path.join(RELEASE_DIR, 'latest.yml');
+  const outputDir = getOutputDir();
+  const latestYmlPath = path.join(outputDir, 'latest.yml');
   if (!fs.existsSync(latestYmlPath)) {
-    throw new Error('release/latest.yml was not generated. Run electron-builder first.');
+    throw new Error('dist/latest.yml was not generated. Run electron-builder first.');
   }
 
   const ymlContent = fs.readFileSync(latestYmlPath, 'utf8');
   const pathMatch = ymlContent.match(/^path:\s*(.+)$/m);
   let exeName = pathMatch ? pathMatch[1].trim().replace(/^["']|["']$/g, '') : '';
 
-  if (!exeName || !fs.existsSync(path.join(RELEASE_DIR, exeName))) {
+  if (!exeName || !fs.existsSync(path.join(outputDir, exeName))) {
     const exeFiles = fs
-      .readdirSync(RELEASE_DIR)
+      .readdirSync(outputDir)
       .filter((f) => f.toLowerCase().endsWith('.exe'));
     if (exeFiles.length === 0) {
-      throw new Error('No Windows installer (.exe) found inside release/.');
+      throw new Error(`No Windows installer (.exe) found inside ${path.basename(outputDir)}/.`);
     }
     exeName = exeFiles[0];
   }
 
-  return [
+  const assets = [
     {
       name: exeName,
-      fullPath: path.join(RELEASE_DIR, exeName),
+      fullPath: path.join(outputDir, exeName),
       contentType: 'application/octet-stream',
     },
     {
@@ -66,6 +74,18 @@ function resolveAssetsToUpload() {
       contentType: 'text/yaml',
     },
   ];
+
+  const blockmapName = `${exeName}.blockmap`;
+  const blockmapPath = path.join(outputDir, blockmapName);
+  if (fs.existsSync(blockmapPath)) {
+    assets.push({
+      name: blockmapName,
+      fullPath: blockmapPath,
+      contentType: 'application/octet-stream',
+    });
+  }
+
+  return assets;
 }
 
 async function githubRequest(url, token, options = {}) {

@@ -76,6 +76,7 @@ export type ProfileEffectId =
 export interface UserProfile {
   id: string;
   username: string;
+  usernameChangedAt?: string;
   tagCode: string;
   email?: string;
   avatarUrl: string;
@@ -277,6 +278,7 @@ export interface LauncherSettings {
   welcomeAudioUrl: string;
   welcomeAudioName: string;
   hapticsEnabled: boolean;
+  voiceNoiseSuppression?: boolean;
   controllerMappings?: PersistedControllerMappings;
   doNotDisturb: boolean;
   display: DisplaySettings;
@@ -287,6 +289,10 @@ export interface LauncherSettings {
   hasTenorKey?: boolean;
   steamId64: string;
   autoStartOnBoot?: boolean;
+  discordRpcEnabled?: boolean;
+  discordRpcShowBrowsing?: boolean;
+  discordRpcShowElapsed?: boolean;
+  discordClientId?: string;
 }
 
 export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
@@ -306,6 +312,7 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   welcomeAudioUrl: '',
   welcomeAudioName: '',
   hapticsEnabled: true,
+  voiceNoiseSuppression: true,
   controllerMappings: {},
   doNotDisturb: false,
   autoStartOnBoot: false,
@@ -327,6 +334,10 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
   hasGiphyKey: false,
   hasTenorKey: false,
   steamId64: '',
+  discordRpcEnabled: true,
+  discordRpcShowBrowsing: true,
+  discordRpcShowElapsed: true,
+  discordClientId: '',
 };
 
 export interface SystemUpdaterState {
@@ -344,5 +355,43 @@ export interface SystemUpdaterState {
   latestVersion: string | null;
   percent: number;
   restartCountdown: number | null;
+  releaseUrl?: string | null;
   message: string | null;
+}
+
+export type NewsTopic = 'general' | 'pc' | 'deals' | 'updates' | 'features';
+
+export interface NewsArticle {
+  id: string;
+  title: string;
+  summary: string;
+  url: string;
+  sourceId: string;
+  sourceName: string;
+  topic: NewsTopic;
+  tags: string[];
+  author: string;
+  imageUrl: string;
+  publishedAt: string;
+}
+
+export interface NewsFeedResponse {
+  ok: boolean;
+  items: NewsArticle[];
+  sources: string[];
+  fetchedAt: string;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface DiscordRpcStatus {
+  supported: boolean;
+  enabled: boolean;
+  connected: boolean;
+  hasClientId: boolean;
+  clientId: string;
+  discordUser: string | null;
+  statusText: string;
+  currentDetails: string;
+  currentState: string;
 }

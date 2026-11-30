@@ -137,13 +137,13 @@ export const OverlayBrowser: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex flex-col gap-3 min-h-[420px]">
+    <div className="flex-1 min-h-0 h-full flex flex-col gap-2.5">
       <form
         onSubmit={(e) => {
           e.preventDefault();
           navigateTo(addressInput);
         }}
-        className="flex flex-wrap items-center gap-2"
+        className="shrink-0 flex flex-wrap items-center gap-2"
       >
         <div className="flex items-center gap-1">
           <button
@@ -208,7 +208,7 @@ export const OverlayBrowser: React.FC = () => {
         </span>
       </form>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="shrink-0 flex flex-wrap items-center gap-2">
         {SAFE_BOOKMARKS.map((bm) => (
           <button
             key={bm.url}
@@ -227,23 +227,24 @@ export const OverlayBrowser: React.FC = () => {
       </div>
 
       {blockedNotice && (
-        <p className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
+        <p className="shrink-0 p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200">
           {blockedNotice}
         </p>
       )}
 
       {inElectron ? (
-        <div className="flex-1 rounded-xl overflow-hidden border border-white/15 bg-white min-h-[340px]">
+        <div className="flex-1 min-h-[480px] rounded-xl overflow-hidden border border-white/15 bg-white flex">
           {React.createElement('webview', {
             ref: webviewRef,
             src: activeUrl,
             partition: 'persist:overlay-browser',
             allowpopups: 'false',
-            className: 'w-full h-full min-h-[340px]',
+            className: 'w-full h-full flex-1',
+            style: { width: '100%', height: '100%', display: 'inline-flex' },
           })}
         </div>
       ) : (
-        <div className="flex-1 rounded-2xl border border-white/10 bg-black/40 p-6 flex flex-col items-center justify-center text-center gap-3 min-h-[320px]">
+        <div className="flex-1 min-h-[480px] rounded-2xl border border-white/10 bg-black/40 p-6 flex flex-col items-center justify-center text-center gap-3">
           <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center">
             <Globe className="w-6 h-6 text-blue-300" />
           </div>

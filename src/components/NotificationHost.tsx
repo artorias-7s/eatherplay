@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { LauncherNotification } from '../types/launcher';
+import { AvatarMedia, sanitizeMediaUrl } from './AvatarMedia';
 
 interface NotificationHostProps {
   notifications: LauncherNotification[];
@@ -52,25 +53,16 @@ export const NotificationHost: React.FC<NotificationHostProps> = ({
             onClick={() => onDismiss(n.id)}
             className="pointer-events-auto cursor-pointer flex items-start gap-3 p-3.5 rounded-2xl bg-[#0D1322]/90 backdrop-blur-xl border border-white/15 shadow-2xl"
           >
-            {n.avatarUrl ? (
+            {sanitizeMediaUrl(n.avatarUrl) ? (
               <div className="w-10 h-10 rounded-full overflow-hidden border border-white/25 bg-[#06080D] shrink-0">
-                {n.avatarIsVideo ? (
-                  <video
-                    src={n.avatarUrl}
-                    autoPlay
-                    loop
-                    muted
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <img
-                    src={n.avatarUrl}
-                    alt={n.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                )}
+                <AvatarMedia
+                  src={n.avatarUrl}
+                  isVideo={n.avatarIsVideo}
+                  alt={n.title}
+                  fallbackText={n.title}
+                  accentColor={n.accentColor}
+                  fallbackClassName="w-full h-full flex items-center justify-center text-sm font-bold text-white"
+                />
               </div>
             ) : n.kind === 'message' ? (
               <div
@@ -95,7 +87,13 @@ export const NotificationHost: React.FC<NotificationHostProps> = ({
                     n.action?.onClick();
                     onDismiss(n.id);
                   }}
-                  className="mt-2 inline-flex items-center px-3 py-1.5 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 border border-rose-400/45 text-[11px] font-semibold text-rose-100 transition-colors"
+                  className={`mt-2 inline-flex items-center px-3 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    n.kind === 'safety'
+                      ? 'bg-rose-500/25 hover:bg-rose-500/40 border-rose-400/45 text-rose-100'
+                      : n.kind === 'download'
+                        ? 'bg-emerald-500/25 hover:bg-emerald-500/40 border-emerald-400/45 text-emerald-100'
+                        : 'bg-sky-500/25 hover:bg-sky-500/40 border-sky-400/45 text-sky-100'
+                  }`}
                 >
                   {n.action.label}
                 </button>

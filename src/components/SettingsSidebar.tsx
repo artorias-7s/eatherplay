@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AudioLines,
   BellOff,
   Bluetooth,
   Check,
@@ -28,6 +29,7 @@ import {
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
 import {
   BackgroundMode,
+  DiscordRpcStatus,
   DisplayMode,
   LauncherSettings,
   OverlayPosition,
@@ -35,7 +37,14 @@ import {
   SystemUpdaterState,
   UserProfile,
 } from '../types/launcher';
+import {
+  APP_VERSION,
+  formatDisplayVersion,
+  GITHUB_RELEASES_PAGE_URL,
+} from '../utils/appVersion';
 import { audioEngine } from '../utils/audioEngine';
+import { voiceEngine } from '../utils/voiceEngine';
+import { AvatarMedia } from './AvatarMedia';
 import {
   CONTROLLER_ACTIONS,
   getControllerActionMeta,
@@ -245,6 +254,7 @@ interface SettingsSidebarProps {
   onSwitchAccount: () => void;
   onDeleteAccount: () => Promise<void>;
   onExitApp?: () => Promise<void> | void;
+  onOpenControllerTester?: () => void;
 }
 
 const ACCENT_SWATCHES = [
@@ -276,6 +286,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   onSwitchAccount,
   onDeleteAccount,
   onExitApp,
+  onOpenControllerTester,
 }) => {
   const [category, setCategory] = useState<ConsoleSettingsCategory>(() =>
     resolveCategory(initialTab),
@@ -299,6 +310,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [pairingBtRumble, setPairingBtRumble] = useState(false);
   const [musicPlaying, setMusicPlaying] = useState(() => audioEngine.isMusicPlaying());
+  const [startupPreviewing, setStartupPreviewing] = useState(() =>
+    audioEngine.isPreviewingStartup(),
+  );
+  const [discordClientIdInput, setDiscordClientIdInput] = useState(
+    settings.discordClientId || '',
+  );
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
+  const [discordSaveNote, setDiscordSaveNote] = useState<string | null>(null);
 
   const apiVaultRef = useRef<HTMLFormElement | null>(null);
   const overlaySectionRef = useRef<HTMLDivElement | null>(null);
@@ -355,7 +374,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     {
       id: 'account',
       label: 'Account & Privacy',
-      subtitle: 'Session, API Vault & Keys',
+      subtitle: 'Session, API Vault & Discord',
       icon: <KeyRound className="w-4 h-4" />,
     },
     {
@@ -383,7 +402,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   ];
 
   useEffect(() => {
-    return audioEngine.subscribePlayback(setMusicPlaying);
+    const unsubPlay = audioEngine.subscribePlayback(setMusicPlaying);
+    const unsubPreview = audioEngine.subscribeStartupPreview(setStartupPreviewing);
+    return () => {
+      unsubPlay();
+      unsubPreview();
+    };
   }, []);
 
   useEffect(() => {
@@ -397,12 +421,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     const nextCategory = resolveCategory(initialTab);
     setCategory(nextCategory);
     setSteamId64(settings.steamId64);
+    setDiscordClientIdInput(settings.discordClientId || '');
     setSavedNotice(null);
     setSavedError(null);
+    setDiscordSaveNote(null);
     setConfirmDelete(false);
     setDeleteError(null);
 
+    let active = true;
     getEncryptedSecrets().then((s) => {
+      if (!active) return;
       setSteamGridKey(s.steamGridDbApiKey || '');
       setSteamWebKey(s.steamWebApiKey || '');
       setGiphyKey(s.giphyApiKey || '');
@@ -410,10 +438,22 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
     });
     getAutoStartEnabled()
       .then((res) => {
+        if (!active) return;
         setAutoStartEnabledState(Boolean(res.enabled));
         setAutoStartSupported(Boolean(res.supported));
       })
       .catch(() => undefined);
+
+    window.electronAPI
+      ?.getDiscordRpcStatus?.()
+      .then((st) => {
+        if (active && st) setDiscordStatus(st);
+      })
+      .catch(() => undefined);
+
+    const unsubDiscord = window.electronAPI?.onDiscordRpcStatus?.((st) => {
+      if (active) setDiscordStatus(st);
+    });
 
     const timer = window.setTimeout(() => {
       if (initialTab === 'integrations') {
@@ -425,8 +465,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       }
     }, 80);
 
-    return () => window.clearTimeout(timer);
-  }, [isOpen, initialTab, settings.steamId64]);
+    return () => {
+      active = false;
+      unsubDiscord?.();
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, initialTab, settings.steamId64, settings.discordClientId]);
 
   const cycleCategory = (dir: -1 | 1) => {
     if (confirmDelete) return;
@@ -1074,6 +1118,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       audioEngine.setMusicPaused(!val);
                     }}
                   />
+
+                  <ToggleSwitch
+                    label="Voice Call Noise Suppression"
+                    description="Suppress fan hum, keyboard clicks, and room noise during Aether Voice calls"
+                    icon={<AudioLines className="w-4 h-4" />}
+                    checked={settings.voiceNoiseSuppression ?? true}
+                    onToggle={(val) => {
+                      onUpdateSettings({ voiceNoiseSuppression: val });
+                      voiceEngine.setNoiseSuppression(val);
+                    }}
+                  />
                 </section>
 
                 <section className="space-y-3">
@@ -1126,7 +1181,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <p className="text-xs text-slate-400 truncate mt-0.5">
                         {settings.customAudioName
                           ? `Track: ${settings.customAudioName}`
-                          : `Built-In Procedural ${activeTheme.name} Synth`}
+                          : 'Built-In AetherPlay Home Menu Ambient (2:40 Loop)'}
                       </p>
                     </div>
 
@@ -1188,7 +1243,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset to Built-In Synth</span>
+                        <span>Reset to Built-In Soundtrack</span>
                       </button>
                     )}
 
@@ -1207,18 +1262,47 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div>
                     <p className="text-sm font-semibold text-white">
-                      Welcome &amp; Account Screen Track (.mp3, .wav, .ogg)
+                      Startup &amp; Welcome Screen Audio (.mp3, .wav, .ogg)
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5">
                       {settings.welcomeAudioName
                         ? `Active Login Track: ${settings.welcomeAudioName}`
-                        : 'Using built-in Welcome & Account Selection ambient pads'}
+                        : 'Using built-in AetherPlay Futuristic Startup Sound (2:00)'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
                     <button
                       type="button"
                       data-focusable="true"
+                      data-controller-focusable="true"
+                      onClick={() => {
+                        const active = audioEngine.toggleStartupPreview();
+                        if (active && (!settings.soundEnabled || !musicEnabled)) {
+                          onUpdateSettings({ soundEnabled: true, musicEnabled: true });
+                        }
+                      }}
+                      className={`h-9 inline-flex items-center gap-2 px-4 rounded-xl text-xs font-semibold transition-colors ${
+                        startupPreviewing
+                          ? 'bg-sky-500/25 border border-sky-400/50 text-sky-100'
+                          : 'bg-white/10 hover:bg-white/15 border border-white/10 text-white'
+                      }`}
+                    >
+                      {startupPreviewing ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5" />
+                          <span>Stop Startup Preview</span>
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Preview Startup Sound</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      data-controller-focusable="true"
                       onClick={handlePickWelcomeMusic}
                       className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
@@ -1229,6 +1313,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <button
                         type="button"
                         data-focusable="true"
+                        data-controller-focusable="true"
                         onClick={() => {
                           audioEngine.playBack();
                           onUpdateSettings({ welcomeAudioUrl: '', welcomeAudioName: '' });
@@ -1236,7 +1321,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Use Built-In Login Audio</span>
+                        <span>Use Built-In Startup Sound</span>
                       </button>
                     )}
                   </div>
@@ -1342,6 +1427,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <Vibrate className="w-4 h-4" />
                       <span>Test Controller Vibration</span>
                     </button>
+
+                    {onOpenControllerTester && (
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          audioEngine.playConfirm();
+                          onOpenControllerTester();
+                        }}
+                        className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors"
+                      >
+                        <Gamepad2 className="w-4 h-4 text-emerald-300" />
+                        <span>Open Live Controller Tester</span>
+                      </button>
+                    )}
                   </div>
 
                   {vibrationStatus && (
@@ -1532,7 +1632,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     {(['Navigation', 'Core Actions', 'Launcher Shortcuts'] as const).map(
                       (groupName) => {
                         const groupActions = CONTROLLER_ACTIONS.filter(
-                          (a) => a.category === groupName,
+                          (a) =>
+                            a.category === groupName && a.id !== 'lt' && a.id !== 'rt',
                         );
                         const defaults = getDefaultBindingsForProfile(
                           detectedProfile.id,
@@ -1624,16 +1725,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-3.5 min-w-0">
                     <div className="w-11 h-11 rounded-full overflow-hidden border border-white/20 bg-[#06080D] flex items-center justify-center shrink-0">
-                      {profile?.avatarUrl && !profile.avatarIsVideo ? (
-                        <img
-                          src={profile.avatarUrl}
-                          alt={profile.username}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <UserCheck className="w-5 h-5 text-sky-300" />
-                      )}
+                      <AvatarMedia
+                        src={profile?.avatarUrl}
+                        isVideo={profile?.avatarIsVideo}
+                        alt={profile?.username || 'Account'}
+                        fallbackText={profile?.username}
+                        accentColor={profile?.accentColor}
+                        fallbackNode={<UserCheck className="w-5 h-5 text-sky-300" />}
+                      />
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-white truncate">
@@ -1907,6 +2006,163 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   </div>
                 </form>
 
+                {/* Discord Rich Presence */}
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        Discord Rich Presence
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Broadcast the game you are playing and elapsed session time to your Discord profile
+                      </p>
+                    </div>
+                    <span
+                      className={`text-xs font-medium ${
+                        discordStatus?.connected
+                          ? 'text-emerald-300'
+                          : settings.discordRpcEnabled === false
+                            ? 'text-slate-400'
+                            : 'text-sky-300'
+                      }`}
+                    >
+                      {isElectronRuntime()
+                        ? discordStatus?.statusText || 'Checking Discord client...'
+                        : 'Windows Desktop App Only'}
+                    </span>
+                  </div>
+
+                  <ToggleSwitch
+                    label="Enable Discord Rich Presence"
+                    description="Connects directly to your running Discord desktop app over local IPC"
+                    checked={settings.discordRpcEnabled !== false}
+                    onToggle={(val) => {
+                      setDiscordSaveNote(null);
+                      onUpdateSettings({ discordRpcEnabled: val });
+                    }}
+                  />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <ToggleSwitch
+                      label="Share Library Browsing"
+                      description="Show when browsing titles in AetherPlay"
+                      checked={settings.discordRpcShowBrowsing !== false}
+                      disabled={settings.discordRpcEnabled === false}
+                      onToggle={(val) => onUpdateSettings({ discordRpcShowBrowsing: val })}
+                    />
+                    <ToggleSwitch
+                      label="Show Elapsed Timer"
+                      description="Display active session timer on Discord"
+                      checked={settings.discordRpcShowElapsed !== false}
+                      disabled={settings.discordRpcEnabled === false}
+                      onToggle={(val) => onUpdateSettings({ discordRpcShowElapsed: val })}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="discord-client-id" className="block text-xs text-slate-300">
+                        Discord Application Client ID (Snowflake)
+                      </label>
+                      {isElectronRuntime() ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void window.electronAPI?.openExternal?.(
+                              'https://discord.com/developers/applications',
+                            )
+                          }
+                          className="text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
+                        >
+                          Open Discord Developer Portal
+                        </button>
+                      ) : (
+                        <a
+                          href="https://discord.com/developers/applications"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
+                        >
+                          Open Discord Developer Portal
+                        </a>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        id="discord-client-id"
+                        type="text"
+                        value={discordClientIdInput}
+                        onChange={(e) => setDiscordClientIdInput(e.target.value)}
+                        placeholder="e.g. 1234567890123456789 (17–22 digits)"
+                        className="flex-1 min-w-[220px] h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
+                      />
+                      <button
+                        type="button"
+                        data-focusable="true"
+                        onClick={() => {
+                          const trimmed = discordClientIdInput.trim();
+                          if (trimmed && !/^\d{17,22}$/.test(trimmed)) {
+                            audioEngine.playError();
+                            setDiscordSaveNote(
+                              'Discord Application ID must be 17 to 22 digits (numbers only).',
+                            );
+                            return;
+                          }
+                          audioEngine.playConfirm();
+                          onUpdateSettings({ discordClientId: trimmed });
+                          setDiscordSaveNote(
+                            trimmed
+                              ? 'Discord Application ID saved and connecting.'
+                              : 'Discord Application ID cleared.',
+                          );
+                        }}
+                        className="h-10 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors shrink-0"
+                      >
+                        Save ID
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Create an app named &ldquo;AetherPlay&rdquo; in the Discord Developer Portal and copy its Application ID here.
+                    </p>
+                  </div>
+
+                  {discordSaveNote && (
+                    <p className="p-3 rounded-xl bg-sky-500/12 border border-sky-400/35 text-xs text-sky-200">
+                      {discordSaveNote}
+                    </p>
+                  )}
+
+                  {/* Discord Profile Activity Preview */}
+                  <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
+                    <p className="text-[11px] font-semibold text-slate-300">
+                      Discord Activity Preview
+                    </p>
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-500/30 to-indigo-600/30 border border-sky-400/35 flex items-center justify-center shrink-0">
+                        <Gamepad2 className="w-5 h-5 text-sky-200" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">
+                          AetherPlay
+                        </p>
+                        <p className="text-xs text-slate-300 truncate">
+                          {discordStatus?.currentDetails ||
+                            (settings.discordRpcEnabled === false
+                              ? 'Rich Presence Disabled'
+                              : settings.discordRpcShowBrowsing !== false
+                                ? 'Browsing Library · AetherPlay'
+                                : 'Playing Active Game')}
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate tabular-nums">
+                          {discordStatus?.currentState ||
+                            `${profile?.username || 'Player'} · AetherPlay Console`}
+                          {settings.discordRpcShowElapsed !== false ? ' · 00:01 elapsed' : ''}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
                 <section className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/30 space-y-3">
                   <h3 className="text-sm font-semibold text-rose-200">
                     Delete Aether Account &amp; Local Vault
@@ -1946,12 +2202,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <p className="text-xs text-slate-400 mt-0.5">
                         Installed Version:{' '}
                         <span className="font-mono text-white font-semibold">
-                          v{updaterState?.currentVersion || '1.0.1'}
+                          {formatDisplayVersion(updaterState?.currentVersion || APP_VERSION)}
                         </span>
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
-                      github.com/artorias-7s/AetherPlay-
+                      github.com/artorias-7s/AetherPlay
                     </span>
                   </div>
 
@@ -1960,7 +2216,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <div className="flex items-center justify-between text-xs text-sky-100 font-medium">
                         <span>
                           Downloading System Update{' '}
-                          {updaterState.latestVersion ? `v${updaterState.latestVersion}` : ''}
+                          {updaterState.latestVersion
+                            ? formatDisplayVersion(updaterState.latestVersion)
+                            : ''}
                           ...
                         </span>
                         <span className="font-mono tabular-nums">{updaterState.percent}%</span>
@@ -1979,7 +2237,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <div className="text-xs text-emerald-100">
                         <p className="font-semibold">
                           System Update{' '}
-                          {updaterState.latestVersion ? `v${updaterState.latestVersion} ` : ''}
+                          {updaterState.latestVersion
+                            ? `${formatDisplayVersion(updaterState.latestVersion)} `
+                            : ''}
                           Ready
                         </p>
                         <p className="text-emerald-200/80 mt-0.5">
@@ -2001,9 +2261,52 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     </div>
                   )}
 
+                  {updaterState?.status === 'available' && (
+                    <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/40 flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs text-sky-100">
+                        <p className="font-semibold">
+                          Update {formatDisplayVersion(updaterState.latestVersion || APP_VERSION)} Available
+                        </p>
+                        <p className="text-sky-200/80 mt-0.5">
+                          {updaterState.message ||
+                            'A newer AetherPlay release is available on GitHub Releases.'}
+                        </p>
+                      </div>
+                      {isElectronRuntime() && window.electronAPI?.openExternal ? (
+                        <button
+                          type="button"
+                          data-focusable="true"
+                          data-controller-focusable="true"
+                          onClick={() =>
+                            void window.electronAPI?.openExternal?.(
+                              updaterState.releaseUrl || GITHUB_RELEASES_PAGE_URL,
+                            )
+                          }
+                          className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-xs font-semibold text-[#06080D]"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Open Release</span>
+                        </button>
+                      ) : (
+                        <a
+                          href={updaterState.releaseUrl || GITHUB_RELEASES_PAGE_URL}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-focusable="true"
+                          data-controller-focusable="true"
+                          className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-xs font-semibold text-[#06080D]"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Open Release</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
+
                   {updaterState?.message &&
                     updaterState.status !== 'downloading' &&
-                    updaterState.status !== 'downloaded' && (
+                    updaterState.status !== 'downloaded' &&
+                    updaterState.status !== 'available' && (
                       <p
                         className={`p-3 rounded-xl text-xs border ${
                           updaterState.status === 'error'
@@ -2103,16 +2406,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <p className="text-xs text-slate-400 mt-0.5">
                         Version{' '}
                         <span className="font-mono text-white font-semibold">
-                          v{updaterState?.currentVersion || '1.0.1'}
+                          {formatDisplayVersion(updaterState?.currentVersion || APP_VERSION)}
                         </span>
                       </p>
                     </div>
                     <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] font-mono text-sky-300">
-                      github.com/artorias-7s/AetherPlay-
+                      github.com/artorias-7s/AetherPlay
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    High-FPS desktop game launcher featuring a controller-driven 2D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with 720p60 screen sharing.
+                    High-FPS desktop game launcher featuring a controller-driven 3D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with multi-resolution screen sharing.
                   </p>
                 </section>
 

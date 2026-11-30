@@ -17,6 +17,32 @@ import {
   isAllowedSafeGifUrl,
   validateRealEmail,
 } from './safetyModeration';
+import {
+  formatGamertagUnlockDate,
+  getGamertagCooldownStatus,
+  recordGamertagChangeTimestamp,
+} from './gamertagCooldown';
+
+const TRANSIENT_WARN_COOLDOWN_MS = 30_000;
+const lastTransientWarnAt = new Map<string, number>();
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isTransientNetworkError(err: unknown): boolean {
+  const text = (() => {
+    if (err instanceof Error) return `${err.name} ${err.message}`;
+    if (typeof err === 'object' && err !== null) {
+      const obj = err as { message?: unknown; details?: unknown; code?: unknown };
+      return `${String(obj.message || '')} ${String(obj.details || '')} ${String(obj.code || '')}`;
+    }
+    return String(err || '');
+  })();
+  return /failed to fetch|networkerror|network request failed|load failed|aborterror|socket closed|1006|connection closed|timed_out|err_network|err_internet_disconnected/i.test(
+    text,
+  );
+}
 
 function logSupabaseError(operation: string, err: unknown): string {
   const message =
@@ -25,6 +51,17 @@ function logSupabaseError(operation: string, err: unknown): string {
       : typeof err === 'object' && err !== null && 'message' in err
         ? String((err as { message: unknown }).message)
         : String(err || 'Unknown Supabase error');
+
+  if (isBrowserOffline() || isTransientNetworkError(err)) {
+    const now = Date.now();
+    const last = lastTransientWarnAt.get(operation) || 0;
+    if (now - last >= TRANSIENT_WARN_COOLDOWN_MS) {
+      lastTransientWarnAt.set(operation, now);
+      console.warn(`[Supabase] ${operation} transient network issue: ${message}`);
+    }
+    return message;
+  }
+
   console.error(`[Supabase] ${operation} failed: ${message}`, err);
   return message;
 }
@@ -42,7 +79,7 @@ function isUniqueViolationError(err: unknown): boolean {
 
 function createConfiguredClient(): SupabaseClient | null {
   if (!isSupabaseConfigured()) {
-    console.error(
+    console.warn(
       '[Supabase] Client unavailable: missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY in environment',
     );
     return null;
@@ -52,6 +89,11 @@ function createConfiguredClient(): SupabaseClient | null {
       auth: {
         persistSession: false,
         autoRefreshToken: true,
+      },
+      realtime: {
+        heartbeatIntervalMs: 25_000,
+        reconnectAfterMs: (tries: number) =>
+          Math.min(1000 * Math.pow(2, Math.max(0, tries - 1)), 30_000),
       },
     });
   } catch (err) {
@@ -88,6 +130,10 @@ export async function initAutoSupabaseConnection(options: {
   let retryTimer: number | null = null;
 
   const markOnline = async (userId: string) => {
+    if (isBrowserOffline()) {
+      if (!disposed) options.onStatusChange?.(false);
+      return;
+    }
     try {
       const { error } = await sb
         .from('profiles')
@@ -107,6 +153,10 @@ export async function initAutoSupabaseConnection(options: {
 
   const attemptRestore = async () => {
     if (disposed) return;
+    if (isBrowserOffline()) {
+      options.onStatusChange?.(false);
+      return;
+    }
     try {
       const { data: sessionData, error: sessionErr } = await sb.auth.getSession();
       if (sessionErr) {
@@ -133,7 +183,7 @@ export async function initAutoSupabaseConnection(options: {
       }
 
       if (!user) {
-        options.onStatusChange?.(navigator.onLine);
+        options.onStatusChange?.(!isBrowserOffline());
         return;
       }
 
@@ -190,6 +240,10 @@ export async function initAutoSupabaseConnection(options: {
 
   const handleOnline = () => {
     if (disposed) return;
+    try {
+      sb.realtime.connect();
+    } catch {
+    }
     if (activeUserId) {
       markOnline(activeUserId).catch(() => undefined);
     } else {
@@ -228,14 +282,49 @@ function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfil
     steamPersona || bronze || silver || gold || platinum || unlockedCount || totalCount,
   );
 
+  const cleanAvatarUrl = (() => {
+    const raw = typeof row.avatar_url === 'string' ? row.avatar_url.trim() : '';
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (
+      lower === 'null' ||
+      lower === 'undefined' ||
+      lower.startsWith('blob:') ||
+      lower.startsWith('media://')
+    ) {
+      return '';
+    }
+    return raw;
+  })();
+  const cleanBannerUrl = (() => {
+    const raw = typeof row.banner_url === 'string' ? row.banner_url.trim() : '';
+    if (!raw) return '';
+    const lower = raw.toLowerCase();
+    if (
+      lower === 'null' ||
+      lower === 'undefined' ||
+      lower.startsWith('blob:') ||
+      lower.startsWith('media://')
+    ) {
+      return '';
+    }
+    return raw;
+  })();
+  const inferredAvatarVideo =
+    Boolean(row.avatar_is_video) ||
+    /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(cleanAvatarUrl);
+
   return {
     id: String(row.id || ''),
     username: String(row.username || 'Player'),
+    usernameChangedAt: row.username_changed_at
+      ? String(row.username_changed_at)
+      : undefined,
     tagCode: String(row.tag_code || '#00001'),
     email: email || (row.email ? String(row.email) : undefined),
-    avatarUrl: String(row.avatar_url || ''),
-    avatarIsVideo: Boolean(row.avatar_is_video),
-    bannerUrl: String(row.banner_url || ''),
+    avatarUrl: cleanAvatarUrl,
+    avatarIsVideo: inferredAvatarVideo,
+    bannerUrl: cleanBannerUrl,
     accentColor: String(row.accent_color || '#3B82F6'),
     profileEffect: normalizeProfileEffect(row.profile_effect),
     bio: String(row.bio || ''),
@@ -802,6 +891,7 @@ export async function updateCloudProfile(
   userId: string,
   patch: Partial<{
     username: string;
+    username_changed_at: string | null;
     avatar_url: string;
     avatar_is_video: boolean;
     banner_url: string;
@@ -824,6 +914,9 @@ export async function updateCloudProfile(
   const sb = getSupabase();
   if (!sb) throw new Error('Supabase not configured');
 
+  let usernameActuallyChanged = false;
+  let nextUsernameChangedAt: string | undefined;
+
   if (patch.username !== undefined) {
     const clean = patch.username.trim();
     if (clean.length < 2 || clean.length > 24) {
@@ -831,7 +924,40 @@ export async function updateCloudProfile(
     }
     const check = evaluateTextSafety(clean);
     if (!check.allowed) throw new Error(check.reason);
-    patch.username = check.sanitizedText.trim();
+    const sanitizedUsername = check.sanitizedText.trim();
+
+    const { data: currentRow } = await sb
+      .from('profiles')
+      .select('username, username_changed_at')
+      .eq('id', userId)
+      .maybeSingle();
+
+    const existingUsername = String(
+      (currentRow as { username?: string } | null)?.username || '',
+    ).trim();
+    const existingChangedAt = (currentRow as { username_changed_at?: string | null } | null)
+      ?.username_changed_at;
+
+    usernameActuallyChanged =
+      !existingUsername ||
+      existingUsername.toLowerCase() !== sanitizedUsername.toLowerCase();
+
+    if (usernameActuallyChanged) {
+      const cooldown = getGamertagCooldownStatus({
+        id: userId,
+        usernameChangedAt: existingChangedAt ? String(existingChangedAt) : undefined,
+      });
+      if (cooldown.locked) {
+        const unlockDate = formatGamertagUnlockDate(cooldown.nextAvailableAt);
+        throw new Error(
+          `Gamertag can only be edited once every 30 days. Next change available ${unlockDate ? `on ${unlockDate}` : `in ${cooldown.remainingDays} days`}.`,
+        );
+      }
+      nextUsernameChangedAt = new Date().toISOString();
+      patch.username_changed_at = nextUsernameChangedAt;
+    }
+
+    patch.username = sanitizedUsername;
   }
   if (patch.bio !== undefined) {
     const check = evaluateTextSafety(patch.bio);
@@ -848,11 +974,20 @@ export async function updateCloudProfile(
 
   if (
     error &&
-    patch.profile_effect !== undefined &&
-    (error.code === 'PGRST204' || /profile_effect/i.test(error.message || ''))
+    (error.code === 'PGRST204' ||
+      /profile_effect|username_changed_at/i.test(error.message || ''))
   ) {
     const fallbackPatch = { ...patch };
-    delete fallbackPatch.profile_effect;
+    if (/profile_effect/i.test(error.message || '')) {
+      delete fallbackPatch.profile_effect;
+    }
+    if (/username_changed_at/i.test(error.message || '')) {
+      delete fallbackPatch.username_changed_at;
+    }
+    if (error.code === 'PGRST204' && Object.keys(fallbackPatch).length === Object.keys(patch).length) {
+      delete fallbackPatch.profile_effect;
+      delete fallbackPatch.username_changed_at;
+    }
     const retry = await sb
       .from('profiles')
       .update({ ...fallbackPatch, last_seen_at: new Date().toISOString() })
@@ -870,9 +1005,15 @@ export async function updateCloudProfile(
     const msg = logSupabaseError('profiles.update', error || 'Profile update failed');
     throw new Error(msg);
   }
+  if (usernameActuallyChanged && nextUsernameChangedAt) {
+    recordGamertagChangeTimestamp(userId, nextUsernameChangedAt);
+  }
   const mapped = mapProfileRow(data);
   if (patch.profile_effect !== undefined && !('profile_effect' in data)) {
     mapped.profileEffect = patch.profile_effect;
+  }
+  if (nextUsernameChangedAt && !mapped.usernameChangedAt) {
+    mapped.usernameChangedAt = nextUsernameChangedAt;
   }
   return mapped;
 }
@@ -890,6 +1031,10 @@ export async function uploadProfileMediaToCloud(
   }
   if (/^https:\/\//i.test(localMediaUrl)) {
     return localMediaUrl;
+  }
+  const lowerInput = localMediaUrl.toLowerCase();
+  if (lowerInput === 'null' || lowerInput === 'undefined') {
+    throw new Error('Invalid media URL selected.');
   }
 
   const { data: sessionData } = await sb.auth.getSession();
@@ -1238,8 +1383,15 @@ export function subscribeToAetherPresence(
                 );
             }
             handleSync();
-          } else if (status === 'CHANNEL_ERROR' && err) {
-            logSupabaseError('realtime:aether-presence', err);
+          } else if (
+            status === 'CHANNEL_ERROR' ||
+            status === 'TIMED_OUT' ||
+            status === 'CLOSED'
+          ) {
+            hub.subscribed = false;
+            if (status === 'CHANNEL_ERROR' && err) {
+              logSupabaseError('realtime:aether-presence', err);
+            }
           }
         });
 
@@ -1351,75 +1503,85 @@ export function markProfileOfflineKeepalive(userId: string): void {
 
 export async function searchNonDevUsers(query: string): Promise<UserProfile[]> {
   const sb = getSupabase();
-  if (!sb) return [];
+  if (!sb || isBrowserOffline()) return [];
   const check = evaluateTextSafety(query);
   if (!check.allowed) throw new Error(check.reason);
 
   const term = query.trim();
   if (!term) return [];
 
-  const { data, error } = await sb
-    .from('profiles')
-    .select('*')
-    .eq('is_dev', false)
-    .eq('is_banned', false)
-    .or(`username.ilike.%${term}%,tag_code.ilike.%${term}%`)
-    .limit(20);
+  try {
+    const { data, error } = await sb
+      .from('profiles')
+      .select('*')
+      .eq('is_dev', false)
+      .eq('is_banned', false)
+      .or(`username.ilike.%${term}%,tag_code.ilike.%${term}%`)
+      .limit(20);
 
-  if (error) {
-    logSupabaseError('searchNonDevUsers', error);
+    if (error) {
+      logSupabaseError('searchNonDevUsers', error);
+      return [];
+    }
+    if (!data) return [];
+    return data.map((row) => mapProfileRow(row));
+  } catch (err) {
+    logSupabaseError('searchNonDevUsers', err);
     return [];
   }
-  if (!data) return [];
-  return data.map((row) => mapProfileRow(row));
 }
 
 export async function fetchFriendsAndInvites(
   myUserId: string,
 ): Promise<FriendRecord[]> {
   const sb = getSupabase();
-  if (!sb) return [];
+  if (!sb || !myUserId || isBrowserOffline()) return [];
 
-  const { data: rows, error } = await sb
-    .from('friendships')
-    .select('*')
-    .or(`requester_id.eq.${myUserId},addressee_id.eq.${myUserId}`);
-  if (error) {
-    logSupabaseError('fetchFriendsAndInvites', error);
+  try {
+    const { data: rows, error } = await sb
+      .from('friendships')
+      .select('*')
+      .or(`requester_id.eq.${myUserId},addressee_id.eq.${myUserId}`);
+    if (error) {
+      logSupabaseError('fetchFriendsAndInvites', error);
+      return [];
+    }
+    if (!rows) return [];
+
+    const otherIds = rows
+      .filter((r) => r.status !== 'declined')
+      .map((r) => (r.requester_id === myUserId ? r.addressee_id : r.requester_id));
+    if (otherIds.length === 0) return [];
+
+    const { data: profiles, error: profErr } = await sb
+      .from('profiles')
+      .select('*')
+      .in('id', otherIds);
+    if (profErr) {
+      logSupabaseError('fetchFriendsAndInvites profiles', profErr);
+      return [];
+    }
+    const profMap = new Map((profiles || []).map((p) => [p.id, mapProfileRow(p)]));
+
+    const result: FriendRecord[] = [];
+    for (const r of rows) {
+      if (r.status === 'declined') continue;
+      const otherId = r.requester_id === myUserId ? r.addressee_id : r.requester_id;
+      const prof = profMap.get(otherId);
+      if (!prof) continue;
+      const relationStatus =
+        r.status === 'accepted'
+          ? 'accepted'
+          : r.requester_id === myUserId
+            ? 'pending_outgoing'
+            : 'pending_incoming';
+      result.push({ friendshipId: r.id, profile: prof, relationStatus });
+    }
+    return result;
+  } catch (err) {
+    logSupabaseError('fetchFriendsAndInvites', err);
     return [];
   }
-  if (!rows) return [];
-
-  const otherIds = rows
-    .filter((r) => r.status !== 'declined')
-    .map((r) => (r.requester_id === myUserId ? r.addressee_id : r.requester_id));
-  if (otherIds.length === 0) return [];
-
-  const { data: profiles, error: profErr } = await sb
-    .from('profiles')
-    .select('*')
-    .in('id', otherIds);
-  if (profErr) {
-    logSupabaseError('fetchFriendsAndInvites profiles', profErr);
-    return [];
-  }
-  const profMap = new Map((profiles || []).map((p) => [p.id, mapProfileRow(p)]));
-
-  const result: FriendRecord[] = [];
-  for (const r of rows) {
-    if (r.status === 'declined') continue;
-    const otherId = r.requester_id === myUserId ? r.addressee_id : r.requester_id;
-    const prof = profMap.get(otherId);
-    if (!prof) continue;
-    const relationStatus =
-      r.status === 'accepted'
-        ? 'accepted'
-        : r.requester_id === myUserId
-          ? 'pending_outgoing'
-          : 'pending_incoming';
-    result.push({ friendshipId: r.id, profile: prof, relationStatus });
-  }
-  return result;
 }
 
 export async function sendFriendInvite(myUserId: string, targetId: string) {
@@ -1454,6 +1616,63 @@ export async function respondFriendInvite(
   }
 }
 
+export function subscribeToIncomingFriendRequests(
+  myUserId: string,
+  callbacks: {
+    onChanged?: () => void;
+  },
+  channelSuffix = 'global',
+): () => void {
+  const sb = getSupabase();
+  if (!sb || !myUserId) return () => {};
+
+  const channelName = `incoming-friendships-${myUserId}-${channelSuffix}`;
+  let disposed = false;
+  let activeChannel: ReturnType<SupabaseClient['channel']> | null = null;
+
+  (async () => {
+    const { data } = await sb.auth.getSession();
+    if (disposed) return;
+    if (data.session?.access_token) {
+      sb.realtime.setAuth(data.session.access_token);
+    }
+
+    const channel = sb
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'friendships',
+          filter: `addressee_id=eq.${myUserId}`,
+        },
+        () => {
+          if (!disposed) callbacks.onChanged?.();
+        },
+      )
+      .subscribe((status, err) => {
+        if (status === 'CHANNEL_ERROR' && err) {
+          logSupabaseError(`realtime:${channelName}`, err);
+        }
+      });
+
+    if (disposed) {
+      sb.removeChannel(channel).catch(() => undefined);
+      return;
+    }
+    activeChannel = channel;
+  })().catch((err) => logSupabaseError(`realtime:${channelName}:init`, err));
+
+  return () => {
+    disposed = true;
+    if (activeChannel) {
+      sb.removeChannel(activeChannel).catch(() => undefined);
+      activeChannel = null;
+    }
+  };
+}
+
 export async function removeFriendRelation(
   myUserId: string,
   friendId: string,
@@ -1473,16 +1692,21 @@ export async function removeFriendRelation(
 }
 
 export function mapChatMessageRow(m: Record<string, unknown>): ChatMessage {
+  const body = String(m.body || '');
+  const messageType = (m.message_type as ChatMessage['messageType']) || 'text';
+  const mediaUrl = m.media_url ? String(m.media_url) : undefined;
+  const isRetracted =
+    Boolean(m.is_retracted) || (messageType === 'text' && body === '' && !mediaUrl);
   return {
     id: String(m.id || ''),
     senderId: String(m.sender_id || ''),
     recipientId: String(m.recipient_id || ''),
-    body: String(m.body || ''),
-    messageType: (m.message_type as ChatMessage['messageType']) || 'text',
-    mediaUrl: m.media_url ? String(m.media_url) : undefined,
+    body,
+    messageType,
+    mediaUrl,
     storagePath: m.storage_path ? String(m.storage_path) : undefined,
     reactions: (m.reactions as Record<string, string[]>) || {},
-    isRetracted: Boolean(m.is_retracted),
+    isRetracted,
     createdAt: String(m.created_at || new Date().toISOString()),
     expiresAt: String(m.expires_at || ''),
   };
@@ -1524,9 +1748,27 @@ export function getDmChannelName(userA: string, userB: string): string {
   return `dm-${[userA, userB].sort().join('-')}`;
 }
 
+export type ChatActivityKind = 'typing' | 'choosing_gif' | 'idle';
+
+export interface ChatActivityEvent {
+  userId: string;
+  kind: ChatActivityKind;
+  groupId?: string;
+  timestamp: number;
+}
+
+export interface RetractMessageResult<T> {
+  ok: boolean;
+  mode: 'retracted' | 'deleted' | 'failed';
+  message?: T | null;
+  error?: string;
+}
+
 interface ChatRoomCallbacks {
   onInsert?: (message: ChatMessage) => void;
   onUpdate?: (message: ChatMessage) => void;
+  onDelete?: (messageId: string) => void;
+  onActivity?: (activity: ChatActivityEvent) => void;
 }
 
 interface DmRoomHubEntry {
@@ -1597,7 +1839,11 @@ function acquireDmHubEntry(
   const dispatchInsert = (msg: ChatMessage | null) => {
     if (!msg || entry.disposed || !belongsToPair(msg)) return;
     for (const listener of entry.listeners) {
-      listener.onInsert?.(msg);
+      if (msg.isRetracted) {
+        listener.onUpdate?.(msg);
+      } else {
+        listener.onInsert?.(msg);
+      }
     }
   };
 
@@ -1605,6 +1851,34 @@ function acquireDmHubEntry(
     if (!msg || entry.disposed || !belongsToPair(msg)) return;
     for (const listener of entry.listeners) {
       listener.onUpdate?.(msg);
+    }
+  };
+
+  const dispatchDelete = (messageId: string) => {
+    if (!messageId || entry.disposed) return;
+    for (const listener of entry.listeners) {
+      listener.onDelete?.(messageId);
+    }
+  };
+
+  const dispatchActivity = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || entry.disposed) return;
+    const obj = raw as Record<string, unknown>;
+    const userId = String(obj.userId ?? obj.user_id ?? '');
+    const rawKind = String(obj.kind || '');
+    if (
+      userId !== entry.friendId ||
+      (rawKind !== 'typing' && rawKind !== 'choosing_gif' && rawKind !== 'idle')
+    ) {
+      return;
+    }
+    const ev: ChatActivityEvent = {
+      userId,
+      kind: rawKind,
+      timestamp: Number(obj.timestamp || Date.now()),
+    };
+    for (const listener of entry.listeners) {
+      listener.onActivity?.(ev);
     }
   };
 
@@ -1635,6 +1909,20 @@ function acquireDmHubEntry(
           const raw = record && 'payload' in record ? record.payload : envelope;
           dispatchUpdate(normalizeChatMessagePayload(raw));
         })
+        .on('broadcast', { event: 'message-deleted' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = (record && 'payload' in record ? record.payload : envelope) as
+            | Record<string, unknown>
+            | null
+            | undefined;
+          const messageId = String(raw?.messageId ?? raw?.id ?? '');
+          if (messageId) dispatchDelete(messageId);
+        })
+        .on('broadcast', { event: 'dm-activity' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = record && 'payload' in record ? record.payload : envelope;
+          dispatchActivity(raw);
+        })
         .on(
           'postgres_changes',
           {
@@ -1688,6 +1976,21 @@ function acquireDmHubEntry(
           (payload) => {
             if (payload.new) {
               dispatchUpdate(mapChatMessageRow(payload.new as Record<string, unknown>));
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'chat_messages',
+          },
+          (payload) => {
+            const oldRow = (payload.old || {}) as Record<string, unknown>;
+            const deletedId = String(oldRow.id || '');
+            if (deletedId) {
+              dispatchDelete(deletedId);
             }
           },
         )
@@ -1700,6 +2003,7 @@ function acquireDmHubEntry(
             status === 'TIMED_OUT' ||
             status === 'CLOSED'
           ) {
+            entry.isSubscribed = false;
             if (status === 'CHANNEL_ERROR' && err) {
               logSupabaseError(`realtime:${topic}`, err);
             }
@@ -1747,6 +2051,88 @@ export async function broadcastDirectMessage(message: ChatMessage): Promise<void
   } finally {
     entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
     cleanupDmHubEntryIfUnused(entry, sb);
+  }
+}
+
+export async function broadcastDirectMessageUpdate(message: ChatMessage): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !message.senderId || !message.recipientId) return;
+
+  const entry = acquireDmHubEntry(sb, message.senderId, message.recipientId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'message-updated',
+        payload: message,
+      });
+    }
+  } catch (err) {
+    logSupabaseError(`broadcastDirectMessageUpdate:${entry.topic}`, err);
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupDmHubEntryIfUnused(entry, sb);
+  }
+}
+
+export async function broadcastDirectMessageDelete(
+  senderId: string,
+  recipientId: string,
+  messageId: string,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !senderId || !recipientId || !messageId) return;
+
+  const entry = acquireDmHubEntry(sb, senderId, recipientId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'message-deleted',
+        payload: { messageId },
+      });
+    }
+  } catch {
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupDmHubEntryIfUnused(entry, sb);
+  }
+}
+
+export async function broadcastDmActivity(
+  senderId: string,
+  friendId: string,
+  kind: ChatActivityKind,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !senderId || !friendId) return;
+  const entry = dmRoomHub.get(getDmChannelName(senderId, friendId));
+  if (!entry || entry.disposed || !entry.channel || !entry.isSubscribed) return;
+  try {
+    await entry.channel.send({
+      type: 'broadcast',
+      event: 'dm-activity',
+      payload: {
+        userId: senderId,
+        kind,
+        timestamp: Date.now(),
+      },
+    });
+  } catch {
   }
 }
 
@@ -1886,17 +2272,22 @@ export function subscribeToGlobalNotifications(
 
 export async function fetchUserProfileById(userId: string): Promise<UserProfile | null> {
   const sb = getSupabase();
-  if (!sb || !userId) return null;
-  const { data, error } = await sb
-    .from('profiles')
-    .select('*')
-    .eq('id', userId)
-    .single();
-  if (error || !data) {
-    if (error) logSupabaseError('fetchUserProfileById', error);
+  if (!sb || !userId || isBrowserOffline()) return null;
+  try {
+    const { data, error } = await sb
+      .from('profiles')
+      .select('*')
+      .eq('id', userId)
+      .single();
+    if (error || !data) {
+      if (error) logSupabaseError('fetchUserProfileById', error);
+      return null;
+    }
+    return mapProfileRow(data);
+  } catch (err) {
+    logSupabaseError('fetchUserProfileById', err);
     return null;
   }
-  return mapProfileRow(data);
 }
 
 export function subscribeToChatMessages(
@@ -2028,24 +2419,29 @@ export async function fetchEphemeralMessages(
   friendId: string,
 ): Promise<ChatMessage[]> {
   const sb = getSupabase();
-  if (!sb) return [];
+  if (!sb || isBrowserOffline()) return [];
   const nowIso = new Date().toISOString();
 
-  const { data, error } = await sb
-    .from('chat_messages')
-    .select('*')
-    .gt('expires_at', nowIso)
-    .or(
-      `and(sender_id.eq.${myUserId},recipient_id.eq.${friendId}),and(sender_id.eq.${friendId},recipient_id.eq.${myUserId})`,
-    )
-    .order('created_at', { ascending: true });
+  try {
+    const { data, error } = await sb
+      .from('chat_messages')
+      .select('*')
+      .gt('expires_at', nowIso)
+      .or(
+        `and(sender_id.eq.${myUserId},recipient_id.eq.${friendId}),and(sender_id.eq.${friendId},recipient_id.eq.${myUserId})`,
+      )
+      .order('created_at', { ascending: true });
 
-  if (error) {
-    logSupabaseError('fetchEphemeralMessages', error);
+    if (error) {
+      logSupabaseError('fetchEphemeralMessages', error);
+      return [];
+    }
+    if (!data) return [];
+    return data.map((m) => mapChatMessageRow(m as Record<string, unknown>));
+  } catch (err) {
+    logSupabaseError('fetchEphemeralMessages', err);
     return [];
   }
-  if (!data) return [];
-  return data.map((m) => mapChatMessageRow(m as Record<string, unknown>));
 }
 
 export async function sendModeratedChatMessage(params: {
@@ -2134,10 +2530,19 @@ export async function sendModeratedChatMessage(params: {
 export async function retractChatMessage(
   messageId: string,
   storagePath?: string,
-): Promise<ChatMessage | null> {
+  participants?: { senderId: string; recipientId: string },
+): Promise<RetractMessageResult<ChatMessage>> {
   const sb = getSupabase();
-  if (!sb) return null;
-  const { data, error } = await sb
+  if (!sb) return { ok: false, mode: 'failed', error: 'Supabase not configured.' };
+
+  const removeScreenshot = () => {
+    if (storagePath) {
+      sb.storage.from('overlay-screenshots').remove([storagePath]).catch(() => undefined);
+    }
+  };
+
+  // 1. Primary path: soft-retract via is_retracted = true
+  const { data: updateData, error: updateErr } = await sb
     .from('chat_messages')
     .update({
       is_retracted: true,
@@ -2147,15 +2552,78 @@ export async function retractChatMessage(
     })
     .eq('id', messageId)
     .select('*')
-    .single();
-  if (error) {
-    logSupabaseError('retractChatMessage', error);
-    return null;
+    .maybeSingle();
+
+  if (!updateErr && updateData) {
+    removeScreenshot();
+    const mapped = mapChatMessageRow(updateData as Record<string, unknown>);
+    mapped.isRetracted = true;
+    void broadcastDirectMessageUpdate(mapped);
+    return { ok: true, mode: 'retracted', message: mapped };
   }
-  if (storagePath) {
-    sb.storage.from('overlay-screenshots').remove([storagePath]).catch(() => undefined);
+
+  if (updateErr) {
+    logSupabaseError('retractChatMessage.update', updateErr);
   }
-  return data ? mapChatMessageRow(data as Record<string, unknown>) : null;
+
+  // 2. Fallback path: hard DELETE if UPDATE policy/column is unavailable
+  const { data: deletedRows, error: deleteErr } = await sb
+    .from('chat_messages')
+    .delete()
+    .eq('id', messageId)
+    .select('id');
+
+  if (!deleteErr && Array.isArray(deletedRows) && deletedRows.length > 0) {
+    removeScreenshot();
+    if (participants) {
+      void broadcastDirectMessageDelete(
+        participants.senderId,
+        participants.recipientId,
+        messageId,
+      );
+    }
+    return { ok: true, mode: 'deleted', message: null };
+  }
+
+  if (deleteErr) {
+    logSupabaseError('retractChatMessage.delete', deleteErr);
+  }
+
+  // 3. Fallback if remote DB lacks is_retracted column and DELETE is disallowed
+  const errMsg = String(updateErr?.message || '');
+  if (
+    updateErr?.code === '42703' ||
+    /is_retracted/i.test(errMsg) ||
+    /schema cache/i.test(errMsg)
+  ) {
+    const { data: legacyData, error: legacyErr } = await sb
+      .from('chat_messages')
+      .update({
+        body: '',
+        media_url: null,
+        storage_path: null,
+      })
+      .eq('id', messageId)
+      .select('*')
+      .maybeSingle();
+
+    if (!legacyErr && legacyData) {
+      removeScreenshot();
+      const mapped = mapChatMessageRow(legacyData as Record<string, unknown>);
+      mapped.isRetracted = true;
+      void broadcastDirectMessageUpdate(mapped);
+      return { ok: true, mode: 'retracted', message: mapped };
+    }
+  }
+
+  return {
+    ok: false,
+    mode: 'failed',
+    error:
+      deleteErr?.message ||
+      updateErr?.message ||
+      'Unable to unsend message (blocked by database policy).',
+  };
 }
 
 export async function toggleChatReaction(
@@ -2250,7 +2718,9 @@ export function mapPartyMessageRow(m: Record<string, unknown>): PartyMessage {
     screenshotUrl,
     mediaUrl: screenshotUrl || gifUrl || undefined,
     reactions: (m.reactions as Record<string, string[]>) || {},
-    isRetracted: Boolean(m.is_retracted ?? m.isRetracted),
+    isRetracted:
+      Boolean(m.is_retracted ?? m.isRetracted) ||
+      (messageType === 'text' && content === '' && !gifUrl && !screenshotUrl),
     createdAt,
     expiresAt,
   };
@@ -2313,8 +2783,10 @@ function normalizePartyMessagePayload(raw: unknown): PartyMessage | null {
 export interface PartyRoomCallbacks {
   onInsert?: (message: PartyMessage) => void;
   onUpdate?: (message: PartyMessage) => void;
+  onDelete?: (messageId: string) => void;
   onReaction?: (messageId: string, reactions: Record<string, string[]>) => void;
   onMembersChanged?: () => void;
+  onActivity?: (activity: ChatActivityEvent) => void;
 }
 
 interface PartyRoomHubEntry {
@@ -2388,6 +2860,13 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
     }
   };
 
+  const dispatchDelete = (messageId: string) => {
+    if (!messageId || entry.disposed) return;
+    for (const listener of entry.listeners) {
+      listener.onDelete?.(messageId);
+    }
+  };
+
   const dispatchReaction = (messageId: string, reactions: Record<string, string[]>) => {
     if (!messageId || entry.disposed) return;
     for (const listener of entry.listeners) {
@@ -2399,6 +2878,30 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
     if (entry.disposed) return;
     for (const listener of entry.listeners) {
       listener.onMembersChanged?.();
+    }
+  };
+
+  const dispatchActivity = (raw: unknown) => {
+    if (!raw || typeof raw !== 'object' || entry.disposed) return;
+    const obj = raw as Record<string, unknown>;
+    const userId = String(obj.userId ?? obj.user_id ?? '');
+    const msgGroupId = String(obj.groupId ?? obj.group_id ?? '');
+    const rawKind = String(obj.kind || '');
+    if (
+      !userId ||
+      msgGroupId !== entry.groupId ||
+      (rawKind !== 'typing' && rawKind !== 'choosing_gif' && rawKind !== 'idle')
+    ) {
+      return;
+    }
+    const ev: ChatActivityEvent = {
+      userId,
+      groupId: msgGroupId,
+      kind: rawKind,
+      timestamp: Number(obj.timestamp || Date.now()),
+    };
+    for (const listener of entry.listeners) {
+      listener.onActivity?.(ev);
     }
   };
 
@@ -2439,6 +2942,23 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
             (raw.reactions as Record<string, string[]>) || {},
           );
         })
+        .on('broadcast', { event: 'party-activity' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = record && 'payload' in record ? record.payload : envelope;
+          dispatchActivity(raw);
+        })
+        .on('broadcast', { event: 'party-message-deleted' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = (record && 'payload' in record ? record.payload : envelope) as
+            | Record<string, unknown>
+            | null
+            | undefined;
+          const msgGroupId = String(raw?.groupId ?? raw?.group_id ?? '');
+          const messageId = String(raw?.messageId ?? raw?.id ?? '');
+          if (msgGroupId === entry.groupId && messageId) {
+            dispatchDelete(messageId);
+          }
+        })
         .on(
           'postgres_changes',
           {
@@ -2470,6 +2990,21 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
         .on(
           'postgres_changes',
           {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'party_messages',
+          },
+          (payload) => {
+            const oldRow = (payload.old || {}) as Record<string, unknown>;
+            const deletedId = String(oldRow.id || '');
+            if (deletedId) {
+              dispatchDelete(deletedId);
+            }
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
             event: '*',
             schema: 'public',
             table: 'party_group_members',
@@ -2488,6 +3023,7 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
             status === 'TIMED_OUT' ||
             status === 'CLOSED'
           ) {
+            entry.isSubscribed = false;
             if (status === 'CHANNEL_ERROR' && err) {
               logSupabaseError(`realtime:${topic}`, err);
             }
@@ -2538,19 +3074,74 @@ export async function broadcastPartyMessage(message: PartyMessage): Promise<void
   }
 }
 
+export async function broadcastPartyMessageDelete(
+  groupId: string,
+  messageId: string,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !groupId || !messageId) return;
+
+  const entry = acquirePartyHubEntry(sb, groupId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'party-message-deleted',
+        payload: { groupId, messageId },
+      });
+    }
+  } catch {
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupPartyHubEntryIfUnused(entry, sb);
+  }
+}
+
+export async function broadcastPartyActivity(
+  senderId: string,
+  groupId: string,
+  kind: ChatActivityKind,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !senderId || !groupId) return;
+  const entry = partyRoomHub.get(getPartyChannelName(groupId));
+  if (!entry || entry.disposed || !entry.channel || !entry.isSubscribed) return;
+  try {
+    await entry.channel.send({
+      type: 'broadcast',
+      event: 'party-activity',
+      payload: {
+        userId: senderId,
+        groupId,
+        kind,
+        timestamp: Date.now(),
+      },
+    });
+  } catch {
+  }
+}
+
 export async function fetchPartyGroups(myUserId: string): Promise<PartyGroup[]> {
   const sb = getSupabase();
-  if (!sb || !myUserId) return [];
+  if (!sb || !myUserId || isBrowserOffline()) return [];
 
-  const { data: myMemberships, error: memErr } = await sb
-    .from('party_group_members')
-    .select('group_id, party_groups(id, name, creator_id, created_at)')
-    .eq('user_id', myUserId);
+  try {
+    const { data: myMemberships, error: memErr } = await sb
+      .from('party_group_members')
+      .select('group_id, party_groups(id, name, creator_id, created_at)')
+      .eq('user_id', myUserId);
 
-  if (memErr) {
-    logSupabaseError('fetchPartyGroups.memberships', memErr);
-    return [];
-  }
+    if (memErr) {
+      logSupabaseError('fetchPartyGroups.memberships', memErr);
+      return [];
+    }
 
   const groupRecordMap = new Map<string, Record<string, unknown>>();
   for (const row of myMemberships || []) {
@@ -2618,6 +3209,10 @@ export async function fetchPartyGroups(myUserId: string): Promise<PartyGroup[]> 
         createdAt: String(g.created_at || new Date().toISOString()),
       };
     });
+  } catch (err) {
+    logSupabaseError('fetchPartyGroups', err);
+    return [];
+  }
 }
 
 export async function createPartyGroup(
@@ -2718,21 +3313,26 @@ export async function leavePartyGroup(groupId: string, userId: string): Promise<
 
 export async function fetchPartyMessages(groupId: string): Promise<PartyMessage[]> {
   const sb = getSupabase();
-  if (!sb || !groupId) return [];
+  if (!sb || !groupId || isBrowserOffline()) return [];
   const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const { data, error } = await sb
-    .from('party_messages')
-    .select(PARTY_MESSAGE_COLUMNS)
-    .eq('group_id', groupId)
-    .gte('created_at', cutoffIso)
-    .order('created_at', { ascending: true });
+  try {
+    const { data, error } = await sb
+      .from('party_messages')
+      .select(PARTY_MESSAGE_COLUMNS)
+      .eq('group_id', groupId)
+      .gte('created_at', cutoffIso)
+      .order('created_at', { ascending: true });
 
-  if (error) {
-    logSupabaseError('fetchPartyMessages', error);
+    if (error) {
+      logSupabaseError('fetchPartyMessages', error);
+      return [];
+    }
+    return (data || []).map((m) => mapPartyMessageRow(m as Record<string, unknown>));
+  } catch (err) {
+    logSupabaseError('fetchPartyMessages', err);
     return [];
   }
-  return (data || []).map((m) => mapPartyMessageRow(m as Record<string, unknown>));
 }
 
 export async function sendPartyMessage(params: {
@@ -2812,10 +3412,18 @@ export async function retractPartyMessage(
   messageId: string,
   groupId?: string,
   screenshotUrl?: string,
-): Promise<PartyMessage | null> {
+): Promise<RetractMessageResult<PartyMessage>> {
   const sb = getSupabase();
-  if (!sb) return null;
-  const { data, error } = await sb
+  if (!sb) return { ok: false, mode: 'failed', error: 'Supabase not configured.' };
+
+  const removeScreenshot = () => {
+    const storagePath = extractOverlayScreenshotPath(screenshotUrl);
+    if (storagePath) {
+      sb.storage.from('overlay-screenshots').remove([storagePath]).catch(() => undefined);
+    }
+  };
+
+  const { data: updateData, error: updateErr } = await sb
     .from('party_messages')
     .update({
       is_retracted: true,
@@ -2825,26 +3433,78 @@ export async function retractPartyMessage(
     })
     .eq('id', messageId)
     .select(PARTY_MESSAGE_COLUMNS)
-    .single();
+    .maybeSingle();
 
-  if (error) {
-    logSupabaseError('retractPartyMessage', error);
-    return null;
-  }
-
-  const storagePath = extractOverlayScreenshotPath(screenshotUrl);
-  if (storagePath) {
-    sb.storage.from('overlay-screenshots').remove([storagePath]).catch(() => undefined);
-  }
-
-  const retractedMsg = data ? mapPartyMessageRow(data as Record<string, unknown>) : null;
-  if (retractedMsg) {
+  if (!updateErr && updateData) {
+    removeScreenshot();
+    const retractedMsg = mapPartyMessageRow(updateData as Record<string, unknown>);
+    retractedMsg.isRetracted = true;
     if (!retractedMsg.groupId && groupId) {
       retractedMsg.groupId = groupId;
     }
     void broadcastPartyMessage(retractedMsg);
+    return { ok: true, mode: 'retracted', message: retractedMsg };
   }
-  return retractedMsg;
+
+  if (updateErr) {
+    logSupabaseError('retractPartyMessage.update', updateErr);
+  }
+
+  const { data: deletedRows, error: deleteErr } = await sb
+    .from('party_messages')
+    .delete()
+    .eq('id', messageId)
+    .select('id');
+
+  if (!deleteErr && Array.isArray(deletedRows) && deletedRows.length > 0) {
+    removeScreenshot();
+    if (groupId) {
+      void broadcastPartyMessageDelete(groupId, messageId);
+    }
+    return { ok: true, mode: 'deleted', message: null };
+  }
+
+  if (deleteErr) {
+    logSupabaseError('retractPartyMessage.delete', deleteErr);
+  }
+
+  const errMsg = String(updateErr?.message || '');
+  if (
+    updateErr?.code === '42703' ||
+    /is_retracted/i.test(errMsg) ||
+    /schema cache/i.test(errMsg)
+  ) {
+    const { data: legacyData, error: legacyErr } = await sb
+      .from('party_messages')
+      .update({
+        content: '',
+        gif_url: null,
+        screenshot_url: null,
+      })
+      .eq('id', messageId)
+      .select(PARTY_MESSAGE_COLUMNS)
+      .maybeSingle();
+
+    if (!legacyErr && legacyData) {
+      removeScreenshot();
+      const retractedMsg = mapPartyMessageRow(legacyData as Record<string, unknown>);
+      retractedMsg.isRetracted = true;
+      if (!retractedMsg.groupId && groupId) {
+        retractedMsg.groupId = groupId;
+      }
+      void broadcastPartyMessage(retractedMsg);
+      return { ok: true, mode: 'retracted', message: retractedMsg };
+    }
+  }
+
+  return {
+    ok: false,
+    mode: 'failed',
+    error:
+      deleteErr?.message ||
+      updateErr?.message ||
+      'Unable to unsend message (blocked by database policy).',
+  };
 }
 
 export async function togglePartyReaction(
@@ -2992,24 +3652,29 @@ export function subscribeToUserPartiesRealtime(
 
 export async function fetchUserWishlist(userId: string): Promise<WishlistItem[]> {
   const sb = getSupabase();
-  if (!sb) return [];
-  const { data, error } = await sb
-    .from('wishlist_items')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
-  if (error) {
-    logSupabaseError('fetchUserWishlist', error);
+  if (!sb || isBrowserOffline()) return [];
+  try {
+    const { data, error } = await sb
+      .from('wishlist_items')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+    if (error) {
+      logSupabaseError('fetchUserWishlist', error);
+      return [];
+    }
+    return (data || []).map((r) => ({
+      id: r.id,
+      title: r.title,
+      coverUrl: r.cover_url || '',
+      steamAppId: r.steam_app_id || undefined,
+      source: r.source,
+      createdAt: r.created_at,
+    }));
+  } catch (err) {
+    logSupabaseError('fetchUserWishlist', err);
     return [];
   }
-  return (data || []).map((r) => ({
-    id: r.id,
-    title: r.title,
-    coverUrl: r.cover_url || '',
-    steamAppId: r.steam_app_id || undefined,
-    source: r.source,
-    createdAt: r.created_at,
-  }));
 }
 
 export async function syncUserWishlistToCloud(
@@ -3017,66 +3682,75 @@ export async function syncUserWishlistToCloud(
   wishlist: WishlistItem[],
 ): Promise<void> {
   const sb = getSupabase();
-  if (!sb || !userId) return;
+  if (!sb || !userId || isBrowserOffline()) return;
 
-  const { data: sessionData } = await sb.auth.getSession();
-  if (sessionData?.session?.user?.id !== userId) return;
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (sessionData?.session?.user?.id !== userId) return;
 
-  const { error: delErr } = await sb
-    .from('wishlist_items')
-    .delete()
-    .eq('user_id', userId);
-  if (delErr) {
-    logSupabaseError('syncUserWishlistToCloud.delete', delErr);
-    return;
-  }
-
-  const deduped = new Map<string, WishlistItem>();
-  for (const item of wishlist) {
-    const cleanTitle = String(item.title || '').trim().slice(0, 120);
-    if (!cleanTitle) continue;
-    if (!deduped.has(cleanTitle.toLowerCase())) {
-      deduped.set(cleanTitle.toLowerCase(), { ...item, title: cleanTitle });
+    const { error: delErr } = await sb
+      .from('wishlist_items')
+      .delete()
+      .eq('user_id', userId);
+    if (delErr) {
+      logSupabaseError('syncUserWishlistToCloud.delete', delErr);
+      return;
     }
-  }
-  const rows = Array.from(deduped.values())
-    .slice(0, 50)
-    .map((item) => ({
-      user_id: userId,
-      title: item.title,
-      cover_url: item.coverUrl?.startsWith('https://') ? item.coverUrl : '',
-      steam_app_id: item.steamAppId || null,
-      source: item.source === 'steam' ? 'steam' : 'manual',
-    }));
 
-  if (rows.length === 0) return;
-  const { error: insErr } = await sb.from('wishlist_items').insert(rows);
-  if (insErr) logSupabaseError('syncUserWishlistToCloud.insert', insErr);
+    const deduped = new Map<string, WishlistItem>();
+    for (const item of wishlist) {
+      const cleanTitle = String(item.title || '').trim().slice(0, 120);
+      if (!cleanTitle) continue;
+      if (!deduped.has(cleanTitle.toLowerCase())) {
+        deduped.set(cleanTitle.toLowerCase(), { ...item, title: cleanTitle });
+      }
+    }
+    const rows = Array.from(deduped.values())
+      .slice(0, 50)
+      .map((item) => ({
+        user_id: userId,
+        title: item.title,
+        cover_url: item.coverUrl?.startsWith('https://') ? item.coverUrl : '',
+        steam_app_id: item.steamAppId || null,
+        source: item.source === 'steam' ? 'steam' : 'manual',
+      }));
+
+    if (rows.length === 0) return;
+    const { error: insErr } = await sb.from('wishlist_items').insert(rows);
+    if (insErr) logSupabaseError('syncUserWishlistToCloud.insert', insErr);
+  } catch (err) {
+    logSupabaseError('syncUserWishlistToCloud', err);
+  }
 }
 
 export async function fetchUserPinnedGames(userId: string): Promise<ExeGame[]> {
   const sb = getSupabase();
-  if (!sb || !userId) return [];
-  const { data, error } = await sb
-    .from('pinned_games')
-    .select('*')
-    .eq('user_id', userId)
-    .order('sort_order', { ascending: true });
-  if (error) {
-    logSupabaseError('fetchUserPinnedGames', error);
+  if (!sb || !userId || isBrowserOffline()) return [];
+  try {
+    const { data, error } = await sb
+      .from('pinned_games')
+      .select('*')
+      .eq('user_id', userId)
+      .order('sort_order', { ascending: true });
+    if (error) {
+      logSupabaseError('fetchUserPinnedGames', error);
+      return [];
+    }
+    return (data || []).map((r, idx) => ({
+      id: String(r.id || `cloud-game-${idx}`),
+      title: String(r.title || 'Game'),
+      exePath: '',
+      directory: '',
+      coverUrl: String(r.cover_url || ''),
+      heroUrl: '',
+      playtimeHours: Number(r.playtime_hours || 0),
+      pinned: idx < 4,
+      addedAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+    }));
+  } catch (err) {
+    logSupabaseError('fetchUserPinnedGames', err);
     return [];
   }
-  return (data || []).map((r, idx) => ({
-    id: String(r.id || `cloud-game-${idx}`),
-    title: String(r.title || 'Game'),
-    exePath: '',
-    directory: '',
-    coverUrl: String(r.cover_url || ''),
-    heroUrl: String(r.cover_url || ''),
-    playtimeHours: Number(r.playtime_hours || 0),
-    pinned: idx < 4,
-    addedAt: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
-  }));
 }
 
 export async function syncUserPinnedGamesToCloud(
@@ -3084,35 +3758,39 @@ export async function syncUserPinnedGamesToCloud(
   games: ExeGame[],
 ): Promise<void> {
   const sb = getSupabase();
-  if (!sb || !userId) return;
+  if (!sb || !userId || isBrowserOffline()) return;
 
-  const { data: sessionData } = await sb.auth.getSession();
-  if (sessionData?.session?.user?.id !== userId) return;
+  try {
+    const { data: sessionData } = await sb.auth.getSession();
+    if (sessionData?.session?.user?.id !== userId) return;
 
-  const { error: delErr } = await sb
-    .from('pinned_games')
-    .delete()
-    .eq('user_id', userId);
-  if (delErr) {
-    logSupabaseError('syncUserPinnedGamesToCloud.delete', delErr);
-    return;
+    const { error: delErr } = await sb
+      .from('pinned_games')
+      .delete()
+      .eq('user_id', userId);
+    if (delErr) {
+      logSupabaseError('syncUserPinnedGamesToCloud.delete', delErr);
+      return;
+    }
+
+    const ordered = [...games]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      .slice(0, 24);
+    if (ordered.length === 0) return;
+
+    const rows = ordered.map((g, idx) => ({
+      user_id: userId,
+      title: String(g.title || 'Game').slice(0, 120),
+      cover_url: g.coverUrl?.startsWith('https://') ? g.coverUrl : '',
+      playtime_hours: Number((g.playtimeHours || 0).toFixed(1)),
+      sort_order: idx,
+    }));
+
+    const { error: insErr } = await sb.from('pinned_games').insert(rows);
+    if (insErr) logSupabaseError('syncUserPinnedGamesToCloud.insert', insErr);
+  } catch (err) {
+    logSupabaseError('syncUserPinnedGamesToCloud', err);
   }
-
-  const ordered = [...games]
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
-    .slice(0, 24);
-  if (ordered.length === 0) return;
-
-  const rows = ordered.map((g, idx) => ({
-    user_id: userId,
-    title: String(g.title || 'Game').slice(0, 120),
-    cover_url: g.coverUrl?.startsWith('https://') ? g.coverUrl : '',
-    playtime_hours: Number((g.playtimeHours || 0).toFixed(1)),
-    sort_order: idx,
-  }));
-
-  const { error: insErr } = await sb.from('pinned_games').insert(rows);
-  if (insErr) logSupabaseError('syncUserPinnedGamesToCloud.insert', insErr);
 }
 
 export async function deleteOwnCloudAccount(): Promise<void> {

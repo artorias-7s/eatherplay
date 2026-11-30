@@ -41,6 +41,7 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
         (g) =>
           g.title.toLowerCase().includes(q) ||
           g.directory.toLowerCase().includes(q) ||
+          g.exePath?.toLowerCase().includes(q) ||
           g.source?.toLowerCase().includes(q),
       )
       .slice(0, 8);
@@ -50,6 +51,7 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
     'modal',
     {
       onBack: onClose,
+      onY: onClose,
     },
     isOpen,
   );
@@ -72,16 +74,16 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
               id="add-game-modal-title"
               className="font-display text-lg font-semibold text-white"
             >
-              Quick Search &amp; Add Game
+              Search Games &amp; .exe
             </h2>
             <p className="text-xs text-slate-400">
-              Jump directly to an installed title or add a Windows executable
+              Search installed games by title or .exe path, or browse for a Windows executable
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Quick Search & Add Game dialog"
+            aria-label="Close Search Games & .exe dialog"
             className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white transition-colors"
           >
             <X className="w-4 h-4" />
@@ -97,10 +99,10 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
                   type="text"
                   data-focusable="true"
                   data-controller-default="true"
-                  data-vk-label="Search Your Game Library"
+                  data-vk-label="Search Games & .exe"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search library titles..."
+                  placeholder="Search games or .exe path..."
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#06080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
                 />
               </div>

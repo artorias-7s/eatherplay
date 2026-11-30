@@ -1,5 +1,6 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { UserProfile, VoiceCallInvite } from '../types/launcher';
+import { audioEngine } from './audioEngine';
 import { getSupabase } from './supabaseClient';
 
 export interface VoicePeerState {
@@ -27,6 +28,33 @@ export interface RemoteScreenShare {
   stream: MediaStream;
 }
 
+export type ScreenShareResolutionId = '480p' | '720p' | '1080p' | '1440p';
+export type ScreenShareFps = 30 | 60;
+
+export interface ScreenSharePreset {
+  id: ScreenShareResolutionId;
+  label: string;
+  width: number;
+  height: number;
+  maxBitrate: number;
+}
+
+export const SCREEN_SHARE_RESOLUTIONS: readonly ScreenSharePreset[] = [
+  { id: '480p', label: '480p SD', width: 854, height: 480, maxBitrate: 1_800_000 },
+  { id: '720p', label: '720p HD', width: 1280, height: 720, maxBitrate: 4_500_000 },
+  { id: '1080p', label: '1080p FHD', width: 1920, height: 1080, maxBitrate: 8_500_000 },
+  { id: '1440p', label: '1440p QHD', width: 2560, height: 1440, maxBitrate: 14_000_000 },
+] as const;
+
+export function getScreenSharePreset(
+  id: ScreenShareResolutionId = '1080p',
+): ScreenSharePreset {
+  return (
+    SCREEN_SHARE_RESOLUTIONS.find((p) => p.id === id) ||
+    SCREEN_SHARE_RESOLUTIONS[2]
+  );
+}
+
 export interface VoiceEngineSnapshot {
   status: 'idle' | 'connecting' | 'connected';
   roomId: string | null;
@@ -34,6 +62,7 @@ export interface VoiceEngineSnapshot {
   mode: 'direct' | 'party';
   muted: boolean;
   deafened: boolean;
+  noiseSuppression: boolean;
   localLevel: number;
   peers: VoicePeerState[];
   speakingMap: Record<string, boolean>;
@@ -41,6 +70,8 @@ export interface VoiceEngineSnapshot {
   isSharingScreen: boolean;
   sharingSourceName: string | null;
   sharingWithAudio: boolean;
+  sharingResolution: ScreenShareResolutionId;
+  sharingFps: ScreenShareFps;
   localScreenStream: MediaStream | null;
   remoteScreens: RemoteScreenShare[];
 }
@@ -109,14 +140,18 @@ class VoiceEngine {
   private mode: 'direct' | 'party' = 'direct';
   private muted = false;
   private deafened = false;
+  private noiseSuppression = true;
   private error: string | null = null;
 
   private isSharingScreen = false;
   private sharingSourceName: string | null = null;
   private sharingWithAudio = false;
+  private sharingResolution: ScreenShareResolutionId = '1080p';
+  private sharingFps: ScreenShareFps = 60;
   private screenStream: MediaStream | null = null;
 
   private currentUser: UserProfile | null = null;
+  private rawLocalStream: MediaStream | null = null;
   private localStream: MediaStream | null = null;
   private channel: RealtimeChannel | null = null;
   private peers = new Map<string, PeerRuntime>();
@@ -125,6 +160,17 @@ class VoiceEngine {
   private localAnalyser: AnalyserNode | null = null;
   private localSource: MediaStreamAudioSourceNode | null = null;
   private localBuffer: Uint8Array | null = null;
+  private localRawAnalyser: AnalyserNode | null = null;
+  private localRawTimeBuffer: Uint8Array | null = null;
+  private localHighpass: BiquadFilterNode | null = null;
+  private localNotch: BiquadFilterNode | null = null;
+  private localLowpass: BiquadFilterNode | null = null;
+  private localNoiseGate: GainNode | null = null;
+  private localCompressor: DynamicsCompressorNode | null = null;
+  private localSuppressedGain: GainNode | null = null;
+  private localBypassGain: GainNode | null = null;
+  private localDestination: MediaStreamAudioDestinationNode | null = null;
+  private gateHoldUntil = 0;
   private vadTimer: number | null = null;
   private speakingMap: Record<string, boolean> = {};
   private localLevel = 0;
@@ -159,6 +205,7 @@ class VoiceEngine {
       mode: this.mode,
       muted: this.muted,
       deafened: this.deafened,
+      noiseSuppression: this.noiseSuppression,
       localLevel: this.localLevel,
       peers: Array.from(this.peers.values()).map((p) => ({ ...p.state })),
       speakingMap: { ...this.speakingMap },
@@ -166,6 +213,8 @@ class VoiceEngine {
       isSharingScreen: this.isSharingScreen,
       sharingSourceName: this.sharingSourceName,
       sharingWithAudio: this.sharingWithAudio,
+      sharingResolution: this.sharingResolution,
+      sharingFps: this.sharingFps,
       localScreenStream: this.screenStream,
       remoteScreens,
     };
@@ -287,11 +336,12 @@ class VoiceEngine {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Microphone capture API is unavailable in this environment.');
     }
+    const ns = this.noiseSuppression;
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: true,
+          noiseSuppression: ns,
           autoGainControl: true,
           channelCount: 1,
           latency: 0.01,
@@ -302,7 +352,7 @@ class VoiceEngine {
       return await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: true,
+          noiseSuppression: ns,
           autoGainControl: true,
         },
         video: false,
@@ -326,7 +376,7 @@ class VoiceEngine {
       return;
     }
 
-    await this.leaveRoom();
+    await this.leaveRoom({ silent: true });
 
     this.status = 'connecting';
     this.roomId = options.roomId;
@@ -339,13 +389,13 @@ class VoiceEngine {
     this.emit();
 
     try {
-      const stream = await this.captureMicrophone();
+      const rawStream = await this.captureMicrophone();
       if (this.roomId !== options.roomId) {
-        stream.getTracks().forEach((t) => t.stop());
+        rawStream.getTracks().forEach((t) => t.stop());
         return;
       }
-      this.localStream = stream;
-      this.setupLocalAnalyser(stream);
+      this.rawLocalStream = rawStream;
+      this.localStream = this.setupLocalAudioPipeline(rawStream);
 
       const { data } = await sb.auth.getSession();
       if (data.session?.access_token) {
@@ -361,7 +411,11 @@ class VoiceEngine {
         if (!payload || !this.currentUser) return;
         const from = payload.user as SelfPeerWirePayload | undefined;
         if (!from?.userId || from.userId === this.currentUser.id) return;
+        const isNewPeer = !this.peers.has(from.userId);
         const runtime = this.ensurePeer(from);
+        if (isNewPeer && this.status === 'connected') {
+          audioEngine.playVoiceJoin();
+        }
         this.broadcastState('voice-welcome', from.userId);
         if (this.currentUser.id > from.userId && runtime.pc.signalingState === 'stable') {
           this.sendOffer(from.userId).catch(() => undefined);
@@ -450,6 +504,7 @@ class VoiceEngine {
           if (!payload || !this.currentUser) return;
           const runtime = this.peers.get(String(payload.userId || ''));
           if (!runtime) return;
+          const wasSharing = runtime.state.screenSharing;
           runtime.state.screenSharing = true;
           runtime.state.screenSourceName =
             typeof payload.sourceName === 'string' && payload.sourceName.trim()
@@ -458,21 +513,32 @@ class VoiceEngine {
           if (typeof payload.streamId === 'string' && payload.streamId) {
             runtime.screenStreamId = payload.streamId;
           }
+          if (!wasSharing) {
+            audioEngine.playScreenShareStart();
+          }
           this.emit();
         })
         .on('broadcast', { event: 'screen-share-stopped' }, ({ payload }) => {
           if (!payload || !this.currentUser) return;
           const runtime = this.peers.get(String(payload.userId || ''));
           if (!runtime) return;
+          const wasSharing = runtime.state.screenSharing;
           runtime.state.screenSharing = false;
           runtime.state.screenSourceName = null;
           runtime.screenStreamId = null;
           runtime.remoteScreenStream = null;
+          if (wasSharing) {
+            audioEngine.playScreenShareStop();
+          }
           this.emit();
         })
         .on('broadcast', { event: 'voice-bye' }, ({ payload }) => {
           if (!payload?.userId) return;
-          this.removePeer(String(payload.userId));
+          const peerId = String(payload.userId);
+          if (this.peers.has(peerId) && this.status === 'connected') {
+            audioEngine.playVoiceLeave();
+          }
+          this.removePeer(peerId);
         });
 
       await new Promise<void>((resolve, reject) => {
@@ -492,6 +558,7 @@ class VoiceEngine {
       this.status = 'connected';
       this.startVadLoop();
       this.broadcastState('voice-hello');
+      audioEngine.playVoiceJoin();
       this.emit();
 
       if (options.inviteFriendIds?.length) {
@@ -510,7 +577,7 @@ class VoiceEngine {
         err instanceof Error
           ? err.message
           : 'Microphone access or WebRTC voice initialization failed.';
-      await this.leaveRoom();
+      await this.leaveRoom({ silent: true });
       this.error = msg;
       this.emit();
       throw new Error(msg);
@@ -782,8 +849,11 @@ class VoiceEngine {
     pc: RTCPeerConnection,
     sender: RTCRtpSender,
     track: MediaStreamTrack,
+    resolution: ScreenShareResolutionId = this.sharingResolution,
+    fps: ScreenShareFps = this.sharingFps,
   ) {
     if (track.kind !== 'video') return;
+    const preset = getScreenSharePreset(resolution);
     try {
       if ('contentHint' in track) {
         track.contentHint = 'motion';
@@ -820,8 +890,8 @@ class VoiceEngine {
           : [{}];
       encodings[0] = {
         ...encodings[0],
-        maxBitrate: 4_500_000,
-        maxFramerate: 60,
+        maxBitrate: preset.maxBitrate,
+        maxFramerate: fps,
         priority: 'high',
       };
       sender
@@ -838,11 +908,14 @@ class VoiceEngine {
   private async captureDesktopMediaStream(
     sourceId?: string,
     includeAudio = true,
+    resolution: ScreenShareResolutionId = '1080p',
+    fps: ScreenShareFps = 60,
   ): Promise<MediaStream> {
     if (!navigator.mediaDevices) {
       throw new Error('Media capture API is unavailable in this environment.');
     }
 
+    const preset = getScreenSharePreset(resolution);
     const isElectronDesktop = Boolean(window.electronAPI?.isElectron && sourceId);
 
     if (isElectronDesktop && sourceId) {
@@ -850,9 +923,9 @@ class VoiceEngine {
         mandatory: {
           chromeMediaSource: 'desktop',
           chromeMediaSourceId: sourceId,
-          maxWidth: 1280,
-          maxHeight: 720,
-          maxFrameRate: 60,
+          maxWidth: preset.width,
+          maxHeight: preset.height,
+          maxFrameRate: fps,
         },
       } as unknown as MediaTrackConstraints;
 
@@ -885,9 +958,9 @@ class VoiceEngine {
 
     return await navigator.mediaDevices.getDisplayMedia({
       video: {
-        width: { ideal: 1280, max: 1280 },
-        height: { ideal: 720, max: 720 },
-        frameRate: { ideal: 60, max: 60 },
+        width: { ideal: preset.width, max: preset.width },
+        height: { ideal: preset.height, max: preset.height },
+        frameRate: { ideal: fps, max: fps },
       },
       audio: includeAudio,
     });
@@ -897,6 +970,10 @@ class VoiceEngine {
     sourceId?: string,
     includeAudio = true,
     sourceName?: string,
+    options?: {
+      resolution?: ScreenShareResolutionId;
+      fps?: ScreenShareFps;
+    },
   ): Promise<void> {
     if (this.status !== 'connected' || !this.currentUser) {
       throw new Error('Join an active voice call before sharing your screen.');
@@ -906,8 +983,16 @@ class VoiceEngine {
       await this.stopScreenShare();
     }
 
+    const resolution: ScreenShareResolutionId = options?.resolution || '1080p';
+    const fps: ScreenShareFps = options?.fps === 30 ? 30 : 60;
+
     this.error = null;
-    const stream = await this.captureDesktopMediaStream(sourceId, includeAudio);
+    const stream = await this.captureDesktopMediaStream(
+      sourceId,
+      includeAudio,
+      resolution,
+      fps,
+    );
 
     if (!includeAudio) {
       for (const audioTrack of stream.getAudioTracks()) {
@@ -923,6 +1008,8 @@ class VoiceEngine {
 
     this.screenStream = stream;
     this.isSharingScreen = true;
+    this.sharingResolution = resolution;
+    this.sharingFps = fps;
     this.sharingWithAudio = stream.getAudioTracks().length > 0;
     this.sharingSourceName =
       sourceName?.trim() || stream.getVideoTracks()[0]?.label || 'Shared Screen';
@@ -939,7 +1026,7 @@ class VoiceEngine {
       for (const track of stream.getTracks()) {
         const sender = runtime.pc.addTrack(track, stream);
         runtime.screenSenders.push(sender);
-        this.tuneScreenVideoSender(runtime.pc, sender, track);
+        this.tuneScreenVideoSender(runtime.pc, sender, track, resolution, fps);
       }
       this.renegotiatePeer(peerId);
     }
@@ -953,10 +1040,13 @@ class VoiceEngine {
           sourceName: this.sharingSourceName,
           streamId: stream.id,
           withAudio: this.sharingWithAudio,
+          resolution,
+          fps,
         },
       })
       .catch(() => undefined);
 
+    audioEngine.playScreenShareStart();
     this.emit();
   }
 
@@ -1006,6 +1096,7 @@ class VoiceEngine {
         .catch(() => undefined);
     }
 
+    audioEngine.playScreenShareStop();
     this.emit();
   }
 
@@ -1049,6 +1140,108 @@ class VoiceEngine {
       this.audioCtx.resume().catch(() => undefined);
     }
     return this.audioCtx;
+  }
+
+  private setupLocalAudioPipeline(rawStream: MediaStream): MediaStream {
+    const ctx = this.ensureAudioContext();
+    if (!ctx) {
+      return rawStream;
+    }
+
+    try {
+      const source = ctx.createMediaStreamSource(rawStream);
+      this.localSource = source;
+
+      const rawAnalyser = ctx.createAnalyser();
+      rawAnalyser.fftSize = 256;
+      rawAnalyser.smoothingTimeConstant = 0.25;
+      source.connect(rawAnalyser);
+      this.localRawAnalyser = rawAnalyser;
+      this.localRawTimeBuffer = new Uint8Array(rawAnalyser.fftSize);
+
+      const outAnalyser = ctx.createAnalyser();
+      outAnalyser.fftSize = 256;
+      outAnalyser.smoothingTimeConstant = 0.45;
+      this.localAnalyser = outAnalyser;
+      this.localBuffer = new Uint8Array(outAnalyser.frequencyBinCount);
+
+      if (typeof ctx.createMediaStreamDestination !== 'function') {
+        source.connect(outAnalyser);
+        return rawStream;
+      }
+
+      const dest = ctx.createMediaStreamDestination();
+      this.localDestination = dest;
+
+      const highpass = ctx.createBiquadFilter();
+      highpass.type = 'highpass';
+      highpass.frequency.value = 95;
+      highpass.Q.value = 0.707;
+
+      const notch = ctx.createBiquadFilter();
+      notch.type = 'peaking';
+      notch.frequency.value = 220;
+      notch.Q.value = 1.2;
+      notch.gain.value = -2.5;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 7800;
+      lowpass.Q.value = 0.6;
+
+      const noiseGate = ctx.createGain();
+      noiseGate.gain.value = 1;
+
+      const compressor =
+        typeof ctx.createDynamicsCompressor === 'function'
+          ? ctx.createDynamicsCompressor()
+          : null;
+      if (compressor) {
+        compressor.threshold.value = -24;
+        compressor.knee.value = 18;
+        compressor.ratio.value = 3.2;
+        compressor.attack.value = 0.008;
+        compressor.release.value = 0.16;
+      }
+
+      const suppressedGain = ctx.createGain();
+      suppressedGain.gain.value = this.noiseSuppression ? 1 : 0;
+
+      const bypassGain = ctx.createGain();
+      bypassGain.gain.value = this.noiseSuppression ? 0 : 1;
+
+      source.connect(highpass);
+      highpass.connect(notch);
+      notch.connect(lowpass);
+      lowpass.connect(noiseGate);
+      if (compressor) {
+        noiseGate.connect(compressor);
+        compressor.connect(suppressedGain);
+      } else {
+        noiseGate.connect(suppressedGain);
+      }
+
+      source.connect(bypassGain);
+
+      suppressedGain.connect(dest);
+      bypassGain.connect(dest);
+      suppressedGain.connect(outAnalyser);
+      bypassGain.connect(outAnalyser);
+
+      this.localHighpass = highpass;
+      this.localNotch = notch;
+      this.localLowpass = lowpass;
+      this.localNoiseGate = noiseGate;
+      this.localCompressor = compressor;
+      this.localSuppressedGain = suppressedGain;
+      this.localBypassGain = bypassGain;
+      this.gateHoldUntil = 0;
+
+      return dest.stream.getAudioTracks().length > 0 ? dest.stream : rawStream;
+    } catch {
+      this.setupLocalAnalyser(rawStream);
+      return rawStream;
+    }
   }
 
   private setupLocalAnalyser(stream: MediaStream) {
@@ -1096,10 +1289,49 @@ class VoiceEngine {
     return sum / (sampleBins * 255);
   }
 
+  private measureRms(analyser: AnalyserNode | null, buf: Uint8Array | null): number {
+    if (!analyser || !buf) return 0;
+    analyser.getByteTimeDomainData(buf as Uint8Array<ArrayBuffer>);
+    let sumSq = 0;
+    for (let i = 0; i < buf.length; i += 1) {
+      const norm = (buf[i] - 128) / 128;
+      sumSq += norm * norm;
+    }
+    return Math.sqrt(sumSq / buf.length);
+  }
+
+  private updateNoiseGate() {
+    const ctx = this.audioCtx;
+    const gate = this.localNoiseGate;
+    if (!ctx || !gate) return;
+
+    const now = ctx.currentTime;
+    if (!this.noiseSuppression) {
+      gate.gain.setTargetAtTime(1, now, 0.02);
+      return;
+    }
+    if (this.muted || this.deafened) {
+      gate.gain.setTargetAtTime(0, now, 0.02);
+      return;
+    }
+
+    const rms = this.measureRms(this.localRawAnalyser, this.localRawTimeBuffer);
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (rms >= 0.016) {
+      this.gateHoldUntil = nowMs + 220;
+      gate.gain.setTargetAtTime(1, now, 0.012);
+    } else if (nowMs <= this.gateHoldUntil) {
+      gate.gain.setTargetAtTime(1, now, 0.025);
+    } else {
+      gate.gain.setTargetAtTime(0.035, now, 0.095);
+    }
+  }
+
   private startVadLoop() {
     if (this.vadTimer) window.clearInterval(this.vadTimer);
     this.vadTimer = window.setInterval(() => {
       if (this.status !== 'connected' || !this.currentUser) return;
+      this.updateNoiseGate();
       let changed = false;
 
       const myId = this.currentUser.id;
@@ -1131,16 +1363,57 @@ class VoiceEngine {
       if (changed) {
         this.emit();
       }
-    }, 110);
+    }, 55);
+  }
+
+  private syncLocalTrackEnabled() {
+    const enabled = !this.muted && !this.deafened;
+    if (this.rawLocalStream) {
+      for (const track of this.rawLocalStream.getAudioTracks()) {
+        track.enabled = enabled;
+      }
+    }
+    if (this.localStream && this.localStream !== this.rawLocalStream) {
+      for (const track of this.localStream.getAudioTracks()) {
+        track.enabled = enabled;
+      }
+    }
+  }
+
+  setNoiseSuppression(enabled: boolean) {
+    const next = Boolean(enabled);
+    if (this.noiseSuppression === next) return;
+    this.noiseSuppression = next;
+
+    if (this.rawLocalStream) {
+      for (const track of this.rawLocalStream.getAudioTracks()) {
+        if (typeof track.applyConstraints === 'function') {
+          track
+            .applyConstraints({
+              echoCancellation: true,
+              noiseSuppression: next,
+              autoGainControl: true,
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    if (this.audioCtx && this.localSuppressedGain && this.localBypassGain) {
+      const now = this.audioCtx.currentTime;
+      this.localSuppressedGain.gain.setTargetAtTime(next ? 1 : 0, now, 0.025);
+      this.localBypassGain.gain.setTargetAtTime(next ? 0 : 1, now, 0.025);
+      if (this.localNoiseGate && !next) {
+        this.localNoiseGate.gain.setTargetAtTime(1, now, 0.02);
+      }
+    }
+
+    this.emit();
   }
 
   setMuted(muted: boolean) {
     this.muted = muted;
-    if (this.localStream) {
-      for (const track of this.localStream.getAudioTracks()) {
-        track.enabled = !muted && !this.deafened;
-      }
-    }
+    this.syncLocalTrackEnabled();
     if (muted && this.currentUser) {
       this.speakingMap[this.currentUser.id] = false;
       this.localLevel = 0;
@@ -1163,11 +1436,7 @@ class VoiceEngine {
 
   setDeafened(deafened: boolean) {
     this.deafened = deafened;
-    if (this.localStream) {
-      for (const track of this.localStream.getAudioTracks()) {
-        track.enabled = !this.muted && !deafened;
-      }
-    }
+    this.syncLocalTrackEnabled();
     for (const runtime of this.peers.values()) {
       if (runtime.audioEl) {
         runtime.audioEl.muted = deafened;
@@ -1207,7 +1476,10 @@ class VoiceEngine {
     this.emit();
   }
 
-  async leaveRoom(): Promise<void> {
+  async leaveRoom(options?: { silent?: boolean }): Promise<void> {
+    const shouldPlayLeave =
+      !options?.silent &&
+      (this.status === 'connected' || this.status === 'connecting');
     if (this.vadTimer) {
       window.clearInterval(this.vadTimer);
       this.vadTimer = null;
@@ -1250,11 +1522,38 @@ class VoiceEngine {
     try {
       this.localSource?.disconnect();
       this.localAnalyser?.disconnect();
+      this.localRawAnalyser?.disconnect();
+      this.localHighpass?.disconnect();
+      this.localNotch?.disconnect();
+      this.localLowpass?.disconnect();
+      this.localNoiseGate?.disconnect();
+      this.localCompressor?.disconnect();
+      this.localSuppressedGain?.disconnect();
+      this.localBypassGain?.disconnect();
+      this.localDestination?.disconnect();
     } catch {
     }
     this.localSource = null;
     this.localAnalyser = null;
     this.localBuffer = null;
+    this.localRawAnalyser = null;
+    this.localRawTimeBuffer = null;
+    this.localHighpass = null;
+    this.localNotch = null;
+    this.localLowpass = null;
+    this.localNoiseGate = null;
+    this.localCompressor = null;
+    this.localSuppressedGain = null;
+    this.localBypassGain = null;
+    this.localDestination = null;
+    this.gateHoldUntil = 0;
+
+    if (this.rawLocalStream) {
+      for (const track of this.rawLocalStream.getTracks()) {
+        track.stop();
+      }
+      this.rawLocalStream = null;
+    }
 
     if (this.localStream) {
       for (const track of this.localStream.getTracks()) {
@@ -1276,6 +1575,9 @@ class VoiceEngine {
     this.muted = false;
     this.deafened = false;
     this.error = null;
+    if (shouldPlayLeave) {
+      audioEngine.playVoiceLeave();
+    }
     this.emit();
   }
 }

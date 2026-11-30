@@ -142,6 +142,7 @@ interface ControllerContextValue {
     onPersist?: (next: PersistedControllerMappings) => void,
   ) => void;
   setLiveMonitorEnabled: (enabled: boolean) => void;
+  setTesterModeActive: (enabled: boolean) => void;
 }
 
 function loadLocalFallbackMappings(): PersistedControllerMappings {
@@ -436,6 +437,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
   const captureActionRef = useRef<ControllerActionId | null>(null);
   const awaitCaptureReleaseRef = useRef(false);
   const liveMonitorEnabledRef = useRef(false);
+  const testerModeActiveRef = useRef(false);
   const lastPressedMonitorRef = useRef<number[]>([]);
   const persistMappingsFnRef = useRef<
     ((next: PersistedControllerMappings) => void) | null
@@ -625,6 +627,16 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     (standby: boolean) => {
       standbyModeRef.current = standby;
       if (standby) {
+        emitRightStick(0, 0);
+      }
+    },
+    [emitRightStick],
+  );
+
+  const setTesterModeActive = useCallback(
+    (enabled: boolean) => {
+      testerModeActiveRef.current = enabled;
+      if (enabled) {
         emitRightStick(0, 0);
       }
     },
@@ -896,11 +908,27 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       for (const candidate of connected) {
         const prev = prevButtonsByPad.get(candidate.index) || [];
         const candProfile = detectControllerProfile(candidate.id, candidate.mapping);
-        const hasNewInput = candidate.buttons.some((_b, idx) => {
+        const hasNewButton = candidate.buttons.some((_b, idx) => {
           const down = normalizeStandardButtonPress(candidate, idx, candProfile);
           return down && !prev[idx];
         });
-        if (hasNewInput) {
+        const hasLeftStick =
+          Math.abs(candidate.axes[0] ?? 0) > 0.42 ||
+          Math.abs(candidate.axes[1] ?? 0) > 0.42;
+        const hasRightStick =
+          Math.abs(candidate.axes[2] ?? 0) > 0.42 ||
+          Math.abs(
+            !candProfile.isStandardMapping &&
+              (candProfile.id === 'ds4' || candProfile.id === 'dualsense') &&
+              candidate.axes.length >= 6
+              ? (candidate.axes[5] ?? 0)
+              : (candidate.axes[3] ?? 0),
+          ) > 0.42;
+        const hasHatMotion =
+          !candProfile.isStandardMapping &&
+          candidate.axes.length >= 10 &&
+          decodeRawHatDirection(candidate.axes[9]) !== null;
+        if (hasNewButton || hasLeftStick || hasRightStick || hasHatMotion) {
           preferredPadIndex = candidate.index;
           return candidate;
         }
@@ -1198,10 +1226,10 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       leftY: number,
       prevDir: NavigationDirection | null,
     ): NavigationDirection | null => {
-      const upThresh = prevDir === 'up' ? -0.38 : -0.55;
-      const downThresh = prevDir === 'down' ? 0.38 : 0.55;
-      const leftThresh = prevDir === 'left' ? -0.38 : -0.55;
-      const rightThresh = prevDir === 'right' ? 0.38 : 0.55;
+      const upThresh = prevDir === 'up' ? -0.32 : -0.45;
+      const downThresh = prevDir === 'down' ? 0.32 : 0.45;
+      const leftThresh = prevDir === 'left' ? -0.32 : -0.45;
+      const rightThresh = prevDir === 'right' ? 0.32 : 0.45;
 
       if (Math.abs(leftY) >= Math.abs(leftX)) {
         if (leftY < upThresh) return 'up';
@@ -1325,6 +1353,13 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         awaitCaptureReleaseRef.current = false;
       }
 
+      if (testerModeActiveRef.current) {
+        emitRightStick(0, 0);
+        prevButtonsByPad.set(pad.index, pressedNow);
+        scheduleNext();
+        return;
+      }
+
       const isBtnPressed = (idx: number | null | undefined) =>
         typeof idx === 'number' && idx >= 0 ? Boolean(pressedNow[idx]) : false;
 
@@ -1399,8 +1434,10 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (
         !standbyModeRef.current &&
-        active?.scope === 'launcher' &&
-        launcherZoneRef.current === 'carousel'
+        ((active?.scope === 'launcher' && launcherZoneRef.current === 'carousel') ||
+          active?.scope === 'modal' ||
+          active?.scope === 'overlay' ||
+          active?.scope === 'profile-page')
       ) {
         emitRightStick(
           applyStickDeadzone(rightX, 0.08),
@@ -1411,13 +1448,34 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       let dir: NavigationDirection | null = null;
-      if (isActionDown('navUp')) dir = 'up';
-      else if (isActionDown('navDown')) dir = 'down';
-      else if (isActionDown('navLeft')) dir = 'left';
-      else if (isActionDown('navRight')) dir = 'right';
+      const isRawSonyPad =
+        !padProfile.isStandardMapping &&
+        (padProfile.id === 'ds4' || padProfile.id === 'dualsense');
+      const hasCustomNavOverride = Boolean(
+        customMappingsRef.current?.[padProfile.id]?.navUp !== undefined ||
+          customMappingsRef.current?.[padProfile.id]?.navDown !== undefined ||
+          customMappingsRef.current?.[padProfile.id]?.navLeft !== undefined ||
+          customMappingsRef.current?.[padProfile.id]?.navRight !== undefined,
+      );
 
-      if (!dir && !padProfile.isStandardMapping && pad.axes.length >= 10) {
+      if (!padProfile.isStandardMapping && pad.axes.length >= 10) {
         dir = decodeRawHatDirection(pad.axes[9]);
+      }
+
+      if (!dir && (!isRawSonyPad || hasCustomNavOverride || pad.buttons.length >= 18)) {
+        if (isActionDown('navUp')) dir = 'up';
+        else if (isActionDown('navDown')) dir = 'down';
+        else if (isActionDown('navLeft')) dir = 'left';
+        else if (isActionDown('navRight')) dir = 'right';
+      }
+
+      if (!dir && !padProfile.isStandardMapping && pad.axes.length >= 8 && !isRawSonyPad) {
+        const hatX = pad.axes[6] ?? 0;
+        const hatY = pad.axes[7] ?? 0;
+        if (hatY < -0.6) dir = 'up';
+        else if (hatY > 0.6) dir = 'down';
+        else if (hatX < -0.6) dir = 'left';
+        else if (hatX > 0.6) dir = 'right';
       }
 
       if (!dir) {
@@ -1553,22 +1611,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
             g.onY?.();
           }
         }
-        if (justAction('lt') && !strictTrap) {
-          if (scopeH?.onLt) {
-            scopeH.onLt();
-          } else {
-            pulseConfirm();
-            g.onLt?.();
-          }
-        }
-        if (justAction('rt') && !strictTrap) {
-          if (scopeH?.onRt) {
-            scopeH.onRt();
-          } else {
-            pulseConfirm();
-            g.onRt?.();
-          }
-        }
         if (justAction('select') && !comboSelectStartLock) {
           if (scopeH?.onSelect) {
             scopeH.onSelect();
@@ -1608,14 +1650,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           if (justAction('quickFriends')) {
             pulseConfirm();
             g.onY?.();
-          }
-          if (justAction('lt')) {
-            pulseConfirm();
-            g.onLt?.();
-          }
-          if (justAction('rt')) {
-            pulseConfirm();
-            g.onRt?.();
           }
           if (justAction('select') && !comboSelectStartLock) {
             pulseConfirm();
@@ -1666,14 +1700,6 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         if (justAction('quickFriends')) {
           pulseConfirm();
           (h?.onY || g.onY)?.();
-        }
-        if (justAction('lt')) {
-          pulseConfirm();
-          (h?.onLt || g.onLt)?.();
-        }
-        if (justAction('rt')) {
-          pulseConfirm();
-          (h?.onRt || g.onRt)?.();
         }
         if (justAction('start') && !comboSelectStartLock) {
           pulseConfirm();
@@ -1814,6 +1840,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         restoreDefaultMappings,
         syncPersistedMappings,
         setLiveMonitorEnabled,
+        setTesterModeActive,
       }}
     >
       {children}
@@ -1900,6 +1927,19 @@ export function useController() {
   return ctx;
 }
 
+export function createDynamicHandlersProxy<T extends object>(latestRef: { current: T }): T {
+  return new Proxy({} as T, {
+    get(_target, prop) {
+      const fn = (latestRef.current as Record<PropertyKey, unknown>)[prop];
+      if (typeof fn !== 'function') return undefined;
+      return (...args: unknown[]) => (fn as (...a: unknown[]) => unknown)(...args);
+    },
+    has(_target, prop) {
+      return typeof (latestRef.current as Record<PropertyKey, unknown>)[prop] === 'function';
+    },
+  });
+}
+
 export function useControllerScopeActions(
   scope: ControllerScopeName,
   handlers: ScopeHandlers,
@@ -1911,22 +1951,7 @@ export function useControllerScopeActions(
 
   useEffect(() => {
     if (!enabled) return;
-    return registerScopeHandlers(scope, {
-      onBack: () => latestRef.current.onBack?.(),
-      onAnyButton: () => latestRef.current.onAnyButton?.(),
-      onPrev: () => latestRef.current.onPrev?.(),
-      onNext: () => latestRef.current.onNext?.(),
-      onLaunch: () => latestRef.current.onLaunch?.(),
-      onLb: () => latestRef.current.onLb?.(),
-      onRb: () => latestRef.current.onRb?.(),
-      onLt: () => latestRef.current.onLt?.(),
-      onRt: () => latestRef.current.onRt?.(),
-      onX: () => latestRef.current.onX?.(),
-      onY: () => latestRef.current.onY?.(),
-      onStart: () => latestRef.current.onStart?.(),
-      onSelect: () => latestRef.current.onSelect?.(),
-      onGuide: () => latestRef.current.onGuide?.(),
-    });
+    return registerScopeHandlers(scope, createDynamicHandlersProxy(latestRef));
   }, [enabled, registerScopeHandlers, scope]);
 }
 
@@ -1940,15 +1965,7 @@ export function useGlobalControllerShortcuts(
 
   useEffect(() => {
     if (!enabled) return;
-    return registerGlobalShortcuts({
-      onLt: () => latestRef.current.onLt?.(),
-      onRt: () => latestRef.current.onRt?.(),
-      onX: () => latestRef.current.onX?.(),
-      onY: () => latestRef.current.onY?.(),
-      onStart: () => latestRef.current.onStart?.(),
-      onSelect: () => latestRef.current.onSelect?.(),
-      onGuide: () => latestRef.current.onGuide?.(),
-    });
+    return registerGlobalShortcuts(createDynamicHandlersProxy(latestRef));
   }, [enabled, registerGlobalShortcuts]);
 }
 

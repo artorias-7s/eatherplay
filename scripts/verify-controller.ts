@@ -13,6 +13,12 @@ import {
 } from '../src/utils/controllerMapping';
 import { hapticsEngine } from '../src/utils/hapticsEngine';
 import { findNextSpatialTarget } from '../src/context/ControllerContext';
+import {
+  GAMERTAG_COOLDOWN_MS,
+  getGamertagCooldownStatus,
+  recordGamertagChangeTimestamp,
+} from '../src/utils/gamertagCooldown';
+import { voiceEngine } from '../src/utils/voiceEngine';
 
 function makeRect(x: number, y: number, w = 160, h = 40): DOMRect {
   return {
@@ -254,8 +260,385 @@ async function runTests() {
   (fakePad.buttons[6] as { value: number }).value = 0.2;
   assert.equal(normalizeStandardButtonPress(fakePad, 6, xbox), false);
 
+  const ds4StdDefaults = resolveEffectiveBindings(ds4Std, {});
+  assert.equal(ds4StdDefaults.start, 9);
+  assert.equal(ds4StdDefaults.select, 8);
+  assert.equal(ds4StdDefaults.quickFriends, 3);
+  assert.equal(ds4StdDefaults.addGame, 2);
+
+  const {
+    APP_VERSION,
+    compareSemver,
+    formatDisplayVersion,
+    extractVersionComponents,
+    shouldNotifyAvailableUpdate,
+  } = await import('../src/utils/appVersion');
+  assert.equal(APP_VERSION, '1.0.6');
+  assert.equal(formatDisplayVersion(APP_VERSION), 'v1.0.6');
+  assert.equal(formatDisplayVersion('alpha1.0.3'), 'Alpha 1.0.3');
+  assert.equal(extractVersionComponents('alpha1.0.3').canonical, '1.0.3-alpha');
+  assert.equal(extractVersionComponents('alpha 1.0.3').canonical, '1.0.3-alpha');
+  assert.equal(compareSemver('alpha1.0.3', 'alpha1.0.2'), 1);
+  assert.equal(compareSemver('1.0.3-alpha', '1.0.2'), 1);
+  assert.equal(compareSemver('1.0.3', '1.0.3-alpha'), 1);
+  assert.equal(compareSemver('v1.0.4', 'alpha1.0.3'), 1);
+  assert.equal(compareSemver('1.0.6', '1.0.5'), 1);
+  assert.equal(compareSemver('1.0.4', '1.0.3-alpha'), 1);
+  assert.equal(compareSemver('v1.0.3-alpha', 'alpha1.0.3'), 0);
+  assert.equal(compareSemver('1.0.2', 'alpha1.0.3'), -1);
+
+  assert.equal(
+    shouldNotifyAvailableUpdate(
+      {
+        currentVersion: '1.0.6',
+        isPackaged: true,
+        status: 'available',
+        latestVersion: 'v1.0.7',
+        percent: 0,
+        restartCountdown: null,
+        message: 'Available',
+      },
+      null,
+    ),
+    '1.0.7',
+  );
+  assert.equal(
+    shouldNotifyAvailableUpdate(
+      {
+        currentVersion: '1.0.6',
+        isPackaged: true,
+        status: 'available',
+        latestVersion: 'v1.0.7',
+        percent: 0,
+        restartCountdown: null,
+        message: 'Available',
+      },
+      '1.0.7',
+    ),
+    null,
+  );
+  assert.equal(
+    shouldNotifyAvailableUpdate(
+      {
+        currentVersion: '1.0.6',
+        isPackaged: true,
+        status: 'up-to-date',
+        latestVersion: '1.0.6',
+        percent: 0,
+        restartCountdown: null,
+        message: 'Up to date',
+      },
+      null,
+    ),
+    null,
+  );
+
+  const { sanitizeMediaUrl, isVideoMediaUrl } = await import('../src/components/AvatarMedia');
+  assert.equal(sanitizeMediaUrl('null'), '');
+  assert.equal(sanitizeMediaUrl('undefined'), '');
+  assert.equal(sanitizeMediaUrl('media://avatars/pic.png', false), '');
+  assert.equal(sanitizeMediaUrl('media://avatars/pic.png', true), 'media://avatars/pic.png');
+  assert.equal(
+    sanitizeMediaUrl('https://cdn.example.com/avatar.mp4?v=1'),
+    'https://cdn.example.com/avatar.mp4?v=1',
+  );
+  assert.equal(isVideoMediaUrl('https://cdn.example.com/avatar.mp4?v=1', false), true);
+  assert.equal(isVideoMediaUrl('https://cdn.example.com/avatar.png', false), false);
+
+  const dualsenseStd = detectControllerProfile(
+    'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)',
+    'standard',
+  );
+  assert.equal(dualsenseStd.id, 'dualsense');
+  assert.equal(dualsenseStd.promptLayout, 'symbols');
+  assert.equal(dualsenseStd.isStandardMapping, true);
+  const dualsenseStdBindings = resolveEffectiveBindings(dualsenseStd, {});
+  assert.equal(dualsenseStdBindings.start, 9);
+  assert.equal(dualsenseStdBindings.select, 8);
+  assert.equal(dualsenseStdBindings.quickFriends, 3);
+  assert.equal(
+    getPhysicalButtonLabel(dualsenseStdBindings.start, dualsenseStd),
+    'Options (Start)',
+  );
+  assert.equal(
+    getPhysicalButtonLabel(dualsenseStdBindings.select, dualsenseStd),
+    'Create (Share)',
+  );
+
+  const dualsenseRaw = detectControllerProfile(
+    'DualSense Wireless Controller (Vendor: 054c Product: 0ce6)',
+    '',
+  );
+  assert.equal(dualsenseRaw.id, 'dualsense');
+  assert.equal(dualsenseRaw.isStandardMapping, false);
+  const dualsenseRawBindings = resolveEffectiveBindings(dualsenseRaw, {});
+  assert.equal(dualsenseRawBindings.start, 9);
+  assert.equal(dualsenseRawBindings.select, 8);
+  assert.equal(dualsenseRawBindings.quickFriends, 3);
+  assert.equal(dualsenseRawBindings.guide, 12);
+  assert.equal(getPhysicalButtonLabel(dualsenseRawBindings.start, dualsenseRaw), 'OPTIONS');
+  assert.equal(
+    getPhysicalButtonLabel(dualsenseRawBindings.select, dualsenseRaw),
+    'SHARE / Create',
+  );
+
+  // Simulate DualSense Options (9) and Create/Share (8) press + scope fallback behavior
+  const { createDynamicHandlersProxy } = await import('../src/context/ControllerContext');
+  let settingsOpenedCount = 0;
+  let friendsOpenedCount = 0;
+  let modalStartClosedCount = 0;
+  let launcherPrevCount = 0;
+
+  const globalRef = {
+    current: {
+      onStart: () => {
+        settingsOpenedCount += 1;
+      },
+      onSelect: () => {
+        friendsOpenedCount += 1;
+      },
+    },
+  };
+  const launcherRef = {
+    current: {
+      onPrev: () => {
+        launcherPrevCount += 1;
+      },
+    } as {
+      onPrev?: () => void;
+      onStart?: () => void;
+      onSelect?: () => void;
+    },
+  };
+  const modalRef = {
+    current: {
+      onBack: () => undefined,
+      onStart: () => {
+        modalStartClosedCount += 1;
+      },
+    } as {
+      onBack?: () => void;
+      onStart?: () => void;
+      onSelect?: () => void;
+    },
+  };
+
+  const globalProxy = createDynamicHandlersProxy(globalRef);
+  const launcherProxy = createDynamicHandlersProxy(launcherRef);
+  const modalProxy = createDynamicHandlersProxy(modalRef);
+
+  assert.equal(launcherProxy.onStart, undefined);
+  assert.equal(launcherProxy.onSelect, undefined);
+  assert.equal('onStart' in launcherProxy, false);
+  assert.equal('onSelect' in launcherProxy, false);
+  assert.equal(typeof launcherProxy.onPrev, 'function');
+
+  launcherProxy.onPrev?.();
+  assert.equal(launcherPrevCount, 1);
+
+  (launcherProxy.onStart || globalProxy.onStart)?.();
+  assert.equal(settingsOpenedCount, 1);
+
+  (launcherProxy.onSelect || globalProxy.onSelect)?.();
+  assert.equal(friendsOpenedCount, 1);
+
+  (modalProxy.onStart || globalProxy.onStart)?.();
+  assert.equal(modalStartClosedCount, 1);
+  assert.equal(settingsOpenedCount, 1);
+
+  (modalProxy.onSelect || globalProxy.onSelect)?.();
+  assert.equal(friendsOpenedCount, 2);
+
+  launcherRef.current = {
+    onPrev: () => {
+      launcherPrevCount += 1;
+    },
+    onStart: () => {
+      modalStartClosedCount += 10;
+    },
+  };
+  assert.equal(typeof launcherProxy.onStart, 'function');
+  (launcherProxy.onStart || globalProxy.onStart)?.();
+  assert.equal(modalStartClosedCount, 11);
+
+  const { SCREEN_SHARE_RESOLUTIONS, getScreenSharePreset } = await import(
+    '../src/utils/voiceEngine'
+  );
+  assert.deepEqual(
+    SCREEN_SHARE_RESOLUTIONS.map((p) => p.id),
+    ['480p', '720p', '1080p', '1440p'],
+  );
+  assert.equal(getScreenSharePreset('1440p').width, 2560);
+  assert.equal(getScreenSharePreset('1440p').height, 1440);
+  assert.equal(getScreenSharePreset('480p').height, 480);
+
+  const artworkMod = await import('../electron/artworkFetcher.js');
+  const { selectBestHeroArtwork, selectBestCoverGrid } = artworkMod.default || artworkMod;
+  const chosenHero = selectBestHeroArtwork([
+    { url: 'https://cdn.example.com/box-portrait.jpg', width: 600, height: 900, style: 'alternate', score: 99 },
+    { url: 'https://cdn.example.com/blurred-hero.jpg', width: 1920, height: 620, style: 'blurred', score: 50 },
+    { url: 'https://cdn.example.com/low-res-hero.jpg', width: 1024, height: 331, style: 'alternate', score: 80 },
+    { url: 'https://cdn.example.com/uhd-hero.jpg', width: 3840, height: 1240, style: 'material', score: 12 },
+  ]);
+  assert.equal(chosenHero?.url, 'https://cdn.example.com/uhd-hero.jpg');
+
+  const chosenCover = selectBestCoverGrid([
+    { url: 'https://cdn.example.com/wide.jpg', width: 920, height: 430 },
+    { url: 'https://cdn.example.com/box-600x900.jpg', width: 600, height: 900 },
+  ]);
+  assert.equal(chosenCover?.url, 'https://cdn.example.com/box-600x900.jpg');
+  assert.notEqual(chosenHero?.url, chosenCover?.url);
+
+  const gameSessionMod = await import('../electron/gameSession.js');
+  const {
+    isAllowedLaunchUri,
+    decideLaunchStrategy,
+    matchesGameProcess,
+    resolveMonitorDirectory,
+  } = gameSessionMod.default || gameSessionMod;
+  assert.equal(
+    isAllowedLaunchUri('com.epicgames.launcher://apps/Fortnite?action=launch&silent=true'),
+    true,
+  );
+  assert.equal(isAllowedLaunchUri('steam://rungameid/1091500'), true);
+  assert.equal(isAllowedLaunchUri('javascript:alert(1)'), false);
+
+  const epicStrategy = decideLaunchStrategy(
+    {
+      source: 'epic',
+      exePath: 'C:\\Program Files\\Epic Games\\Fortnite\\FortniteLauncher.exe',
+      launchUri: 'com.epicgames.launcher://apps/Fortnite?action=launch&silent=true',
+    },
+    true,
+  );
+  assert.equal(epicStrategy.mode, 'uri');
+  assert.equal(epicStrategy.source, 'epic');
+
+  const exeStrategy = decideLaunchStrategy(
+    {
+      source: 'pc',
+      exePath: 'C:\\Games\\HollowKnight\\hollow_knight.exe',
+    },
+    true,
+  );
+  assert.equal(exeStrategy.mode, 'exe');
+
+  const epicDir = resolveMonitorDirectory({
+    directory: 'C:\\Program Files\\Epic Games\\Fortnite\\',
+    exePath: '',
+  });
+  assert.equal(epicDir, 'c:\\program files\\epic games\\fortnite');
+  assert.equal(
+    matchesGameProcess(
+      'C:\\Program Files\\Epic Games\\Fortnite\\FortniteGame\\Binaries\\Win64\\FortniteClient-Win64-Shipping.exe',
+      epicDir,
+      '',
+    ),
+    true,
+  );
+  assert.equal(
+    matchesGameProcess(
+      'C:\\Program Files (x86)\\Epic Games\\Launcher\\Portal\\Binaries\\Win64\\EpicGamesLauncher.exe',
+      epicDir,
+      '',
+    ),
+    false,
+  );
+
+  const updaterHelpersMod = await import('../electron/updaterHelpers.js');
+  const {
+    parseLatestYml,
+    selectInstallerAsset,
+    selectBestReleaseCandidate,
+    compareSemver: helperCompareSemver,
+  } = updaterHelpersMod.default || updaterHelpersMod;
+
+  assert.equal(helperCompareSemver('v1.0.4', 'alpha1.0.3'), 1);
+  assert.equal(helperCompareSemver('alpha1.0.3', '1.0.2'), 1);
+
+  const parsedYml = parseLatestYml(
+    `version: 1.0.3-alpha\nfiles:\n  - url: AetherPlay Setup 1.0.3-alpha.exe\n    sha512: abc123==\n    size: 150994944\npath: AetherPlay Setup 1.0.3-alpha.exe\nsha512: abc123==\n`,
+  );
+  assert.equal(parsedYml?.version, '1.0.3-alpha');
+  assert.equal(parsedYml?.path, 'AetherPlay Setup 1.0.3-alpha.exe');
+  assert.equal(parsedYml?.sha512, 'abc123==');
+
+  const releaseMockAlpha = {
+    tag_name: 'alpha1.0.3',
+    name: 'alpha 1.0.3',
+    draft: false,
+    html_url: 'https://github.com/artorias-7s/AetherPlay/releases/tag/alpha1.0.3',
+    assets: [
+      {
+        name: 'AetherPlay.Setup.1.0.3-alpha.exe',
+        browser_download_url:
+          'https://github.com/artorias-7s/AetherPlay/releases/download/alpha1.0.3/AetherPlay.Setup.1.0.3-alpha.exe',
+      },
+      {
+        name: 'latest.yml',
+        browser_download_url:
+          'https://github.com/artorias-7s/AetherPlay/releases/download/alpha1.0.3/latest.yml',
+      },
+    ],
+  };
+  const matchedExe = selectInstallerAsset(releaseMockAlpha, parsedYml?.path);
+  assert.equal(matchedExe?.name, 'AetherPlay.Setup.1.0.3-alpha.exe');
+
+  const pickedCandidate = selectBestReleaseCandidate(
+    [
+      { tag_name: 'alpha1.0.2', name: 'alpha1.0.2', draft: false, assets: [] },
+      releaseMockAlpha,
+    ],
+    '1.0.2',
+  );
+  assert.equal(pickedCandidate?.version, '1.0.3-alpha');
+  assert.equal(pickedCandidate?.exeAsset?.name, 'AetherPlay.Setup.1.0.3-alpha.exe');
+
+  // Gamertag 30-day cooldown tests
+  const memStorage = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k: string) => memStorage.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        memStorage.set(k, String(v));
+      },
+      removeItem: (k: string) => {
+        memStorage.delete(k);
+      },
+    },
+  });
+
+  const baseNow = Date.UTC(2026, 10, 29, 10, 0, 0);
+  const initialCooldown = getGamertagCooldownStatus({ id: 'usr-cd-1' }, baseNow);
+  assert.equal(initialCooldown.locked, false);
+  assert.equal(initialCooldown.remainingDays, 0);
+
+  const stampIso = new Date(baseNow).toISOString();
+  recordGamertagChangeTimestamp('usr-cd-1', stampIso);
+  const lockedCooldown = getGamertagCooldownStatus(
+    { id: 'usr-cd-1', usernameChangedAt: stampIso },
+    baseNow + 24 * 60 * 60 * 1000,
+  );
+  assert.equal(lockedCooldown.locked, true);
+  assert.equal(lockedCooldown.remainingDays, 29);
+
+  const unlockedCooldown = getGamertagCooldownStatus(
+    { id: 'usr-cd-1', usernameChangedAt: stampIso },
+    baseNow + GAMERTAG_COOLDOWN_MS + 1000,
+  );
+  assert.equal(unlockedCooldown.locked, false);
+  assert.equal(unlockedCooldown.remainingDays, 0);
+
+  // VoiceEngine noise suppression default & live toggle
+  assert.equal(voiceEngine.getSnapshot().noiseSuppression, true);
+  voiceEngine.setNoiseSuppression(false);
+  assert.equal(voiceEngine.getSnapshot().noiseSuppression, false);
+  voiceEngine.setNoiseSuppression(true);
+  assert.equal(voiceEngine.getSnapshot().noiseSuppression, true);
+
   hapticsEngine.setEnabled(false);
-  console.log('ALL CONTROLLER MAPPING & BOUNDARY VIBRATION TESTS PASSED');
+  console.log('ALL CONTROLLER, VERSION, UPDATER, AVATAR, ARTWORK, EPIC SESSION & SCREEN SHARE TESTS PASSED');
 }
 
 runTests().catch((err) => {

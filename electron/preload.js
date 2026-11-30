@@ -61,6 +61,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getUpdaterState: () => ipcRenderer.invoke('updater:getState'),
   checkForSystemUpdate: () => ipcRenderer.invoke('updater:check'),
   restartAndInstallUpdate: () => ipcRenderer.invoke('updater:restartAndInstall'),
+  fetchGamingNews: (payload) => ipcRenderer.invoke('news:fetch', payload),
+  getDiscordRpcStatus: () => ipcRenderer.invoke('discord:getStatus'),
+  configureDiscordRpc: (payload) => ipcRenderer.invoke('discord:configure', payload),
+  setDiscordRpcPresence: (payload) => ipcRenderer.invoke('discord:setPresence', payload),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
 
   onGameStateChange: (cb) => {
     const handler = (_e, data) => cb(data);
@@ -96,5 +101,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e, payload) => cb(payload);
     ipcRenderer.on('auth:confirmedSignal', handler);
     return () => ipcRenderer.removeListener('auth:confirmedSignal', handler);
+  },
+  onDiscordRpcStatus: (cb) => {
+    const handler = (_e, status) => cb(status);
+    ipcRenderer.on('discord:statusChanged', handler);
+    return () => ipcRenderer.removeListener('discord:statusChanged', handler);
   },
 });

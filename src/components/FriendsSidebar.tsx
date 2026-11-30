@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Camera,
   Check,
-  Image as ImageIcon,
   LogOut,
   MessageSquare,
   Phone,
@@ -21,6 +20,7 @@ import {
 } from 'lucide-react';
 import { isSupabaseConfigured } from '../config';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { AvatarMedia } from './AvatarMedia';
 import {
   ChatMessage,
   FriendRecord,
@@ -32,9 +32,12 @@ import { audioEngine } from '../utils/audioEngine';
 import { captureScreenshotDataUrl, isElectronRuntime } from '../utils/platformBridge';
 import { containsExternalUrl, evaluateTextSafety } from '../utils/safetyModeration';
 import {
+  ChatActivityKind,
   LivePresenceSnapshot,
   addPartyGroupMembers,
   applyLivePresenceToProfile,
+  broadcastDmActivity,
+  broadcastPartyActivity,
   createPartyGroup,
   fetchEphemeralMessages,
   fetchFriendsAndInvites,
@@ -57,8 +60,6 @@ import {
   subscribeToPartyRoom,
   subscribeToProfilesUpdates,
   subscribeToUserPartiesRealtime,
-  toggleChatReaction,
-  togglePartyReaction,
 } from '../utils/supabaseClient';
 import { ControllerGlyph } from './ControllerGlyph';
 import { ProfileEffectFrame } from './ProfileEffectFrame';
@@ -66,6 +67,7 @@ import {
   SearchableEmojiPicker,
   SearchableGifPicker,
   SmartGifImage,
+  TypingDotsBubble,
 } from './MediaPickers';
 import { useVoiceState } from './VoicePartyBar';
 
@@ -76,6 +78,7 @@ interface FriendsSidebarProps {
   currentUser: UserProfile;
   unreadByFriend?: Record<string, number>;
   initialFriend?: UserProfile | null;
+  initialTab?: FriendsTab | null;
   onClearUnread?: (friendId: string) => void;
   onActiveFriendChange?: (friendId: string | null) => void;
   onViewFriendProfile?: (friend: UserProfile) => void;
@@ -110,21 +113,14 @@ function mergePartyInsert(list: PartyMessage[], incoming: PartyMessage): PartyMe
   const existingIdx = list.findIndex((m) => m.id === incoming.id);
   if (existingIdx >= 0) {
     const current = list[existingIdx];
-    const nextReactions =
-      Object.keys(incoming.reactions || {}).length > 0
-        ? incoming.reactions
-        : current.reactions;
     if (
       current.content === incoming.content &&
       Boolean(current.isRetracted) === Boolean(incoming.isRetracted) &&
-      current.mediaUrl === incoming.mediaUrl &&
-      areReactionsEqual(current.reactions, nextReactions)
+      current.mediaUrl === incoming.mediaUrl
     ) {
       return list;
     }
-    return list.map((m, idx) =>
-      idx === existingIdx ? { ...incoming, reactions: nextReactions } : m,
-    );
+    return list.map((m, idx) => (idx === existingIdx ? incoming : m));
   }
   const optimisticIdx = list.findIndex(
     (m) =>
@@ -154,34 +150,34 @@ function reconcileOptimistic<T extends { id: string }>(
   return [...list, confirmed];
 }
 
-function areReactionsEqual(
-  a: Record<string, string[]> = {},
-  b: Record<string, string[]> = {},
-): boolean {
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    const arrA = a[key] || [];
-    const arrB = b[key] || [];
-    if (arrA.length !== arrB.length) return false;
-    for (let i = 0; i < arrA.length; i += 1) {
-      if (arrA[i] !== arrB[i]) return false;
-    }
-  }
-  return true;
-}
-
 function mergeSyncedDirectMessages(
   prev: ChatMessage[],
   fetched: ChatMessage[],
   currentUserId: string,
   friendId: string,
+  retractedIds?: Set<string>,
+  deletedIds?: Set<string>,
 ): { next: ChatMessage[]; changed: boolean; hasNewMessages: boolean } {
   const nowMs = Date.now();
-  let merged = [...fetched];
+  const prevById = new Map(prev.map((m) => [m.id, m]));
+  let merged = fetched
+    .filter((m) => !deletedIds?.has(m.id))
+    .map((m) => {
+      const existing = prevById.get(m.id);
+      if (retractedIds?.has(m.id) || existing?.isRetracted) {
+        return {
+          ...m,
+          isRetracted: true,
+          body: '',
+          mediaUrl: undefined,
+          storagePath: undefined,
+        };
+      }
+      return m;
+    });
 
   for (const existing of prev) {
+    if (deletedIds?.has(existing.id)) continue;
     const belongs =
       (existing.senderId === friendId && existing.recipientId === currentUserId) ||
       (existing.senderId === currentUserId && existing.recipientId === friendId);
@@ -219,8 +215,7 @@ function mergeSyncedDirectMessages(
         a.id !== b.id ||
         a.body !== b.body ||
         Boolean(a.isRetracted) !== Boolean(b.isRetracted) ||
-        a.mediaUrl !== b.mediaUrl ||
-        !areReactionsEqual(a.reactions, b.reactions)
+        a.mediaUrl !== b.mediaUrl
       ) {
         identical = false;
         break;
@@ -238,22 +233,30 @@ function mergeSyncedPartyMessages(
   prev: PartyMessage[],
   fetched: PartyMessage[],
   groupId: string,
+  retractedIds?: Set<string>,
+  deletedIds?: Set<string>,
 ): { next: PartyMessage[]; changed: boolean; hasNewMessages: boolean } {
   const prevById = new Map(prev.map((m) => [m.id, m]));
-  let merged = fetched.map((m) => {
-    const existing = prevById.get(m.id);
-    if (
-      existing &&
-      !m.isRetracted &&
-      Object.keys(m.reactions || {}).length === 0 &&
-      Object.keys(existing.reactions || {}).length > 0
-    ) {
-      return { ...m, reactions: existing.reactions };
-    }
-    return m;
-  });
+  let merged = fetched
+    .filter((m) => !deletedIds?.has(m.id))
+    .map((m) => {
+      const existing = prevById.get(m.id);
+      if (retractedIds?.has(m.id) || existing?.isRetracted) {
+        return {
+          ...m,
+          isRetracted: true,
+          content: '',
+          body: '',
+          gifUrl: undefined,
+          screenshotUrl: undefined,
+          mediaUrl: undefined,
+        };
+      }
+      return m;
+    });
 
   for (const existing of prev) {
+    if (deletedIds?.has(existing.id)) continue;
     if (existing.groupId !== groupId) continue;
     if (existing.id.startsWith('temp-')) {
       const alreadySaved = merged.some(
@@ -285,8 +288,7 @@ function mergeSyncedPartyMessages(
         a.id !== b.id ||
         (a.content || a.body) !== (b.content || b.body) ||
         Boolean(a.isRetracted) !== Boolean(b.isRetracted) ||
-        a.mediaUrl !== b.mediaUrl ||
-        !areReactionsEqual(a.reactions, b.reactions)
+        a.mediaUrl !== b.mediaUrl
       ) {
         identical = false;
         break;
@@ -312,6 +314,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
   currentUser,
   unreadByFriend = {},
   initialFriend = null,
+  initialTab = null,
   onClearUnread,
   onActiveFriendChange,
   onViewFriendProfile,
@@ -347,11 +350,26 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     ready: false,
     map: {},
   });
+  const [remoteActivities, setRemoteActivities] = useState<
+    Record<string, { kind: Exclude<ChatActivityKind, 'idle'>; expiresAt: number }>
+  >({});
 
   const selectedFriendRef = useRef<UserProfile | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const onClearUnreadRef = useRef(onClearUnread);
   onClearUnreadRef.current = onClearUnread;
+  const lastBroadcastActivityRef = useRef<{
+    targetKey: string;
+    kind: ChatActivityKind;
+    sentAt: number;
+  }>({ targetKey: '', kind: 'idle', sentAt: 0 });
+  const idleBroadcastTimerRef = useRef<number | null>(null);
+  const dmMutationSeqRef = useRef(0);
+  const partyMutationSeqRef = useRef(0);
+  const retractedDirectIdsRef = useRef<Set<string>>(new Set());
+  const retractedPartyIdsRef = useRef<Set<string>>(new Set());
+  const deletedDirectIdsRef = useRef<Set<string>>(new Set());
+  const deletedPartyIdsRef = useRef<Set<string>>(new Set());
 
   const { layout } = useController();
   const voice = useVoiceState();
@@ -373,8 +391,12 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
       setTab('friends');
       setSelectedParty(null);
       setSelectedFriend(initialFriend);
+    } else if (isOpen && initialTab) {
+      setTab(initialTab);
+      setSelectedFriend(null);
+      setSelectedParty(null);
     }
-  }, [initialFriend, isOpen]);
+  }, [initialFriend, initialTab, isOpen]);
 
   const activeFriendId = selectedFriend?.id ?? null;
   const activePartyId = selectedParty?.id ?? null;
@@ -416,10 +438,114 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
       setShowGifPicker(false);
       setShowPartyCreator(false);
       setShowPartyInvitePicker(false);
+      setRemoteActivities({});
       return;
     }
     refreshFriendsAndParties();
   }, [isOpen, refreshFriendsAndParties]);
+
+  useEffect(() => {
+    setRemoteActivities({});
+  }, [activeFriendId, activePartyId]);
+
+  useEffect(() => {
+    if (Object.keys(remoteActivities).length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setRemoteActivities((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        for (const [uid, entry] of Object.entries(prev)) {
+          if (entry.expiresAt > now) {
+            next[uid] = entry;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [remoteActivities]);
+
+  const emitOutgoingActivity = useCallback(
+    (kind: ChatActivityKind, force = false) => {
+      if (!isOpen || !cloudReady) return;
+      const targetKey = activePartyId
+        ? `party:${activePartyId}`
+        : activeFriendId
+          ? `dm:${activeFriendId}`
+          : '';
+      if (!targetKey) return;
+      const now = Date.now();
+      const last = lastBroadcastActivityRef.current;
+      if (
+        !force &&
+        last.targetKey === targetKey &&
+        last.kind === kind &&
+        (kind === 'idle' || now - last.sentAt < 1800)
+      ) {
+        return;
+      }
+      lastBroadcastActivityRef.current = { targetKey, kind, sentAt: now };
+      if (activePartyId) {
+        void broadcastPartyActivity(currentUser.id, activePartyId, kind);
+      } else if (activeFriendId) {
+        void broadcastDmActivity(currentUser.id, activeFriendId, kind);
+      }
+    },
+    [activeFriendId, activePartyId, cloudReady, currentUser.id, isOpen],
+  );
+
+  useEffect(() => {
+    if (idleBroadcastTimerRef.current) {
+      window.clearTimeout(idleBroadcastTimerRef.current);
+      idleBroadcastTimerRef.current = null;
+    }
+
+    if (!isOpen || !cloudReady || (!activeFriendId && !activePartyId)) {
+      return;
+    }
+
+    if (showGifPicker) {
+      emitOutgoingActivity('choosing_gif', true);
+      const keepAlive = window.setInterval(() => {
+        emitOutgoingActivity('choosing_gif', true);
+      }, 2400);
+      return () => {
+        window.clearInterval(keepAlive);
+        if (lastBroadcastActivityRef.current.kind === 'choosing_gif') {
+          emitOutgoingActivity('idle', true);
+        }
+      };
+    }
+
+    if (draftMsg.trim().length > 0) {
+      emitOutgoingActivity('typing');
+      idleBroadcastTimerRef.current = window.setTimeout(() => {
+        emitOutgoingActivity('idle', true);
+      }, 3000);
+      return () => {
+        if (idleBroadcastTimerRef.current) {
+          window.clearTimeout(idleBroadcastTimerRef.current);
+          idleBroadcastTimerRef.current = null;
+        }
+      };
+    }
+
+    if (lastBroadcastActivityRef.current.kind !== 'idle') {
+      emitOutgoingActivity('idle', true);
+    }
+    return undefined;
+  }, [
+    activeFriendId,
+    activePartyId,
+    cloudReady,
+    draftMsg,
+    emitOutgoingActivity,
+    isOpen,
+    showGifPicker,
+  ]);
 
   useEffect(() => {
     if (!isOpen || !cloudReady) return;
@@ -513,9 +639,10 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     const runSyncFetch = async (initialLoad: boolean) => {
       if (syncInFlight || cancelled) return;
       syncInFlight = true;
+      const startMutationSeq = dmMutationSeqRef.current;
       try {
         const fetched = await fetchEphemeralMessages(currentUser.id, friendId);
-        if (cancelled) return;
+        if (cancelled || dmMutationSeqRef.current !== startMutationSeq) return;
         let shouldScroll = initialLoad;
         let clearedUnread = false;
 
@@ -525,6 +652,8 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
             fetched,
             currentUser.id,
             friendId,
+            retractedDirectIdsRef.current,
+            deletedDirectIdsRef.current,
           );
           if (hasNewMessages) {
             shouldScroll = true;
@@ -555,6 +684,13 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
       {
         onInsert: (msg) => {
           if (cancelled) return;
+          if (deletedDirectIdsRef.current.has(msg.id)) return;
+          setRemoteActivities((prev) => {
+            if (!prev[msg.senderId]) return prev;
+            const next = { ...prev };
+            delete next[msg.senderId];
+            return next;
+          });
           let added = false;
           setMessages((prev) => {
             const next = mergeDirectInsert(prev, msg);
@@ -570,7 +706,34 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
         },
         onUpdate: (msg) => {
           if (cancelled) return;
+          if (msg.isRetracted) {
+            retractedDirectIdsRef.current.add(msg.id);
+          }
           setMessages((prev) => prev.map((m) => (m.id === msg.id ? msg : m)));
+        },
+        onDelete: (messageId) => {
+          if (cancelled) return;
+          deletedDirectIdsRef.current.add(messageId);
+          retractedDirectIdsRef.current.delete(messageId);
+          setMessages((prev) => prev.filter((m) => m.id !== messageId));
+        },
+        onActivity: (activity) => {
+          if (cancelled || activity.userId !== friendId) return;
+          setRemoteActivities((prev) => {
+            if (activity.kind === 'idle') {
+              if (!prev[activity.userId]) return prev;
+              const next = { ...prev };
+              delete next[activity.userId];
+              return next;
+            }
+            return {
+              ...prev,
+              [activity.userId]: {
+                kind: activity.kind,
+                expiresAt: Date.now() + 4500,
+              },
+            };
+          });
         },
       },
     );
@@ -600,9 +763,10 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     const runSyncFetch = async (initialLoad: boolean) => {
       if (syncInFlight || cancelled) return;
       syncInFlight = true;
+      const startMutationSeq = partyMutationSeqRef.current;
       try {
         const fetched = await fetchPartyMessages(groupId);
-        if (cancelled) return;
+        if (cancelled || partyMutationSeqRef.current !== startMutationSeq) return;
         let shouldScroll = initialLoad;
 
         setPartyMessages((prev) => {
@@ -610,6 +774,8 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
             prev,
             fetched,
             groupId,
+            retractedPartyIdsRef.current,
+            deletedPartyIdsRef.current,
           );
           if (hasNewMessages) {
             shouldScroll = true;
@@ -630,6 +796,13 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     const unsubParty = subscribeToPartyRoom(groupId, getPartyChannelName(groupId), {
       onInsert: (msg) => {
         if (cancelled) return;
+        if (deletedPartyIdsRef.current.has(msg.id)) return;
+        setRemoteActivities((prev) => {
+          if (!prev[msg.senderId]) return prev;
+          const next = { ...prev };
+          delete next[msg.senderId];
+          return next;
+        });
         let added = false;
         setPartyMessages((prev) => {
           const next = mergePartyInsert(prev, msg);
@@ -642,26 +815,18 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
       },
       onUpdate: (msg) => {
         if (cancelled) return;
+        if (msg.isRetracted) {
+          retractedPartyIdsRef.current.add(msg.id);
+        }
         setPartyMessages((prev) =>
-          prev.map((m) =>
-            m.id === msg.id
-              ? {
-                  ...msg,
-                  reactions: msg.isRetracted
-                    ? {}
-                    : Object.keys(msg.reactions || {}).length > 0
-                      ? msg.reactions
-                      : m.reactions,
-                }
-              : m,
-          ),
+          prev.map((m) => (m.id === msg.id ? msg : m)),
         );
       },
-      onReaction: (messageId, reactions) => {
+      onDelete: (messageId) => {
         if (cancelled) return;
-        setPartyMessages((prev) =>
-          prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)),
-        );
+        deletedPartyIdsRef.current.add(messageId);
+        retractedPartyIdsRef.current.delete(messageId);
+        setPartyMessages((prev) => prev.filter((m) => m.id !== messageId));
       },
       onMembersChanged: () => {
         if (cancelled) return;
@@ -671,6 +836,24 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
           setSelectedParty((prev) =>
             prev ? groupList.find((g) => g.id === prev.id) || prev : null,
           );
+        });
+      },
+      onActivity: (activity) => {
+        if (cancelled || activity.userId === currentUser.id) return;
+        setRemoteActivities((prev) => {
+          if (activity.kind === 'idle') {
+            if (!prev[activity.userId]) return prev;
+            const next = { ...prev };
+            delete next[activity.userId];
+            return next;
+          }
+          return {
+            ...prev,
+            [activity.userId]: {
+              kind: activity.kind,
+              expiresAt: Date.now() + 4500,
+            },
+          };
         });
       },
     });
@@ -779,6 +962,53 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     [hiddenIds, partyMessages],
   );
 
+  const typingParticipants = useMemo(() => {
+    const now = Date.now();
+    const list: {
+      id: string;
+      username: string;
+      avatarUrl?: string;
+      avatarIsVideo?: boolean;
+      accentColor?: string;
+      kind: Exclude<ChatActivityKind, 'idle'>;
+    }[] = [];
+
+    if (selectedParty) {
+      for (const [uid, entry] of Object.entries(remoteActivities)) {
+        if (entry.expiresAt <= now || uid === currentUser.id) continue;
+        const prof =
+          selectedParty.members.find((m) => m.id === uid) ||
+          friends.find((f) => f.profile.id === uid)?.profile;
+        list.push({
+          id: uid,
+          username: prof?.username || 'Squad Member',
+          avatarUrl: prof?.avatarUrl,
+          avatarIsVideo: prof?.avatarIsVideo,
+          accentColor: prof?.accentColor,
+          kind: entry.kind,
+        });
+      }
+    } else if (effectiveSelectedFriend) {
+      const entry = remoteActivities[effectiveSelectedFriend.id];
+      if (entry && entry.expiresAt > now) {
+        list.push({
+          id: effectiveSelectedFriend.id,
+          username: effectiveSelectedFriend.username,
+          avatarUrl: effectiveSelectedFriend.avatarUrl,
+          avatarIsVideo: effectiveSelectedFriend.avatarIsVideo,
+          accentColor: effectiveSelectedFriend.accentColor,
+          kind: entry.kind,
+        });
+      }
+    }
+    return list;
+  }, [currentUser.id, effectiveSelectedFriend, friends, remoteActivities, selectedParty]);
+
+  useEffect(() => {
+    if (!isOpen || typingParticipants.length === 0) return;
+    scrollToBottom();
+  }, [isOpen, typingParticipants.length]);
+
   if (!isOpen) return null;
 
   const handleSearchUsers = async (e: React.FormEvent) => {
@@ -867,6 +1097,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setDraftMsg('');
     setShowEmojiPicker(false);
+    emitOutgoingActivity('idle', true);
 
     if (selectedParty) {
       const optimistic: PartyMessage = {
@@ -932,6 +1163,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
   const handleSendGif = async (gifUrl: string, title: string) => {
     if ((!selectedFriend && !selectedParty) || !cloudReady) return;
     setShowGifPicker(false);
+    emitOutgoingActivity('idle', true);
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     if (selectedParty) {
@@ -1069,18 +1301,38 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
 
   const handleRetractDirect = async (m: ChatMessage) => {
     if (!cloudReady || m.id.startsWith('temp-')) return;
+    dmMutationSeqRef.current += 1;
+    retractedDirectIdsRef.current.add(m.id);
+    const snapshot = m;
     setMessages((prev) =>
       prev.map((item) =>
         item.id === m.id
-          ? { ...item, isRetracted: true, body: '', mediaUrl: undefined }
+          ? { ...item, isRetracted: true, body: '', mediaUrl: undefined, storagePath: undefined }
           : item,
       ),
     );
-    await retractChatMessage(m.id, m.storagePath);
+    const result = await retractChatMessage(m.id, m.storagePath, {
+      senderId: m.senderId,
+      recipientId: m.recipientId,
+    });
+    if (!result.ok) {
+      retractedDirectIdsRef.current.delete(m.id);
+      setMessages((prev) => prev.map((item) => (item.id === m.id ? snapshot : item)));
+      setErrorBanner(result.error || 'Unable to unsend message.');
+      return;
+    }
+    if (result.mode === 'deleted') {
+      retractedDirectIdsRef.current.delete(m.id);
+      deletedDirectIdsRef.current.add(m.id);
+      setMessages((prev) => prev.filter((item) => item.id !== m.id));
+    }
   };
 
   const handleRetractParty = async (m: PartyMessage) => {
     if (!cloudReady || m.id.startsWith('temp-')) return;
+    partyMutationSeqRef.current += 1;
+    retractedPartyIdsRef.current.add(m.id);
+    const snapshot = m;
     setPartyMessages((prev) =>
       prev.map((item) =>
         item.id === m.id
@@ -1096,7 +1348,22 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
           : item,
       ),
     );
-    await retractPartyMessage(m.id, m.groupId, m.screenshotUrl || m.mediaUrl);
+    const result = await retractPartyMessage(
+      m.id,
+      m.groupId,
+      m.screenshotUrl || m.mediaUrl,
+    );
+    if (!result.ok) {
+      retractedPartyIdsRef.current.delete(m.id);
+      setPartyMessages((prev) => prev.map((item) => (item.id === m.id ? snapshot : item)));
+      setErrorBanner(result.error || 'Unable to unsend message.');
+      return;
+    }
+    if (result.mode === 'deleted') {
+      retractedPartyIdsRef.current.delete(m.id);
+      deletedPartyIdsRef.current.add(m.id);
+      setPartyMessages((prev) => prev.filter((item) => item.id !== m.id));
+    }
   };
 
   const handleAddFriendToParty = async (friend: UserProfile) => {
@@ -1142,32 +1409,14 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
               : 'border border-white/20'
           }`}
         >
-          {user.avatarUrl ? (
-            user.avatarIsVideo ? (
-              <video
-                src={user.avatarUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <img
-                src={user.avatarUrl}
-                alt={user.username}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            )
-          ) : (
-            <span
-              className="w-full h-full flex items-center justify-center text-sm font-bold text-white"
-              style={{ backgroundColor: `${user.accentColor || '#3B82F6'}44` }}
-            >
-              {user.username.slice(0, 1).toUpperCase()}
-            </span>
-          )}
+          <AvatarMedia
+            src={user.avatarUrl}
+            isVideo={user.avatarIsVideo}
+            alt={user.username}
+            fallbackText={user.username}
+            accentColor={user.accentColor}
+            fallbackClassName="w-full h-full flex items-center justify-center text-sm font-bold text-white"
+          />
         </div>
       </ProfileEffectFrame>
     );
@@ -1184,7 +1433,11 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
       aria-modal="true"
       aria-labelledby="friends-drawer-title"
     >
-      <div className="w-full max-w-md h-full bg-[#0A0E18]/95 border-r border-white/15 shadow-2xl flex flex-col">
+      <div
+        className={`w-full ${
+          inActiveConversation ? 'max-w-xl' : 'max-w-md'
+        } h-full bg-[#0A0E18]/95 border-r border-white/15 shadow-2xl flex flex-col transition-[max-width] duration-200`}
+      >
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
           <div className="flex items-center gap-2.5 min-w-0">
             <Users className="w-5 h-5 text-blue-300 shrink-0" />
@@ -1509,7 +1762,8 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                                   <SmartGifImage
                                     src={msgGif}
                                     alt={msgText || 'Party GIF'}
-                                    className="rounded-xl max-h-40 object-cover"
+                                    wrapperClassName="inline-block overflow-hidden rounded-xl max-w-full"
+                                    className="block rounded-xl w-auto h-auto max-w-full max-h-72 object-contain"
                                   />
                                 )}
                                 {msgShot && (
@@ -1528,43 +1782,10 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1 mt-1">
-                            {!m.isRetracted &&
-                              ['👍', '❤️', '🔥'].map((em) => {
-                                const count = m.reactions?.[em]?.length || 0;
-                                return (
-                                  <button
-                                    key={em}
-                                    type="button"
-                                    onClick={async () => {
-                                      const next = await togglePartyReaction(
-                                        m.id,
-                                        m.groupId,
-                                        currentUser.id,
-                                        em,
-                                        m.reactions,
-                                      );
-                                      setPartyMessages((prev) =>
-                                        prev.map((item) =>
-                                          item.id === m.id
-                                            ? { ...item, reactions: next }
-                                            : item,
-                                        ),
-                                      );
-                                    }}
-                                    className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
-                                      count > 0
-                                        ? 'bg-white/15 text-white'
-                                        : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
-                                    }`}
-                                  >
-                                    {em} {count > 0 ? count : ''}
-                                  </button>
-                                );
-                              })}
                             {mine && !m.isRetracted && !m.id.startsWith('temp-') && (
                               <button
                                 type="button"
-                                onClick={() => handleRetractParty(m)}
+                                onClick={() => void handleRetractParty(m)}
                                 title="Retract message for everyone"
                                 className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-400 hover:text-amber-300 hover:bg-white/5 inline-flex items-center gap-0.5"
                               >
@@ -1614,7 +1835,8 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                                 <SmartGifImage
                                   src={m.mediaUrl}
                                   alt={m.body}
-                                  className="rounded-xl max-h-40 object-cover"
+                                  wrapperClassName="inline-block overflow-hidden rounded-xl max-w-full"
+                                  className="block rounded-xl w-auto h-auto max-w-full max-h-72 object-contain"
                                 />
                               )}
                               {m.messageType === 'screenshot' && m.mediaUrl && (
@@ -1633,42 +1855,10 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1 mt-1">
-                          {!m.isRetracted &&
-                            ['👍', '❤️', '🔥'].map((em) => {
-                              const count = m.reactions?.[em]?.length || 0;
-                              return (
-                                <button
-                                  key={em}
-                                  type="button"
-                                  onClick={async () => {
-                                    const next = await toggleChatReaction(
-                                      m.id,
-                                      currentUser.id,
-                                      em,
-                                      m.reactions,
-                                    );
-                                    setMessages((prev) =>
-                                      prev.map((item) =>
-                                        item.id === m.id
-                                          ? { ...item, reactions: next }
-                                          : item,
-                                      ),
-                                    );
-                                  }}
-                                  className={`px-1.5 py-0.5 rounded-md text-[11px] transition-colors ${
-                                    count > 0
-                                      ? 'bg-white/15 text-white'
-                                      : 'text-slate-500 hover:text-slate-200 hover:bg-white/5'
-                                  }`}
-                                >
-                                  {em} {count > 0 ? count : ''}
-                                </button>
-                              );
-                            })}
                           {mine && !m.isRetracted && !m.id.startsWith('temp-') && (
                             <button
                               type="button"
-                              onClick={() => handleRetractDirect(m)}
+                              onClick={() => void handleRetractDirect(m)}
                               title="Retract message for everyone"
                               className="px-1.5 py-0.5 rounded-md text-[10px] text-slate-400 hover:text-amber-300 hover:bg-white/5 inline-flex items-center gap-0.5"
                             >
@@ -1689,6 +1879,7 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                     );
                   })
                 )}
+                <TypingDotsBubble participants={typingParticipants} />
                 <div ref={messagesEndRef} />
               </div>
 
@@ -1701,7 +1892,9 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
 
               {showGifPicker && (
                 <SearchableGifPicker
+                  variant="modal"
                   columns={2}
+                  onClose={() => setShowGifPicker(false)}
                   onSelectGif={(url, title) => handleSendGif(url, title)}
                 />
               )}
@@ -1725,9 +1918,14 @@ export const FriendsSidebar: React.FC<FriendsSidebarProps> = ({
                     setShowEmojiPicker(false);
                   }}
                   aria-label="Pick G/PG rated GIF"
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200"
+                  title="Send GIF"
+                  className={`px-2.5 py-2 rounded-xl border text-[11px] font-bold tracking-wider leading-none transition-colors ${
+                    showGifPicker
+                      ? 'bg-sky-500/25 border-sky-400/50 text-sky-200'
+                      : 'bg-white/10 hover:bg-white/15 border-transparent text-slate-200'
+                  }`}
                 >
-                  <ImageIcon className="w-4 h-4" />
+                  GIF
                 </button>
                 <button
                   type="button"

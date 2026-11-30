@@ -6,6 +6,7 @@ interface LauncherStageProps {
   games: ExeGame[];
   themeId: ThemeId;
   selectedIndex: number;
+  navDirection?: 1 | -1;
   gameRunning?: boolean;
   onSelectIndex: (index: number) => void;
   onLaunchSelected: () => void;
@@ -21,6 +22,7 @@ const LauncherStageInner: React.FC<LauncherStageProps> = ({
   games,
   themeId,
   selectedIndex,
+  navDirection = 1,
   gameRunning = false,
   onSelectIndex,
   onLaunchSelected,
@@ -130,25 +132,32 @@ const LauncherStageInner: React.FC<LauncherStageProps> = ({
           transform: `translate3d(${trackOffsetX}px, 0, 0)`,
         }}
       >
-        {games.map((game, idx) => (
-          <div
-            key={game.id}
-            ref={(el) => {
-              cardRefs.current[idx] = el;
-            }}
-            className="shrink-0"
-          >
-            <GameCard2D
-              game={game}
-              themeId={themeId}
-              isSelected={idx === selectedIndex}
-              offsetFromCenter={idx - selectedIndex}
-              gameRunning={gameRunning}
-              onSelect={() => onSelectIndex(idx)}
-              onLaunch={onLaunchSelected}
-            />
-          </div>
-        ))}
+        {games.map((game, idx) => {
+          const delta = idx - selectedIndex;
+          const visualOffset = Math.max(-2, Math.min(2, delta));
+          return (
+            <div
+              key={game.id}
+              ref={(el) => {
+                cardRefs.current[idx] = el;
+              }}
+              className="shrink-0"
+            >
+              <GameCard2D
+                game={game}
+                index={idx}
+                themeId={themeId}
+                isSelected={idx === selectedIndex}
+                navDirection={navDirection}
+                visualOffset={visualOffset}
+                eagerImage={Math.abs(delta) <= 5}
+                gameRunning={gameRunning}
+                onSelectIndex={onSelectIndex}
+                onLaunch={onLaunchSelected}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

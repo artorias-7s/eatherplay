@@ -4,10 +4,12 @@ import {
 import {
   ArtworkFetchResult,
   DEFAULT_LAUNCHER_SETTINGS,
+  DiscordRpcStatus,
   DownloadItem,
   ExeGame,
   GameSource,
   LauncherSettings,
+  NewsFeedResponse,
   ScreenShareSource,
   SteamSyncData,
   SteamTrophyReport,
@@ -136,6 +138,24 @@ interface ElectronBridge {
   getUpdaterState: () => Promise<SystemUpdaterState>;
   checkForSystemUpdate: () => Promise<SystemUpdaterState>;
   restartAndInstallUpdate: () => Promise<boolean>;
+  fetchGamingNews?: (payload?: { forceRefresh?: boolean }) => Promise<NewsFeedResponse>;
+  getDiscordRpcStatus?: () => Promise<DiscordRpcStatus>;
+  configureDiscordRpc?: (payload: {
+    enabled?: boolean;
+    showBrowsing?: boolean;
+    showElapsed?: boolean;
+    clientId?: string;
+  }) => Promise<DiscordRpcStatus>;
+  setDiscordRpcPresence?: (payload: {
+    mode?: 'playing' | 'browsing' | 'idle';
+    gameTitle?: string;
+    gameSource?: GameSource;
+    selectedGameTitle?: string;
+    libraryCount?: number;
+    username?: string;
+    startedAtMs?: number;
+  }) => Promise<DiscordRpcStatus>;
+  openExternal?: (url: string) => Promise<boolean>;
   onGameStateChange: (
     cb: (data: {
       running: boolean;
@@ -162,6 +182,7 @@ interface ElectronBridge {
   onAuthConfirmedSignal?: (
     cb: (payload: EmailConfirmedSignalPayload) => void,
   ) => () => void;
+  onDiscordRpcStatus?: (cb: (status: DiscordRpcStatus) => void) => () => void;
 }
 
 declare global {
@@ -534,4 +555,47 @@ export async function getScreenShareSources(): Promise<ScreenShareSource[]> {
     }
   }
   return [];
+}
+
+export function sanitizeSafeExternalUrl(rawUrl: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+  }
+  return '';
+}
+
+export async function fetchGamingNewsFeed(
+  options?: { forceRefresh?: boolean },
+): Promise<NewsFeedResponse> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  if (window.electronAPI?.fetchGamingNews) {
+    return window.electronAPI.fetchGamingNews({ forceRefresh });
+  }
+
+  try {
+    const res = await fetch(
+      `/api/gaming-news${forceRefresh ? '?refresh=1' : ''}`,
+      { cache: 'no-store' },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as NewsFeedResponse;
+      if (data && Array.isArray(data.items)) {
+        return data;
+      }
+    }
+  } catch {
+  }
+
+  return {
+    ok: false,
+    items: [],
+    sources: [],
+    fetchedAt: new Date().toISOString(),
+    error: 'Unable to load gaming news feeds right now.',
+  };
 }

@@ -23,6 +23,7 @@ interface GameOptionsModalProps {
   onClose: () => void;
   onPlay: () => void;
   onChangeCover: () => void;
+  onChangeHero: () => void;
   onRefreshArt: () => void;
   onTogglePin: () => void;
   onSaveSteamAppId: (steamAppId: string) => void;
@@ -37,6 +38,7 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
   onClose,
   onPlay,
   onChangeCover,
+  onChangeHero,
   onRefreshArt,
   onTogglePin,
   onSaveSteamAppId,
@@ -201,6 +203,19 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
             >
               <ImagePlus className="w-4 h-4 text-sky-300" />
               <span>Change Cover Image</span>
+            </button>
+
+            <button
+              type="button"
+              data-focusable="true"
+              onClick={() => {
+                audioEngine.playConfirm();
+                onChangeHero();
+              }}
+              className="w-full h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 transition-colors"
+            >
+              <ImagePlus className="w-4 h-4 text-emerald-300" />
+              <span>Change Background Art</span>
             </button>
 
             <button

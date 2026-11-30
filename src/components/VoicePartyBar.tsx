@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AppWindow,
+  AudioLines,
   ChevronDown,
   Eye,
   EyeOff,
@@ -28,7 +29,14 @@ import {
   VoiceCallInvite,
 } from '../types/launcher';
 import { getScreenShareSources, isElectronRuntime } from '../utils/platformBridge';
-import { voiceEngine, VoiceEngineSnapshot } from '../utils/voiceEngine';
+import {
+  SCREEN_SHARE_RESOLUTIONS,
+  ScreenShareFps,
+  ScreenShareResolutionId,
+  voiceEngine,
+  VoiceEngineSnapshot,
+} from '../utils/voiceEngine';
+import { AvatarMedia } from './AvatarMedia';
 import { ControllerGlyph } from './ControllerGlyph';
 
 export function useVoiceState(): VoiceEngineSnapshot {
@@ -44,6 +52,7 @@ interface VoicePartyBarProps {
   incomingInvite: VoiceCallInvite | null;
   onAcceptInvite: () => void;
   onDeclineInvite: () => void;
+  onToggleNoiseSuppression?: (enabled: boolean) => void;
   compact?: boolean;
 }
 
@@ -63,6 +72,7 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
   incomingInvite,
   onAcceptInvite,
   onDeclineInvite,
+  onToggleNoiseSuppression,
   compact = false,
 }) => {
   const voice = useVoiceState();
@@ -73,6 +83,9 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
   const [sources, setSources] = useState<ScreenShareSource[]>([]);
   const [loadingSources, setLoadingSources] = useState(false);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
+  const [selectedResolution, setSelectedResolution] =
+    useState<ScreenShareResolutionId>('1080p');
+  const [selectedFps, setSelectedFps] = useState<ScreenShareFps>(60);
   const [includeAudio, setIncludeAudio] = useState(true);
   const [startingShare, setStartingShare] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -81,8 +94,11 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
   const [streamMinimized, setStreamMinimized] = useState(false);
   const [streamVolume, setStreamVolume] = useState(0.8);
   const [streamMuted, setStreamMuted] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [fallbackFullscreen, setFallbackFullscreen] = useState(false);
   const [expandedTheater, setExpandedTheater] = useState(false);
+  const [streamDimensions, setStreamDimensions] = useState<string | null>(null);
+  const isFullscreen = nativeFullscreen || fallbackFullscreen;
 
   const viewerContainerRef = useRef<HTMLDivElement | null>(null);
   const streamVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -177,6 +193,8 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
     );
   }, [viewableStreams, watchedUserId]);
 
+  const activeStreamId = activeStream?.stream?.id ?? null;
+
   useEffect(() => {
     const videoEl = streamVideoRef.current;
     if (!videoEl || !activeStream || streamMinimized) {
@@ -192,7 +210,17 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
     videoEl.volume = Math.max(0, Math.min(1, streamVolume));
     videoEl.muted = activeStream.isSelf || streamMuted || voice.deafened;
     videoEl.play().catch(() => undefined);
-  }, [activeStream, streamMinimized, streamMuted, streamVolume, voice.deafened]);
+  }, [
+    activeStream,
+    activeStreamId,
+    compact,
+    fallbackFullscreen,
+    nativeFullscreen,
+    streamMinimized,
+    streamMuted,
+    streamVolume,
+    voice.deafened,
+  ]);
 
   useEffect(() => {
     const videoEl = streamVideoRef.current;
@@ -204,11 +232,38 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
   useEffect(() => {
     const onFsChange = () => {
       const container = viewerContainerRef.current;
-      setIsFullscreen(Boolean(container && document.fullscreenElement === container));
+      const fsEl =
+        document.fullscreenElement ||
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement ||
+        null;
+      setNativeFullscreen(Boolean(container && fsEl === container));
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!fallbackFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFallbackFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [fallbackFullscreen]);
+
+  useEffect(() => {
+    if (!activeStreamId || streamMinimized) {
+      setFallbackFullscreen(false);
+      setStreamDimensions(null);
+    }
+  }, [activeStreamId, streamMinimized]);
 
   const loadSources = async () => {
     setLoadingSources(true);
@@ -261,6 +316,10 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
         electronAvailable ? picked?.id : undefined,
         includeAudio,
         picked?.name || 'Shared Screen',
+        {
+          resolution: selectedResolution,
+          fps: selectedFps,
+        },
       );
       setShowSharePicker(false);
     } catch (err) {
@@ -274,16 +333,76 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
 
   const handleToggleFullscreen = async () => {
     const el = viewerContainerRef.current;
-    if (!el) return;
-    try {
-      if (document.fullscreenElement === el) {
-        await document.exitFullscreen();
-      } else {
-        await el.requestFullscreen();
+    const docAny = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitFullscreenEnabled?: boolean;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const elAny = el as
+      | (HTMLDivElement & {
+          webkitRequestFullscreen?: () => Promise<void>;
+        })
+      | null;
+
+    if (
+      nativeFullscreen ||
+      (el && (document.fullscreenElement === el || docAny.webkitFullscreenElement === el))
+    ) {
+      try {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (docAny.webkitExitFullscreen) {
+          await docAny.webkitExitFullscreen();
+        }
+      } catch {
       }
-    } catch {
+      setNativeFullscreen(false);
+      setFallbackFullscreen(false);
+      return;
     }
+
+    if (fallbackFullscreen) {
+      setFallbackFullscreen(false);
+      return;
+    }
+
+    if (!el) {
+      setFallbackFullscreen(true);
+      return;
+    }
+
+    const nativeAllowed =
+      document.fullscreenEnabled !== false && docAny.webkitFullscreenEnabled !== false;
+
+    if (nativeAllowed) {
+      try {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+        } else if (elAny?.webkitRequestFullscreen) {
+          await elAny.webkitRequestFullscreen();
+        }
+        const entered =
+          document.fullscreenElement === el || docAny.webkitFullscreenElement === el;
+        if (entered) {
+          setNativeFullscreen(true);
+          return;
+        }
+      } catch {
+      }
+    }
+
+    setFallbackFullscreen(true);
   };
+
+  useControllerScopeActions(
+    'modal',
+    {
+      onBack: () => {
+        void handleToggleFullscreen();
+      },
+    },
+    Boolean(isFullscreen && !showSharePicker),
+  );
 
   const handleFocusStream = (userId: string) => {
     setWatchedUserId(userId);
@@ -297,18 +416,23 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
   const screenSources = sources.filter((s) => s.kind === 'screen');
   const windowSources = sources.filter((s) => s.kind === 'window');
 
-  const streamViewerNode =
+  const viewerElement =
     hasActiveCall && activeStream && !streamMinimized ? (
       <div
         ref={viewerContainerRef}
+        data-controller-scope={isFullscreen ? 'modal' : undefined}
+        data-scope-id={isFullscreen ? 'stream-fullscreen' : undefined}
+        data-controller-trap={isFullscreen ? 'strict' : undefined}
         className={
-          isFullscreen
+          nativeFullscreen
             ? 'w-full h-full bg-black flex flex-col'
-            : compact
-              ? 'w-full rounded-2xl overflow-hidden bg-[#060911] border border-white/15 shadow-2xl flex flex-col'
-              : `fixed bottom-[172px] right-5 z-[56] rounded-2xl overflow-hidden bg-[#070B14]/98 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.85)] flex flex-col pointer-events-auto transition-all duration-200 ${
-                  expandedTheater ? 'w-[min(94vw,780px)]' : 'w-[min(92vw,480px)]'
-                }`
+            : fallbackFullscreen
+              ? 'fixed inset-0 z-[120] w-screen h-screen bg-black flex flex-col pointer-events-auto'
+              : compact
+                ? 'w-full rounded-2xl overflow-hidden bg-[#060911] border border-white/15 shadow-2xl flex flex-col'
+                : `fixed bottom-[172px] right-5 z-[56] rounded-2xl overflow-hidden bg-[#070B14]/98 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.85)] flex flex-col pointer-events-auto transition-all duration-200 ${
+                    expandedTheater ? 'w-[min(94vw,780px)]' : 'w-[min(92vw,480px)]'
+                  }`
         }
       >
         <div className="px-3.5 py-2.5 bg-[#0B1220] border-b border-white/10 flex items-center justify-between gap-2">
@@ -323,6 +447,11 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
             <span className="text-[11px] text-slate-400 truncate hidden sm:inline">
               · {activeStream.sourceName}
             </span>
+            {(streamDimensions || (activeStream.isSelf && voice.sharingResolution)) && (
+              <span className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 font-mono text-[10px] text-sky-300 shrink-0">
+                {streamDimensions || `${voice.sharingResolution} · ${voice.sharingFps}fps`}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
@@ -344,7 +473,11 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
               onClick={handleToggleFullscreen}
               title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Stream'}
               aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Stream'}
-              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 transition-colors"
+              className={`p-1.5 rounded-lg transition-colors ${
+                isFullscreen
+                  ? 'bg-sky-500/25 border border-sky-400/45 text-sky-200'
+                  : 'bg-white/10 hover:bg-white/20 text-slate-200'
+              }`}
             >
               {isFullscreen ? (
                 <Minimize2 className="w-3.5 h-3.5" />
@@ -356,7 +489,8 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
               type="button"
               data-focusable="true"
               onClick={() => {
-                if (isFullscreen) {
+                setFallbackFullscreen(false);
+                if (nativeFullscreen && document.exitFullscreen) {
                   void document.exitFullscreen().catch(() => undefined);
                 }
                 setStreamMinimized(true);
@@ -394,17 +528,35 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
         )}
 
         <div
+          onDoubleClick={() => void handleToggleFullscreen()}
+          title="Double-click to toggle fullscreen"
           className={
             isFullscreen
-              ? 'flex-1 min-h-0 bg-black flex items-center justify-center'
-              : 'relative w-full aspect-video bg-black flex items-center justify-center'
+              ? 'flex-1 min-h-0 bg-black flex items-center justify-center cursor-pointer'
+              : 'relative w-full aspect-video bg-black flex items-center justify-center cursor-pointer'
           }
         >
           <video
-            ref={streamVideoRef}
+            ref={(node) => {
+              streamVideoRef.current = node;
+              if (node && activeStream && !streamMinimized) {
+                if (node.srcObject !== activeStream.stream) {
+                  node.srcObject = activeStream.stream;
+                }
+                node.volume = Math.max(0, Math.min(1, streamVolume));
+                node.muted = activeStream.isSelf || streamMuted || voice.deafened;
+                node.play().catch(() => undefined);
+              }
+            }}
             autoPlay
             playsInline
             muted={activeStream.isSelf || streamMuted || voice.deafened}
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              if (v.videoWidth > 0 && v.videoHeight > 0) {
+                setStreamDimensions(`${v.videoWidth}x${v.videoHeight}`);
+              }
+            }}
             className="w-full h-full object-contain bg-black"
           />
         </div>
@@ -466,9 +618,14 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
       </div>
     ) : null;
 
+  const streamViewerNode =
+    fallbackFullscreen && viewerElement
+      ? createPortal(viewerElement, document.body)
+      : viewerElement;
+
   return (
     <>
-      {!compact && streamViewerNode}
+      {(!compact || fallbackFullscreen) && streamViewerNode}
 
       <div
         className={
@@ -477,23 +634,22 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
             : 'fixed bottom-12 right-5 z-[55] w-[min(92vw,370px)] space-y-2 pointer-events-auto'
         }
       >
-        {compact && streamViewerNode}
+        {compact && !fallbackFullscreen && streamViewerNode}
 
         {incomingInvite && (
           <div className="p-3.5 rounded-2xl bg-[#0B1220]/95 backdrop-blur-xl border border-emerald-400/45 shadow-2xl flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="relative w-10 h-10 rounded-full overflow-hidden border-2 border-emerald-400 bg-[#06080D] shrink-0 flex items-center justify-center">
-                {incomingInvite.fromUser.avatarUrl &&
-                !incomingInvite.fromUser.avatarIsVideo ? (
-                  <img
-                    src={incomingInvite.fromUser.avatarUrl}
-                    alt={incomingInvite.fromUser.username}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <PhoneIncoming className="w-4 h-4 text-emerald-300 animate-pulse" />
-                )}
+                <AvatarMedia
+                  src={incomingInvite.fromUser.avatarUrl}
+                  isVideo={incomingInvite.fromUser.avatarIsVideo}
+                  alt={incomingInvite.fromUser.username}
+                  fallbackText={incomingInvite.fromUser.username}
+                  accentColor={incomingInvite.fromUser.accentColor}
+                  fallbackNode={
+                    <PhoneIncoming className="w-4 h-4 text-emerald-300 animate-pulse" />
+                  }
+                />
               </div>
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white truncate">
@@ -622,6 +778,34 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                   )}
                 </button>
 
+                <button
+                  type="button"
+                  data-focusable="true"
+                  onClick={() => {
+                    const next = !voice.noiseSuppression;
+                    voiceEngine.setNoiseSuppression(next);
+                    onToggleNoiseSuppression?.(next);
+                  }}
+                  aria-pressed={voice.noiseSuppression}
+                  title={
+                    voice.noiseSuppression
+                      ? 'Voice Noise Suppression: On'
+                      : 'Voice Noise Suppression: Off'
+                  }
+                  aria-label={
+                    voice.noiseSuppression
+                      ? 'Disable Voice Noise Suppression'
+                      : 'Enable Voice Noise Suppression'
+                  }
+                  className={`p-2 rounded-xl border transition-colors ${
+                    voice.noiseSuppression
+                      ? 'bg-sky-500/25 border-sky-400/45 text-sky-200'
+                      : 'bg-white/10 hover:bg-white/20 border-white/15 text-slate-400'
+                  }`}
+                >
+                  <AudioLines className="w-3.5 h-3.5" />
+                </button>
+
                 {voice.peers.length > 0 && (
                   <button
                     type="button"
@@ -662,16 +846,14 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                   }`}
                   style={{ backgroundColor: `${currentUser.accentColor || '#3B82F6'}44` }}
                 >
-                  {currentUser.avatarUrl && !currentUser.avatarIsVideo ? (
-                    <img
-                      src={currentUser.avatarUrl}
-                      alt={currentUser.username}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    currentUser.username.slice(0, 1).toUpperCase()
-                  )}
+                  <AvatarMedia
+                    src={currentUser.avatarUrl}
+                    isVideo={currentUser.avatarIsVideo}
+                    alt={currentUser.username}
+                    fallbackText={currentUser.username}
+                    accentColor={currentUser.accentColor}
+                    fallbackClassName="w-full h-full flex items-center justify-center text-[10px] font-bold text-white"
+                  />
                 </div>
                 <span className="text-[11px] text-slate-200 max-w-20 truncate">
                   You
@@ -706,16 +888,14 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                       }`}
                       style={{ backgroundColor: `${peer.accentColor || '#3B82F6'}44` }}
                     >
-                      {peer.avatarUrl && !peer.avatarIsVideo ? (
-                        <img
-                          src={peer.avatarUrl}
-                          alt={peer.username}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        peer.username.slice(0, 1).toUpperCase()
-                      )}
+                      <AvatarMedia
+                        src={peer.avatarUrl}
+                        isVideo={peer.avatarIsVideo}
+                        alt={peer.username}
+                        fallbackText={peer.username}
+                        accentColor={peer.accentColor}
+                        fallbackClassName="w-full h-full flex items-center justify-center text-[10px] font-bold text-white"
+                      />
                     </div>
                     <span className="text-[11px] text-slate-200 max-w-20 truncate">
                       {peer.username}
@@ -812,7 +992,7 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                     Share Screen or Game Window
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Stream 1080p 60fps directly to your active Aether Voice call
+                    Stream {selectedResolution} {selectedFps}fps directly to your active Aether Voice call
                   </p>
                 </div>
               </div>
@@ -961,7 +1141,7 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                     Browser Screen Capture Ready
                   </p>
                   <p className="text-xs text-slate-400">
-                    Press Go Live to choose a monitor, window, or browser tab to broadcast at 1080p 60fps.
+                    Press Go Live to choose a monitor, window, or browser tab to broadcast at {selectedResolution} {selectedFps}fps.
                   </p>
                 </div>
               )}
@@ -971,6 +1151,62 @@ export const VoicePartyBar: React.FC<VoicePartyBarProps> = ({
                   {shareError}
                 </p>
               )}
+
+              <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Stream Resolution
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {SCREEN_SHARE_RESOLUTIONS.map((preset) => {
+                      const active = selectedResolution === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => setSelectedResolution(preset.id)}
+                          aria-pressed={active}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                              : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Frame Rate
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    {([30, 60] as ScreenShareFps[]).map((fpsOption) => {
+                      const active = selectedFps === fpsOption;
+                      return (
+                        <button
+                          key={fpsOption}
+                          type="button"
+                          data-focusable="true"
+                          onClick={() => setSelectedFps(fpsOption)}
+                          aria-pressed={active}
+                          className={`px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                            active
+                              ? 'bg-sky-500/25 border-sky-400/60 text-white'
+                              : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                          }`}
+                        >
+                          {fpsOption} FPS
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="px-6 py-4 border-t border-white/10 bg-[#080C16] flex flex-wrap items-center justify-between gap-3">

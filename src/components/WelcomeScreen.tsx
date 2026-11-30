@@ -37,6 +37,7 @@ import {
   signUpCloudAccount,
 } from '../utils/supabaseClient';
 import { CONSOLE_THEMES } from '../utils/themes';
+import { AvatarMedia } from './AvatarMedia';
 import { ControllerGlyph } from './ControllerGlyph';
 import { ProfileEffectFrame } from './ProfileEffectFrame';
 import { TermsModal } from './TermsModal';
@@ -47,6 +48,7 @@ interface WelcomeScreenProps {
   savedAccounts: UserProfile[];
   welcomeAudioUrl?: string;
   welcomeAudioName?: string;
+  introActive?: boolean;
   onChangeWelcomeAudio?: (url: string, name: string) => void;
   onSelectSavedAccount: (profile: UserProfile) => Promise<boolean>;
   onRemoveSavedAccount: (profileId: string) => void;
@@ -64,37 +66,17 @@ interface PendingVerificationState {
   redirectUrl: string;
 }
 
-function formatTimeGreeting(now: Date): {
-  greeting: string;
-  clock: string;
-  dateStr: string;
-} {
-  const hour = now.getHours();
-  const greeting =
-    hour < 12 ? 'Good Morning' : hour < 18 ? 'Good Afternoon' : 'Good Evening';
-  const clock = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const dateStr = now.toLocaleDateString([], {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-  });
-  return { greeting, clock, dateStr };
-}
-
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   themeId,
   savedAccounts,
   welcomeAudioUrl = '',
   welcomeAudioName = '',
+  introActive = false,
   onChangeWelcomeAudio,
   onSelectSavedAccount,
   onRemoveSavedAccount,
   onAuthenticated,
 }) => {
-  const [stage, setStage] = useState<'welcome' | 'accounts'>(() =>
-    savedAccounts.length > 0 ? 'accounts' : 'welcome',
-  );
-  const [now, setNow] = useState(() => new Date());
   const [accountView, setAccountView] = useState<AccountView>('list');
 
   const [username, setUsername] = useState('');
@@ -128,11 +110,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     isDisposableOrFakeEmailDomain(signupEmailDomain)
       ? 'Please use a permanent personal email address (Gmail, Outlook, Yahoo, iCloud, etc.).'
       : null;
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 15000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     audioEngine.setMusicScene('welcome');
@@ -295,21 +272,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     audioEngine.setWelcomeCustomAudio(picked.mediaUrl, true);
   };
 
-  const enterAccountSwitcher = () => {
-    audioEngine.unlockAndStart();
-    audioEngine.setMusicScene('welcome');
-    audioEngine.playSelect();
-    setStage('accounts');
-  };
-
-  useControllerScopeActions(
-    'welcome',
-    {
-      onAnyButton: enterAccountSwitcher,
-    },
-    stage === 'welcome',
-  );
-
   useControllerScopeActions(
     'account',
     {
@@ -325,12 +287,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           setAccountView('list');
           setErrorMsg(null);
           setNoticeMsg(null);
-        } else {
-          setStage('welcome');
         }
       },
     },
-    stage === 'accounts' && !termsOpen,
+    !introActive && !termsOpen,
   );
 
   const handleSelectAvatar = async (prof: UserProfile) => {
@@ -526,78 +486,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setAccountView('signup');
   };
 
-  const { greeting, clock, dateStr } = formatTimeGreeting(now);
-
-  if (stage === 'welcome') {
-    return (
-      <div
-        data-controller-scope="welcome"
-        onClick={enterAccountSwitcher}
-        className="relative w-screen h-screen overflow-hidden flex flex-col items-center justify-between py-[clamp(32px,6vh,68px)] px-6 cursor-pointer select-none"
-      >
-        <ThemeBackdrop themeId={themeId} backgroundMode="theme" />
-
-        <div className="relative z-10 text-center space-y-1">
-          <p className="text-xs tracking-[0.22em] uppercase text-slate-400">
-            {dateStr}
-          </p>
-          <p className="font-display text-[clamp(2.5rem,5vw,4.5rem)] font-light tracking-tight text-white tabular-nums">
-            {clock}
-          </p>
-        </div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 18 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.85, ease: [0.22, 1, 0.36, 1] }}
-          className="relative z-10 flex flex-col items-center gap-5 text-center"
-        >
-          <div
-            className="w-20 h-20 rounded-3xl backdrop-blur-xl border border-white/20 flex items-center justify-center shadow-2xl"
-            style={{ backgroundColor: theme.glassTint }}
-          >
-            <svg viewBox="0 0 64 64" className="w-10 h-10" fill="none" aria-hidden="true">
-              <path
-                d="M32 8L54 48H42L32 29L22 48H10L32 8Z"
-                fill={theme.accentHex}
-              />
-              <path d="M25 48L32 36L39 48H25Z" fill="#F8FAFC" fillOpacity="0.92" />
-            </svg>
-          </div>
-          <div className="space-y-1.5">
-            <h1 className="font-display text-[clamp(2rem,3.6vw,3.2rem)] font-semibold tracking-tight text-white">
-              {greeting}
-            </h1>
-            <p className="text-sm text-slate-300/80">Welcome back to AetherPlay</p>
-          </div>
-        </motion.div>
-
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            enterAccountSwitcher();
-          }}
-          className="relative z-10 inline-flex items-center gap-2.5 px-6 py-3 rounded-full bg-white/10 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs md:text-sm font-medium text-white transition-all"
-        >
-          <span>Press</span>
-          <ControllerGlyph button="guide" layout={layout} />
-          <span>/</span>
-          <ControllerGlyph button="confirm" layout={layout} />
-          <span>to Start</span>
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div
-      data-controller-scope="account"
+      data-controller-scope={introActive ? undefined : 'account'}
       data-scope-id={accountView}
       onPointerDown={() => audioEngine.unlockAndStart()}
-      className="relative w-screen h-screen overflow-hidden flex flex-col justify-between select-none"
+      className={`relative w-screen h-screen overflow-hidden flex flex-col justify-between select-none transition-[opacity,transform] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        introActive
+          ? 'opacity-0 scale-[0.985] pointer-events-none'
+          : 'opacity-100 scale-100'
+      }`}
     >
-      <ThemeBackdrop themeId={themeId} backgroundMode="theme" />
+      <ThemeBackdrop themeId={themeId} backgroundMode="theme" paused={introActive} />
 
       <header className="relative z-10 flex items-center justify-between px-[clamp(20px,4vw,56px)] pt-[clamp(18px,3vh,36px)]">
         <div className="space-y-1">
@@ -640,14 +540,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               )}
             </>
           )}
-          <button
-            type="button"
-            onClick={() => setStage('welcome')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-200 transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Welcome</span>
-          </button>
         </div>
       </header>
 
@@ -695,29 +587,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                         >
                           <ProfileEffectFrame effect={prof.profileEffect} className="w-full h-full">
                             <div className="w-full h-full rounded-full overflow-hidden border-2 border-white/30 bg-[#080B12] flex items-center justify-center">
-                              {prof.avatarUrl ? (
-                                prof.avatarIsVideo ? (
-                                  <video
-                                    src={prof.avatarUrl}
-                                    autoPlay
-                                    loop
-                                    muted
-                                    playsInline
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <img
-                                    src={prof.avatarUrl}
-                                    alt={prof.username}
-                                    referrerPolicy="no-referrer"
-                                    className="w-full h-full object-cover"
-                                  />
-                                )
-                              ) : (
-                                <span className="font-display text-3xl font-bold text-white">
-                                  {prof.username.slice(0, 1).toUpperCase()}
-                                </span>
-                              )}
+                              <AvatarMedia
+                                src={prof.avatarUrl}
+                                isVideo={prof.avatarIsVideo}
+                                alt={prof.username}
+                                fallbackText={prof.username}
+                                accentColor={prof.accentColor}
+                                fallbackClassName="w-full h-full flex items-center justify-center font-display text-3xl font-bold text-white"
+                              />
                             </div>
                           </ProfileEffectFrame>
                         </button>

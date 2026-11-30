@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Gamepad2,
   ImagePlus,
+  Newspaper,
   Play,
   Plus,
   Power,
@@ -15,17 +16,20 @@ import {
   Users,
 } from 'lucide-react';
 import { AddGameModal } from './components/AddGameModal';
+import { AvatarMedia } from './components/AvatarMedia';
 import { ControllerGlyph } from './components/ControllerGlyph';
 import { ControllerGuideModal } from './components/ControllerGuideModal';
 import { ControllerPromptBar } from './components/ControllerPromptBar';
 import { FriendsSidebar } from './components/FriendsSidebar';
 import { GameOptionsModal } from './components/GameOptionsModal';
 import { LauncherStage } from './components/LauncherStage';
+import { NewsHubModal } from './components/NewsHubModal';
 import { NotificationHost } from './components/NotificationHost';
 import { OverlayWindow } from './components/OverlayWindow';
 import { ProfileEffectFrame } from './components/ProfileEffectFrame';
 import { ProfilePage } from './components/ProfilePage';
 import { SettingsSidebar, SettingsTab } from './components/SettingsSidebar';
+import { StartupIntro } from './components/StartupIntro';
 import { SteamStatusBadge } from './components/SteamStatusBadge';
 import { ThemeBackdrop } from './components/ThemeBackdrop';
 import { VoicePartyBar } from './components/VoicePartyBar';
@@ -48,6 +52,13 @@ import {
   VoiceCallInvite,
   WishlistItem,
 } from './types/launcher';
+import {
+  APP_VERSION,
+  checkGitHubLatestRelease,
+  extractVersionComponents,
+  formatDisplayVersion,
+  shouldNotifyAvailableUpdate,
+} from './utils/appVersion';
 import { audioEngine } from './utils/audioEngine';
 import {
   cleanExeDisplayName,
@@ -69,6 +80,7 @@ import {
   restoreCloudSession,
   subscribeToAetherPresence,
   subscribeToGlobalNotifications,
+  subscribeToIncomingFriendRequests,
   subscribeToProfilesUpdates,
   syncUserPinnedGamesToCloud,
   syncUserWishlistToCloud,
@@ -89,6 +101,9 @@ export default function App() {
     typeof window !== 'undefined' && window.location.hash === '#/overlay';
 
   const [booted, setBooted] = useState(false);
+  const [introPhase, setIntroPhase] = useState<'playing' | 'dissolving' | 'done'>(() =>
+    isStandaloneOverlay ? 'done' : 'playing',
+  );
   const [games, setGames] = useState<ExeGame[]>([]);
   const [savedAccounts, setSavedAccounts] = useState<UserProfile[]>([]);
   const [activeProfile, setActiveProfile] = useState<UserProfile | null>(null);
@@ -96,6 +111,7 @@ export default function App() {
   const [settings, setSettings] = useState<LauncherSettings>(DEFAULT_LAUNCHER_SETTINGS);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [navDirection, setNavDirection] = useState<1 | -1>(1);
   const [gameRunning, setGameRunning] = useState(false);
   const [activeGameTitle, setActiveGameTitle] = useState<string | null>(null);
 
@@ -109,7 +125,11 @@ export default function App() {
     null,
   );
   const [friendsOpen, setFriendsOpen] = useState(false);
+  const [friendsInitialTab, setFriendsInitialTab] = useState<
+    'friends' | 'parties' | 'requests' | 'add' | null
+  >(null);
   const [addGameOpen, setAddGameOpen] = useState(false);
+  const [newsOpen, setNewsOpen] = useState(false);
   const [gameOptionsOpen, setGameOptionsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [powerMenuOpen, setPowerMenuOpen] = useState(false);
@@ -118,7 +138,15 @@ export default function App() {
   const [scanningGames, setScanningGames] = useState(false);
   const [refreshingArt, setRefreshingArt] = useState(false);
   const [steamSync, setSteamSync] = useState<SteamSyncData | null>(null);
-  const [updaterState, setUpdaterState] = useState<SystemUpdaterState | null>(null);
+  const [updaterState, setUpdaterState] = useState<SystemUpdaterState | null>(() => ({
+    currentVersion: APP_VERSION,
+    isPackaged: isElectronRuntime(),
+    status: 'idle',
+    latestVersion: null,
+    percent: 0,
+    restartCountdown: null,
+    message: null,
+  }));
   const [syncingSteam, setSyncingSteam] = useState(false);
   const [connectingSteam, setConnectingSteam] = useState(false);
   const [unreadByFriend, setUnreadByFriend] = useState<Record<string, number>>({});
@@ -139,6 +167,11 @@ export default function App() {
   const headerAvatarVideoRef = useRef<HTMLVideoElement | null>(null);
   const scanningGamesRef = useRef(false);
   const syncingSteamRef = useRef(false);
+  const autoHeroAttemptedRef = useRef<Set<string>>(new Set());
+  const knownIncomingFriendshipIdsRef = useRef<Set<string>>(new Set());
+  const friendRequestsInitializedForRef = useRef<string | null>(null);
+  const notifiedUpdateVersionRef = useRef<string | null>(null);
+  const notifiedDownloadedVersionRef = useRef<string | null>(null);
   const {
     gamepadConnected,
     gamepadName,
@@ -323,9 +356,11 @@ export default function App() {
     audioEngine.setMusicEnabled(musicOn);
     audioEngine.setMusicVolume(settings.musicVolume ?? 0.55);
     audioEngine.setEnabled(settings.soundEnabled || sfxOn || musicOn);
+    audioEngine.setDoNotDisturb(Boolean(settings.doNotDisturb));
     audioEngine.setCustomAudio(settings.customAudioUrl || settings.customBgmUrl || '');
     audioEngine.setWelcomeCustomAudio(settings.welcomeAudioUrl);
     audioEngine.setMusicScene(activeProfile ? 'dashboard' : 'welcome');
+    voiceEngine.setNoiseSuppression(settings.voiceNoiseSuppression ?? true);
   }, [
     activeProfile,
     settings.themeId,
@@ -335,6 +370,8 @@ export default function App() {
     settings.sfxVolume,
     settings.musicEnabled,
     settings.musicVolume,
+    settings.doNotDisturb,
+    settings.voiceNoiseSuppression,
     settings.customAudioUrl,
     settings.customBgmUrl,
     settings.welcomeAudioUrl,
@@ -444,7 +481,23 @@ export default function App() {
   const handleSendMessageToFriend = useCallback((friend: UserProfile) => {
     setProfileOpen(false);
     setViewedFriendProfile(null);
+    setFriendsInitialTab(null);
     setInitialChatFriend(friend);
+    setFriendsOpen(true);
+  }, []);
+
+  const handleOpenFriendRequests = useCallback(() => {
+    audioEngine.playConfirm();
+    setSettingsOpen(false);
+    setProfileOpen(false);
+    setViewedFriendProfile(null);
+    setAddGameOpen(false);
+    setGameOptionsOpen(false);
+    setGuideOpen(false);
+    setPowerMenuOpen(false);
+    setOverlayOpen(false);
+    setInitialChatFriend(null);
+    setFriendsInitialTab('requests');
     setFriendsOpen(true);
   }, []);
 
@@ -518,6 +571,7 @@ export default function App() {
   const handleAcceptVoiceInvite = useCallback(async () => {
     if (!incomingVoiceInvite || !activeProfile) return;
     const invite = incomingVoiceInvite;
+    audioEngine.stopIncomingCallRingtone();
     setIncomingVoiceInvite(null);
     try {
       await voiceEngine.joinRoom({
@@ -536,6 +590,7 @@ export default function App() {
   }, [activeProfile, incomingVoiceInvite]);
 
   const handleDeclineVoiceInvite = useCallback(() => {
+    audioEngine.stopIncomingCallRingtone();
     setIncomingVoiceInvite(null);
   }, []);
 
@@ -727,7 +782,8 @@ export default function App() {
             return next;
           });
           if (deletedUserId === activeProfile.id) {
-            voiceEngine.leaveRoom().catch(() => undefined);
+            audioEngine.stopIncomingCallRingtone();
+            voiceEngine.leaveRoom({ silent: true }).catch(() => undefined);
             saveEncryptedSecret('supabaseRefreshToken', '').catch(() => undefined);
             saveEncryptedSecret(`supabaseRefreshToken:${deletedUserId}`, '').catch(
               () => undefined,
@@ -763,12 +819,157 @@ export default function App() {
           }, 30000);
         });
 
+    let unsubFriendRequests = () => {};
+    let friendRequestPollTimer: number | null = null;
+    let friendRequestsDisposed = false;
+
+    const syncIncomingFriendRequests = async () => {
+      if (
+        friendRequestsDisposed ||
+        isStandaloneOverlay ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false)
+      ) {
+        return;
+      }
+      try {
+        const records = await fetchFriendsAndInvites(activeProfile.id);
+        if (friendRequestsDisposed) return;
+
+        for (const rec of records) {
+          friendProfilesCacheRef.current.set(rec.profile.id, rec.profile);
+        }
+
+        const pendingIncoming = records.filter(
+          (r) => r.relationStatus === 'pending_incoming',
+        );
+        const nextIds = new Set(pendingIncoming.map((r) => r.friendshipId));
+
+        if (friendRequestsInitializedForRef.current !== activeProfile.id) {
+          friendRequestsInitializedForRef.current = activeProfile.id;
+          knownIncomingFriendshipIdsRef.current = nextIds;
+
+          if (pendingIncoming.length === 1) {
+            const req = pendingIncoming[0];
+            pushNotificationRef.current(
+              `Friend Request from ${req.profile.username}`,
+              `${req.profile.tagCode} sent you a friend request.`,
+              'friend',
+              {
+                label: 'View Requests',
+                onClick: handleOpenFriendRequests,
+              },
+              {
+                avatarUrl: req.profile.avatarUrl,
+                avatarIsVideo: req.profile.avatarIsVideo,
+                accentColor: req.profile.accentColor,
+              },
+            );
+          } else if (pendingIncoming.length > 1) {
+            pushNotificationRef.current(
+              `${pendingIncoming.length} Pending Friend Requests`,
+              'Review your incoming friend requests in Friends.',
+              'friend',
+              {
+                label: 'View Requests',
+                onClick: handleOpenFriendRequests,
+              },
+            );
+          }
+          return;
+        }
+
+        const newlyArrived = pendingIncoming.filter(
+          (r) => !knownIncomingFriendshipIdsRef.current.has(r.friendshipId),
+        );
+        knownIncomingFriendshipIdsRef.current = nextIds;
+
+        for (const req of newlyArrived) {
+          pushNotificationRef.current(
+            `Friend Request from ${req.profile.username}`,
+            `${req.profile.tagCode} wants to be friends on AetherPlay.`,
+            'friend',
+            {
+              label: 'View Requests',
+              onClick: handleOpenFriendRequests,
+            },
+            {
+              avatarUrl: req.profile.avatarUrl,
+              avatarIsVideo: req.profile.avatarIsVideo,
+              accentColor: req.profile.accentColor,
+            },
+          );
+        }
+      } catch {
+      }
+    };
+
+    const handleOnlineFriendSync = () => {
+      void syncIncomingFriendRequests();
+    };
+
+    if (!isStandaloneOverlay) {
+      knownIncomingFriendshipIdsRef.current.clear();
+      friendRequestsInitializedForRef.current = null;
+      void syncIncomingFriendRequests();
+      unsubFriendRequests = subscribeToIncomingFriendRequests(
+        activeProfile.id,
+        {
+          onChanged: () => {
+            void syncIncomingFriendRequests();
+          },
+        },
+        'app-notif',
+      );
+      friendRequestPollTimer = window.setInterval(() => {
+        void syncIncomingFriendRequests();
+      }, 15000);
+      window.addEventListener('online', handleOnlineFriendSync);
+    }
+
     return () => {
+      friendRequestsDisposed = true;
       if (inviteTimeout) window.clearTimeout(inviteTimeout);
+      if (friendRequestPollTimer !== null) {
+        window.clearInterval(friendRequestPollTimer);
+      }
+      window.removeEventListener('online', handleOnlineFriendSync);
       unsubProfiles();
       unsubVoiceRing();
+      unsubFriendRequests();
     };
-  }, [activeProfile?.id, activeProfile?.isCloudAccount, booted, isStandaloneOverlay]);
+  }, [
+    activeProfile?.id,
+    activeProfile?.isCloudAccount,
+    booted,
+    handleOpenFriendRequests,
+    isStandaloneOverlay,
+  ]);
+
+  useEffect(() => {
+    if (isStandaloneOverlay) return;
+    if (incomingVoiceInvite && !settings.doNotDisturb) {
+      audioEngine.startIncomingCallRingtone();
+    } else {
+      audioEngine.stopIncomingCallRingtone();
+    }
+    return () => {
+      audioEngine.stopIncomingCallRingtone();
+    };
+  }, [incomingVoiceInvite, isStandaloneOverlay, settings.doNotDisturb]);
+
+  useEffect(() => {
+    if (isStandaloneOverlay) return;
+    const unsubVoice = voiceEngine.subscribe((snap) => {
+      if (snap.status !== 'idle') {
+        audioEngine.stopIncomingCallRingtone();
+      }
+      audioEngine.setVoiceCallDucking(snap.status !== 'idle');
+    });
+    return () => {
+      unsubVoice();
+      audioEngine.setVoiceCallDucking(false);
+    };
+  }, [isStandaloneOverlay]);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -780,7 +981,7 @@ export default function App() {
         const running = Boolean(state.running);
         setGameRunning(running);
         setActiveGameTitle(state.game?.title || null);
-        if (running) {
+        if (running && !isStandaloneOverlay) {
           audioEngine.suspendForGame();
         }
       })
@@ -804,10 +1005,14 @@ export default function App() {
         if (data.game?.title) {
           setActiveGameTitle(data.game.title);
         }
-        audioEngine.suspendForGame();
+        if (!isStandaloneOverlay) {
+          audioEngine.suspendForGame();
+        }
       } else {
         setActiveGameTitle(null);
-        audioEngine.resumeFromGame();
+        if (!isStandaloneOverlay) {
+          audioEngine.resumeFromGame();
+        }
         if (data.gameId && data.elapsedHours && data.elapsedHours > 0) {
           setGames((prev) => {
             const next = prev.map((g) =>
@@ -848,12 +1053,19 @@ export default function App() {
           );
           if (idMatch || steamMatch || titleMatch) {
             changed = true;
+            const nextCover = data.coverUrl || g.coverUrl;
+            const prevDistinctHero =
+              g.heroUrl && g.heroUrl !== g.coverUrl && g.heroUrl !== nextCover
+                ? g.heroUrl
+                : '';
+            const incomingHero =
+              data.heroUrl && data.heroUrl !== nextCover ? data.heroUrl : prevDistinctHero;
             return {
               ...g,
-              coverUrl: data.coverUrl || g.coverUrl,
+              coverUrl: nextCover,
               cover: data.cover || data.coverUrl || g.cover || g.coverUrl,
               boxArt: data.boxArt || data.coverUrl || g.boxArt || g.coverUrl,
-              heroUrl: data.heroUrl || g.heroUrl,
+              heroUrl: incomingHero,
             };
           }
           return g;
@@ -908,6 +1120,21 @@ export default function App() {
           overlay: { ...prev.overlay, ...(partial.overlay || {}) },
         };
         persistUpdate({ settings: next });
+        if (
+          partial.discordRpcEnabled !== undefined ||
+          partial.discordRpcShowBrowsing !== undefined ||
+          partial.discordRpcShowElapsed !== undefined ||
+          partial.discordClientId !== undefined
+        ) {
+          window.electronAPI
+            ?.configureDiscordRpc?.({
+              enabled: next.discordRpcEnabled !== false,
+              showBrowsing: next.discordRpcShowBrowsing !== false,
+              showElapsed: next.discordRpcShowElapsed !== false,
+              clientId: next.discordClientId || '',
+            })
+            .catch(() => undefined);
+        }
         return next;
       });
     },
@@ -925,6 +1152,88 @@ export default function App() {
   }, [sortedGames, selectedId]);
 
   const selectedGame = sortedGames[selectedIndex] ?? sortedGames[0] ?? null;
+
+  useEffect(() => {
+    if (!booted || isStandaloneOverlay || gameRunning) return;
+    window.electronAPI
+      ?.setDiscordRpcPresence?.({
+        mode: 'browsing',
+        selectedGameTitle: selectedGame?.title,
+        libraryCount: sortedGames.length,
+        username: activeProfile?.username || '',
+      })
+      .catch(() => undefined);
+  }, [
+    activeProfile?.username,
+    booted,
+    gameRunning,
+    isStandaloneOverlay,
+    selectedGame?.title,
+    sortedGames.length,
+  ]);
+
+  useEffect(() => {
+    if (settings.backgroundMode !== 'dynamic-game' || !selectedGame) return;
+    if (!window.electronAPI) return;
+
+    const currentHero = selectedGame.heroUrl || '';
+    const hasDistinctHero =
+      Boolean(currentHero) &&
+      currentHero !== selectedGame.coverUrl &&
+      currentHero !== selectedGame.cover &&
+      currentHero !== selectedGame.boxArt;
+    if (hasDistinctHero) return;
+
+    const attemptKey = `${selectedGame.id}:${selectedGame.steamAppId || ''}:${selectedGame.title}`;
+    if (autoHeroAttemptedRef.current.has(attemptKey)) return;
+    autoHeroAttemptedRef.current.add(attemptKey);
+
+    let active = true;
+    window.electronAPI
+      .fetchSteamGridArtwork({
+        gameId: selectedGame.id,
+        title: selectedGame.title,
+        steamAppId: selectedGame.steamAppId,
+      })
+      .then((art) => {
+        if (!active || !art?.ok) return;
+        const nextHero =
+          art.heroUrl && art.heroUrl !== selectedGame.coverUrl && art.heroUrl !== art.coverUrl
+            ? art.heroUrl
+            : '';
+        if (!nextHero) return;
+
+        setGames((prev) => {
+          const next = prev.map((g) => {
+            if (g.id !== selectedGame.id) return g;
+            const resolvedCover = g.coverUrl || art.coverUrl || '';
+            return {
+              ...g,
+              coverUrl: resolvedCover,
+              cover: g.cover || resolvedCover,
+              boxArt: g.boxArt || resolvedCover,
+              heroUrl: nextHero !== resolvedCover ? nextHero : '',
+            };
+          });
+          savePersistedState({ games: next }).catch(() => undefined);
+          return next;
+        });
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [
+    selectedGame?.boxArt,
+    selectedGame?.cover,
+    selectedGame?.coverUrl,
+    selectedGame?.heroUrl,
+    selectedGame?.id,
+    selectedGame?.steamAppId,
+    selectedGame?.title,
+    settings.backgroundMode,
+  ]);
 
   const selectedGameTrophy = useMemo(() => {
     if (!selectedGame || !steamSync?.gameTrophies?.length) return null;
@@ -948,13 +1257,16 @@ export default function App() {
       const clamped = Math.max(0, Math.min(sortedGames.length - 1, nextIndex));
       const target = sortedGames[clamped];
       if (target && target.id !== selectedId) {
+        if (clamped !== selectedIndex) {
+          setNavDirection(clamped > selectedIndex ? 1 : -1);
+        }
         setSelectedId(target.id);
         audioEngine.playNavigate();
         return true;
       }
       return false;
     },
-    [sortedGames, selectedId],
+    [sortedGames, selectedId, selectedIndex],
   );
 
   const handleScanInstalledGames = useCallback(async () => {
@@ -1212,6 +1524,14 @@ export default function App() {
     if (window.electronAPI && selectedGame.coverUrl.startsWith('media://')) {
       await window.electronAPI.deleteMediaUrl(selectedGame.coverUrl).catch(() => undefined);
     }
+    if (
+      window.electronAPI &&
+      selectedGame.heroUrl &&
+      selectedGame.heroUrl !== selectedGame.coverUrl &&
+      selectedGame.heroUrl.startsWith('media://')
+    ) {
+      await window.electronAPI.deleteMediaUrl(selectedGame.heroUrl).catch(() => undefined);
+    }
     const remaining = games.filter((g) => g.id !== selectedGame.id);
     setGames(remaining);
     persistUpdate({ games: remaining });
@@ -1230,6 +1550,30 @@ export default function App() {
               coverUrl: picked.mediaUrl,
               cover: picked.mediaUrl,
               boxArt: picked.mediaUrl,
+              heroUrl: g.heroUrl === g.coverUrl ? '' : g.heroUrl,
+            }
+          : g,
+      );
+      persistUpdate({ games: next });
+      return next;
+    });
+    audioEngine.playSelect();
+  }, [persistUpdate, selectedGame]);
+
+  const handleSetManualHero = useCallback(async () => {
+    if (!selectedGame) return;
+    const previousDistinctHero =
+      selectedGame.heroUrl && selectedGame.heroUrl !== selectedGame.coverUrl
+        ? selectedGame.heroUrl
+        : undefined;
+    const picked = await pickLocalMediaFile('cover', previousDistinctHero);
+    if (!picked) return;
+    setGames((prev) => {
+      const next = prev.map((g) =>
+        g.id === selectedGame.id
+          ? {
+              ...g,
+              heroUrl: picked.mediaUrl,
             }
           : g,
       );
@@ -1345,23 +1689,38 @@ export default function App() {
   }, [gameRunning]);
 
   const handleCheckSystemUpdate = useCallback(async () => {
-    if (!window.electronAPI?.checkForSystemUpdate) {
-      pushNotification(
-        'Updater Unavailable',
-        'System update checks run inside the Windows Electron desktop app.',
-        'safety',
-      );
-      return;
-    }
+    setUpdaterState((prev) => ({
+      currentVersion: prev?.currentVersion || APP_VERSION,
+      isPackaged: prev?.isPackaged ?? isElectronRuntime(),
+      status: 'checking',
+      latestVersion: prev?.latestVersion || null,
+      percent: 0,
+      restartCountdown: null,
+      releaseUrl: prev?.releaseUrl || null,
+      message: 'Checking GitHub Releases for updates...',
+    }));
     try {
-      const next = await window.electronAPI.checkForSystemUpdate();
+      if (window.electronAPI?.checkForSystemUpdate) {
+        const next = await window.electronAPI.checkForSystemUpdate();
+        setUpdaterState(next);
+        return;
+      }
+      const next = await checkGitHubLatestRelease(APP_VERSION, false);
       setUpdaterState(next);
     } catch (err) {
-      pushNotification(
-        'Update Check Failed',
-        err instanceof Error ? err.message : 'Unable to check for updates.',
-        'safety',
-      );
+      const message =
+        err instanceof Error ? err.message : 'Unable to check for updates.';
+      setUpdaterState((prev) => ({
+        currentVersion: prev?.currentVersion || APP_VERSION,
+        isPackaged: prev?.isPackaged ?? isElectronRuntime(),
+        status: 'error',
+        latestVersion: prev?.latestVersion || null,
+        percent: 0,
+        restartCountdown: null,
+        releaseUrl: prev?.releaseUrl || null,
+        message,
+      }));
+      pushNotification('Update Check Failed', message, 'safety');
     }
   }, [pushNotification]);
 
@@ -1419,8 +1778,9 @@ export default function App() {
 
   const handleDeleteAccount = useCallback(async () => {
     const deletingUserId = activeProfile?.id;
+    audioEngine.stopIncomingCallRingtone();
     await teardownAetherPresence().catch(() => undefined);
-    await voiceEngine.leaveRoom().catch(() => undefined);
+    await voiceEngine.leaveRoom({ silent: true }).catch(() => undefined);
     if (activeProfile?.isCloudAccount) {
       await deleteOwnCloudAccount();
     }
@@ -1432,6 +1792,8 @@ export default function App() {
     }
     await wipeAllLocalStorage();
     friendProfilesCacheRef.current.clear();
+    knownIncomingFriendshipIdsRef.current.clear();
+    friendRequestsInitializedForRef.current = null;
     setGames([]);
     setSavedAccounts([]);
     setWishlist([]);
@@ -1441,6 +1803,7 @@ export default function App() {
     setActiveProfile(null);
     setUnreadByFriend({});
     setInitialChatFriend(null);
+    setFriendsInitialTab(null);
     setIncomingVoiceInvite(null);
     setSettingsOpen(false);
     setProfileOpen(false);
@@ -1454,6 +1817,7 @@ export default function App() {
   }, [activeProfile]);
 
   const handleExitApp = useCallback(async () => {
+    audioEngine.stopIncomingCallRingtone();
     audioEngine.playBack();
     setPowerMenuOpen(false);
     setSettingsOpen(false);
@@ -1469,7 +1833,7 @@ export default function App() {
     } else {
       await teardownAetherPresence().catch(() => undefined);
     }
-    await voiceEngine.leaveRoom().catch(() => undefined);
+    await voiceEngine.leaveRoom({ silent: true }).catch(() => undefined);
     audioEngine.setEnabled(false);
     if (window.electronAPI?.quitApp) {
       await window.electronAPI.quitApp();
@@ -1491,6 +1855,80 @@ export default function App() {
     setSettingsOpen(true);
   }, []);
 
+  useEffect(() => {
+    if (!booted || isStandaloneOverlay) return;
+    if (window.electronAPI?.checkForSystemUpdate && updaterState?.isPackaged) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (window.electronAPI?.checkForSystemUpdate) {
+        window.electronAPI
+          .checkForSystemUpdate()
+          .then((next) => setUpdaterState(next))
+          .catch(() => undefined);
+      } else {
+        checkGitHubLatestRelease(APP_VERSION, false)
+          .then((next) => setUpdaterState(next))
+          .catch(() => undefined);
+      }
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [booted, isStandaloneOverlay, updaterState?.isPackaged]);
+
+  useEffect(() => {
+    if (isStandaloneOverlay || !updaterState) return;
+    const availableVersion = shouldNotifyAvailableUpdate(
+      updaterState,
+      notifiedUpdateVersionRef.current,
+    );
+    if (availableVersion) {
+      notifiedUpdateVersionRef.current = availableVersion;
+      const displayLatest = formatDisplayVersion(availableVersion);
+      const displayCurrent = formatDisplayVersion(
+        updaterState.currentVersion || APP_VERSION,
+      );
+      pushNotificationRef.current(
+        'New Version Available',
+        `AetherPlay ${displayLatest} is now available (current: ${displayCurrent}).`,
+        'download',
+        {
+          label: 'View Update',
+          onClick: () => handleOpenSettingsAtTab('system'),
+        },
+      );
+    }
+
+    if (updaterState.status === 'downloaded' && updaterState.latestVersion) {
+      const downloadedCanonical =
+        extractVersionComponents(updaterState.latestVersion).canonical ||
+        updaterState.latestVersion;
+      if (downloadedCanonical !== notifiedDownloadedVersionRef.current) {
+        notifiedDownloadedVersionRef.current = downloadedCanonical;
+        pushNotificationRef.current(
+          'Update Ready to Install',
+          `AetherPlay ${formatDisplayVersion(downloadedCanonical)} has finished downloading.`,
+          'download',
+          window.electronAPI?.restartAndInstallUpdate
+            ? {
+                label: 'Restart & Install',
+                onClick: () => {
+                  void handleRestartAndInstall();
+                },
+              }
+            : {
+                label: 'View Update',
+                onClick: () => handleOpenSettingsAtTab('system'),
+              },
+        );
+      }
+    }
+  }, [
+    handleOpenSettingsAtTab,
+    handleRestartAndInstall,
+    isStandaloneOverlay,
+    updaterState,
+  ]);
+
   const handleSyncSteamProfile = useCallback(
     async (override?: { apiKey?: string; steamId?: string }) => {
       if (syncingSteamRef.current) return null;
@@ -1510,7 +1948,7 @@ export default function App() {
           override?.apiKey ?? secrets.steamWebApiKey ?? '',
         ).trim();
         const steamId = String(
-          override?.steamId ?? settings.steamId64 ?? activeProfile?.steamId64 ?? '',
+          override?.steamId || settings.steamId64 || activeProfile?.steamId64 || '',
         ).trim();
 
         const synced = await window.electronAPI.syncSteamProfile({ apiKey, steamId });
@@ -1543,27 +1981,17 @@ export default function App() {
         }
 
         if (synced.isPrivate) {
-          setNotifications((prev) => [
-            {
-              id: `note-${Date.now().toString(36)}`,
-              title: 'Steam Profile Privacy Notice',
-              body: `Linked ${synced.personaName}, but Game Details are set to Private on Steam.`,
-              kind: 'trophy',
-              createdAt: Date.now(),
-            },
-            ...prev.slice(0, 4),
-          ]);
+          pushNotificationRef.current(
+            'Steam Profile Privacy Notice',
+            `Linked ${synced.personaName}, but Game Details are set to Private on Steam.`,
+            'trophy',
+          );
         } else {
-          setNotifications((prev) => [
-            {
-              id: `note-${Date.now().toString(36)}`,
-              title: `Steam Linked • ${synced.personaName}`,
-              body: `${synced.ownedGames.length} games & ${synced.trophyTotals.unlockedCount} trophies synced.`,
-              kind: 'trophy',
-              createdAt: Date.now(),
-            },
-            ...prev.slice(0, 4),
-          ]);
+          pushNotificationRef.current(
+            `Steam Linked • ${synced.personaName}`,
+            `${synced.ownedGames.length} games & ${synced.trophyTotals.unlockedCount} trophies synced.`,
+            'trophy',
+          );
         }
 
         return synced;
@@ -1667,6 +2095,7 @@ export default function App() {
     profileOpen ||
     friendsOpen ||
     addGameOpen ||
+    newsOpen ||
     gameOptionsOpen ||
     guideOpen ||
     powerMenuOpen ||
@@ -1679,6 +2108,7 @@ export default function App() {
       setProfileOpen(false);
       setViewedFriendProfile(null);
     } else if (addGameOpen) setAddGameOpen(false);
+    else if (newsOpen) setNewsOpen(false);
     else if (guideOpen) setGuideOpen(false);
     else if (overlayOpen) setOverlayOpen(false);
     else if (friendsOpen) setFriendsOpen(false);
@@ -1688,6 +2118,7 @@ export default function App() {
     friendsOpen,
     gameOptionsOpen,
     guideOpen,
+    newsOpen,
     overlayOpen,
     powerMenuOpen,
     profileOpen,
@@ -1696,51 +2127,25 @@ export default function App() {
 
   useGlobalControllerShortcuts(
     {
-      onLt: () => {
-        audioEngine.playConfirm();
-        setProfileOpen(false);
-        setViewedFriendProfile(null);
-        setFriendsOpen(false);
-        setAddGameOpen(false);
-        setGameOptionsOpen(false);
-        setGuideOpen(false);
-        setPowerMenuOpen(false);
-        setOverlayOpen(false);
-        setSettingsInitialTab('general');
-        setSettingsOpen((prev) => !prev);
-      },
-      onRt: () => {
-        audioEngine.playConfirm();
-        setSettingsOpen(false);
-        setFriendsOpen(false);
-        setAddGameOpen(false);
-        setGameOptionsOpen(false);
-        setGuideOpen(false);
-        setPowerMenuOpen(false);
-        setOverlayOpen(false);
-        if (profileOpen && !viewedFriendProfile) {
-          setProfileOpen(false);
-        } else {
-          handleOpenOwnProfile('overview');
-        }
-      },
       onX: () => {
         audioEngine.playConfirm();
         setPowerMenuOpen(false);
         setGameOptionsOpen(false);
-        setAddGameOpen((prev) => !prev);
+        setNewsOpen(false);
+        void handleAddGameExe();
       },
       onY: () => {
         audioEngine.playConfirm();
         setSettingsOpen(false);
+        setFriendsOpen(false);
         setProfileOpen(false);
         setViewedFriendProfile(null);
-        setAddGameOpen(false);
         setGameOptionsOpen(false);
+        setNewsOpen(false);
         setGuideOpen(false);
         setPowerMenuOpen(false);
         setOverlayOpen(false);
-        setFriendsOpen((prev) => !prev);
+        setAddGameOpen((prev) => !prev);
       },
       onSelect: () => {
         audioEngine.playConfirm();
@@ -1748,10 +2153,12 @@ export default function App() {
         setProfileOpen(false);
         setViewedFriendProfile(null);
         setAddGameOpen(false);
+        setNewsOpen(false);
         setGameOptionsOpen(false);
         setGuideOpen(false);
         setPowerMenuOpen(false);
         setOverlayOpen(false);
+        setFriendsInitialTab(null);
         setFriendsOpen((prev) => !prev);
       },
       onStart: () => {
@@ -1760,6 +2167,7 @@ export default function App() {
         setViewedFriendProfile(null);
         setFriendsOpen(false);
         setAddGameOpen(false);
+        setNewsOpen(false);
         setGameOptionsOpen(false);
         setGuideOpen(false);
         setPowerMenuOpen(false);
@@ -1786,8 +2194,8 @@ export default function App() {
       onPrev: () => selectByIndex(selectedIndex - 1),
       onNext: () => selectByIndex(selectedIndex + 1),
       onLaunch: handleLaunchGame,
-      onLb: () => handleOpenSettingsAtTab('general'),
-      onRb: () => handleOpenOwnProfile('trophies'),
+      onLb: () => selectByIndex(selectedIndex - 1),
+      onRb: () => selectByIndex(selectedIndex + 1),
     },
     booted && Boolean(activeProfile) && !anyModalOpen && !isStandaloneOverlay,
   );
@@ -1867,66 +2275,77 @@ export default function App() {
 
   if (!activeProfile) {
     return (
-      <WelcomeScreen
-        themeId={settings.themeId}
-        savedAccounts={savedAccounts}
-        welcomeAudioUrl={settings.welcomeAudioUrl}
-        welcomeAudioName={settings.welcomeAudioName}
-        onChangeWelcomeAudio={(url, name) =>
-          handleUpdateSettings({ welcomeAudioUrl: url, welcomeAudioName: name })
-        }
-        onSelectSavedAccount={async (prof) => {
-          const secrets = await getEncryptedSecrets().catch(
-            () => ({} as Record<string, string>),
-          );
-          const candidateTokens = [
-            secrets[`supabaseRefreshToken:${prof.id}`],
-            secrets.supabaseRefreshToken,
-          ].filter(Boolean);
-          const restored = await restoreCloudSession(candidateTokens, prof.id).catch(
-            () => null,
-          );
-          if (!restored) return false;
+      <>
+        <WelcomeScreen
+          themeId={settings.themeId}
+          savedAccounts={savedAccounts}
+          welcomeAudioUrl={settings.welcomeAudioUrl}
+          welcomeAudioName={settings.welcomeAudioName}
+          introActive={introPhase === 'playing'}
+          onChangeWelcomeAudio={(url, name) =>
+            handleUpdateSettings({ welcomeAudioUrl: url, welcomeAudioName: name })
+          }
+          onSelectSavedAccount={async (prof) => {
+            const secrets = await getEncryptedSecrets().catch(
+              () => ({} as Record<string, string>),
+            );
+            const candidateTokens = [
+              secrets[`supabaseRefreshToken:${prof.id}`],
+              secrets.supabaseRefreshToken,
+            ].filter(Boolean);
+            const restored = await restoreCloudSession(candidateTokens, prof.id).catch(
+              () => null,
+            );
+            if (!restored) return false;
 
-          const nextProf: UserProfile = {
-            ...restored.profile,
-            email: restored.profile.email || prof.email,
-          };
-          if (restored.refreshToken) {
-            await saveEncryptedSecret('supabaseRefreshToken', restored.refreshToken);
-            await saveEncryptedSecret(
-              `supabaseRefreshToken:${nextProf.id}`,
-              restored.refreshToken,
-            );
-          }
-          const nextSaved = upsertAccountList(savedAccounts, nextProf);
-          setSavedAccounts(nextSaved);
-          setActiveProfile(nextProf);
-          persistUpdate({ savedAccounts: nextSaved, activeProfileId: nextProf.id });
-          audioEngine.setMusicScene('dashboard');
-          return true;
-        }}
-        onRemoveSavedAccount={(id) => {
-          const next = savedAccounts.filter((p) => p.id !== id);
-          setSavedAccounts(next);
-          persistUpdate({ savedAccounts: next });
-          saveEncryptedSecret(`supabaseRefreshToken:${id}`, '').catch(() => undefined);
-        }}
-        onAuthenticated={async (prof, refreshToken) => {
-          if (refreshToken) {
-            await saveEncryptedSecret('supabaseRefreshToken', refreshToken);
-            await saveEncryptedSecret(
-              `supabaseRefreshToken:${prof.id}`,
-              refreshToken,
-            );
-          }
-          const nextSaved = upsertAccountList(savedAccounts, prof);
-          setSavedAccounts(nextSaved);
-          setActiveProfile(prof);
-          persistUpdate({ savedAccounts: nextSaved, activeProfileId: prof.id });
-          audioEngine.setMusicScene('dashboard');
-        }}
-      />
+            const nextProf: UserProfile = {
+              ...restored.profile,
+              email: restored.profile.email || prof.email,
+            };
+            if (restored.refreshToken) {
+              await saveEncryptedSecret('supabaseRefreshToken', restored.refreshToken);
+              await saveEncryptedSecret(
+                `supabaseRefreshToken:${nextProf.id}`,
+                restored.refreshToken,
+              );
+            }
+            const nextSaved = upsertAccountList(savedAccounts, nextProf);
+            setSavedAccounts(nextSaved);
+            setActiveProfile(nextProf);
+            persistUpdate({ savedAccounts: nextSaved, activeProfileId: nextProf.id });
+            audioEngine.setMusicScene('dashboard');
+            return true;
+          }}
+          onRemoveSavedAccount={(id) => {
+            const next = savedAccounts.filter((p) => p.id !== id);
+            setSavedAccounts(next);
+            persistUpdate({ savedAccounts: next });
+            saveEncryptedSecret(`supabaseRefreshToken:${id}`, '').catch(() => undefined);
+          }}
+          onAuthenticated={async (prof, refreshToken) => {
+            if (refreshToken) {
+              await saveEncryptedSecret('supabaseRefreshToken', refreshToken);
+              await saveEncryptedSecret(
+                `supabaseRefreshToken:${prof.id}`,
+                refreshToken,
+              );
+            }
+            const nextSaved = upsertAccountList(savedAccounts, prof);
+            setSavedAccounts(nextSaved);
+            setActiveProfile(prof);
+            persistUpdate({ savedAccounts: nextSaved, activeProfileId: prof.id });
+            audioEngine.setMusicScene('dashboard');
+          }}
+        />
+
+        {introPhase !== 'done' && (
+          <StartupIntro
+            themeId={settings.themeId}
+            onRevealStart={() => setIntroPhase('dissolving')}
+            onComplete={() => setIntroPhase('done')}
+          />
+        )}
+      </>
     );
   }
 
@@ -1954,8 +2373,12 @@ export default function App() {
         themeId={settings.themeId}
         backgroundMode={settings.backgroundMode}
         dynamicHeroUrl={
-          settings.backgroundMode === 'dynamic-game'
-            ? selectedGame?.heroUrl || selectedGame?.coverUrl
+          settings.backgroundMode === 'dynamic-game' &&
+          selectedGame?.heroUrl &&
+          selectedGame.heroUrl !== selectedGame.coverUrl &&
+          selectedGame.heroUrl !== selectedGame.cover &&
+          selectedGame.heroUrl !== selectedGame.boxArt
+            ? selectedGame.heroUrl
             : undefined
         }
         customImageUrl={settings.customBgImageUrl}
@@ -1969,6 +2392,7 @@ export default function App() {
             games={sortedGames}
             themeId={settings.themeId}
             selectedIndex={selectedIndex}
+            navDirection={navDirection}
             gameRunning={gameRunning}
             onSelectIndex={selectByIndex}
             onLaunchSelected={handleLaunchGame}
@@ -2066,7 +2490,24 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setFriendsOpen((s) => !s)}
+            onClick={() => {
+              audioEngine.playConfirm();
+              setNewsOpen(true);
+            }}
+            title="Gaming News Hub"
+            aria-label="Open Gaming News Hub"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+          >
+            <Newspaper className="w-3.5 h-3.5 text-amber-300" />
+            <span className="hidden md:inline">News</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setFriendsInitialTab(null);
+              setFriendsOpen((s) => !s);
+            }}
             className="relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
           >
             <Users className="w-3.5 h-3.5 text-blue-300" />
@@ -2114,33 +2555,19 @@ export default function App() {
               paused={gameRunning}
               className="w-6 h-6"
             >
-              {activeProfile.avatarUrl ? (
-                activeProfile.avatarIsVideo ? (
-                  <video
-                    ref={headerAvatarVideoRef}
-                    src={activeProfile.avatarUrl}
-                    autoPlay={!gameRunning}
-                    loop
-                    muted
-                    playsInline
-                    className="w-6 h-6 rounded-full object-cover"
-                  />
-                ) : (
-                  <img
-                    src={activeProfile.avatarUrl}
-                    alt={activeProfile.username}
-                    referrerPolicy="no-referrer"
-                    className="w-6 h-6 rounded-full object-cover"
-                  />
-                )
-              ) : (
-                <span
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
-                  style={{ backgroundColor: `${activeProfile.accentColor}55` }}
-                >
-                  {activeProfile.username.slice(0, 1).toUpperCase()}
-                </span>
-              )}
+              <div className="w-6 h-6 rounded-full overflow-hidden flex items-center justify-center">
+                <AvatarMedia
+                  src={activeProfile.avatarUrl}
+                  isVideo={activeProfile.avatarIsVideo}
+                  alt={activeProfile.username}
+                  fallbackText={activeProfile.username}
+                  accentColor={activeProfile.accentColor}
+                  paused={gameRunning}
+                  videoRef={headerAvatarVideoRef}
+                  className="w-6 h-6 rounded-full object-cover"
+                  fallbackClassName="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
+                />
+              </div>
             </ProfileEffectFrame>
             <span className="max-w-24 truncate">{activeProfile.username}</span>
             <span className="hidden sm:inline font-mono text-slate-300">
@@ -2151,7 +2578,8 @@ export default function App() {
           <button
             type="button"
             onClick={() => setGuideOpen(true)}
-            aria-label="Controller Guide"
+            title="Controller Tester & Guide"
+            aria-label="Controller Tester and Guide"
             className="p-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-slate-200 transition-colors"
           >
             <Gamepad2
@@ -2194,7 +2622,9 @@ export default function App() {
           <div key={selectedGame.id} className="pointer-events-auto max-w-[min(92vw,72rem)]">
             <div className="space-y-1.5">
               <div
-                className="aether-stagger-reveal flex flex-nowrap items-center gap-2 text-xs text-slate-300 tabular-nums whitespace-nowrap min-w-0"
+                className={`${
+                  navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
+                } flex flex-nowrap items-center gap-2 text-xs text-slate-300 tabular-nums whitespace-nowrap min-w-0`}
                 style={{ animationDelay: '0ms' }}
               >
                 <span className="shrink-0 px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-semibold uppercase text-[10px] tracking-wider text-white">
@@ -2227,8 +2657,10 @@ export default function App() {
               </div>
 
               <h1
-                className="aether-stagger-reveal font-display text-[clamp(1.75rem,3.4vw,3.1rem)] font-semibold tracking-tight text-white [text-wrap:balance]"
-                style={{ animationDelay: '45ms' }}
+                className={`${
+                  navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
+                } font-display text-[clamp(1.75rem,3.4vw,3.1rem)] font-semibold tracking-tight text-white [text-wrap:balance]`}
+                style={{ animationDelay: '35ms' }}
               >
                 {selectedGame.title}
               </h1>
@@ -2238,8 +2670,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleLaunchGame}
-                style={{ animationDelay: '90ms' }}
-                className="aether-stagger-reveal shrink-0 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-transform active:scale-95"
+                style={{ animationDelay: '70ms' }}
+                className={`${
+                  navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
+                } shrink-0 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-transform active:scale-95`}
               >
                 <Play className="w-4 h-4 fill-current" />
                 <span>Play</span>
@@ -2249,8 +2683,10 @@ export default function App() {
               </button>
 
               <div
-                style={{ animationDelay: '130ms' }}
-                className="aether-stagger-reveal flex flex-nowrap items-center gap-2.5"
+                style={{ animationDelay: '105ms' }}
+                className={`${
+                  navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
+                } flex flex-nowrap items-center gap-2.5`}
               >
                 <button
                   type="button"
@@ -2321,6 +2757,7 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onUpdateSettings={handleUpdateSettings}
         onSwitchAccount={() => {
+          audioEngine.stopIncomingCallRingtone();
           if (activeProfile?.isCloudAccount) {
             markProfileOfflineKeepalive(activeProfile.id);
             updateCloudProfile(activeProfile.id, {
@@ -2329,19 +2766,27 @@ export default function App() {
             }).catch(() => undefined);
           }
           teardownAetherPresence().catch(() => undefined);
-          voiceEngine.leaveRoom().catch(() => undefined);
+          voiceEngine.leaveRoom({ silent: true }).catch(() => undefined);
+          knownIncomingFriendshipIdsRef.current.clear();
+          friendRequestsInitializedForRef.current = null;
           setSettingsOpen(false);
           setProfileOpen(false);
+          setNewsOpen(false);
           setPowerMenuOpen(false);
           setViewedFriendProfile(null);
           setUnreadByFriend({});
           setInitialChatFriend(null);
+          setFriendsInitialTab(null);
           setIncomingVoiceInvite(null);
           setActiveProfile(null);
           audioEngine.setMusicScene('welcome');
         }}
         onDeleteAccount={handleDeleteAccount}
         onExitApp={handleExitApp}
+        onOpenControllerTester={() => {
+          setSettingsOpen(false);
+          setGuideOpen(true);
+        }}
       />
 
       <FriendsSidebar
@@ -2349,6 +2794,7 @@ export default function App() {
         currentUser={activeProfile}
         unreadByFriend={unreadByFriend}
         initialFriend={initialChatFriend}
+        initialTab={friendsInitialTab}
         onClearUnread={handleClearUnread}
         onActiveFriendChange={handleLauncherActiveFriendChange}
         onViewFriendProfile={handleViewFriendProfile}
@@ -2357,6 +2803,7 @@ export default function App() {
         onClose={() => {
           setFriendsOpen(false);
           setInitialChatFriend(null);
+          setFriendsInitialTab(null);
         }}
         onNotify={(title, body, kind) => pushNotification(title, body, kind)}
       />
@@ -2382,6 +2829,7 @@ export default function App() {
         onClose={() => setGameOptionsOpen(false)}
         onPlay={handleLaunchGame}
         onChangeCover={handleSetManualCover}
+        onChangeHero={handleSetManualHero}
         onRefreshArt={handleRefreshSelectedArtwork}
         onTogglePin={() => {
           if (selectedGame) handleTogglePinGame(selectedGame.id);
@@ -2465,11 +2913,20 @@ export default function App() {
         onClose={() => setGuideOpen(false)}
       />
 
+      <NewsHubModal
+        isOpen={newsOpen}
+        themeId={settings.themeId}
+        onClose={() => setNewsOpen(false)}
+      />
+
       <VoicePartyBar
         currentUser={activeProfile}
         incomingInvite={incomingVoiceInvite}
         onAcceptInvite={handleAcceptVoiceInvite}
         onDeclineInvite={handleDeclineVoiceInvite}
+        onToggleNoiseSuppression={(val) =>
+          handleUpdateSettings({ voiceNoiseSuppression: val })
+        }
       />
 
       {powerMenuOpen && (
@@ -2522,6 +2979,7 @@ export default function App() {
                 data-focusable="true"
                 data-controller-focusable="true"
                 onClick={() => {
+                  audioEngine.stopIncomingCallRingtone();
                   audioEngine.playSelect();
                   if (activeProfile?.isCloudAccount) {
                     markProfileOfflineKeepalive(activeProfile.id);
@@ -2531,13 +2989,17 @@ export default function App() {
                     }).catch(() => undefined);
                   }
                   teardownAetherPresence().catch(() => undefined);
-                  voiceEngine.leaveRoom().catch(() => undefined);
+                  voiceEngine.leaveRoom({ silent: true }).catch(() => undefined);
+                  knownIncomingFriendshipIdsRef.current.clear();
+                  friendRequestsInitializedForRef.current = null;
                   setPowerMenuOpen(false);
                   setSettingsOpen(false);
                   setProfileOpen(false);
+                  setNewsOpen(false);
                   setViewedFriendProfile(null);
                   setUnreadByFriend({});
                   setInitialChatFriend(null);
+                  setFriendsInitialTab(null);
                   setIncomingVoiceInvite(null);
                   setActiveProfile(null);
                   audioEngine.setMusicScene('welcome');

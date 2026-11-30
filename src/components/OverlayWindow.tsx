@@ -155,17 +155,25 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
     }
   };
 
+  const isBrowserTab = tab === 'browser';
+
   return (
     <div
       data-controller-scope="overlay"
       data-scope-id={tab}
-      className="fixed inset-0 z-[65] flex items-center justify-center bg-black/60 p-4 md:p-8"
+      className={`fixed inset-0 z-[65] flex items-center justify-center bg-black/60 ${
+        isBrowserTab ? 'p-2 sm:p-3' : 'p-4 md:p-8'
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label="In-Game Control Center Overlay"
     >
       <div
-        className="w-full max-w-5xl max-h-[84vh] rounded-3xl border shadow-2xl overflow-hidden flex flex-col"
+        className={`w-full rounded-3xl border shadow-2xl overflow-hidden flex flex-col transition-[max-width,height] duration-200 ${
+          isBrowserTab
+            ? 'max-w-[96vw] h-[94vh] max-h-[94vh]'
+            : 'max-w-6xl max-h-[88vh]'
+        }`}
         style={{
           backgroundColor: `rgba(10, 15, 26, ${settings.overlay.opacity})`,
           backdropFilter: `blur(${settings.overlay.blurPx}px)`,
@@ -225,15 +233,26 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-4">
+        <div
+          className={
+            isBrowserTab
+              ? 'flex-1 min-h-0 flex flex-col p-3 sm:p-4 gap-3 overflow-hidden'
+              : 'flex-1 min-h-0 overflow-y-auto launcher-scroll p-6 space-y-4'
+          }
+        >
           {currentUser && onAcceptVoiceInvite && onDeclineVoiceInvite && (
-            <VoicePartyBar
-              compact
-              currentUser={currentUser}
-              incomingInvite={incomingVoiceInvite}
-              onAcceptInvite={onAcceptVoiceInvite}
-              onDeclineInvite={onDeclineVoiceInvite}
-            />
+            <div className={isBrowserTab ? 'shrink-0' : undefined}>
+              <VoicePartyBar
+                compact
+                currentUser={currentUser}
+                incomingInvite={incomingVoiceInvite}
+                onAcceptInvite={onAcceptVoiceInvite}
+                onDeclineInvite={onDeclineVoiceInvite}
+                onToggleNoiseSuppression={(val) =>
+                  onUpdateSettings({ voiceNoiseSuppression: val })
+                }
+              />
+            </div>
           )}
 
           {tab === 'chat' && currentUser && (

@@ -44,7 +44,15 @@ const {
   autoDetectSteamId,
 } = require('./steamApi');
 const { scanInstalledGames, detectSourceFromExePath } = require('./gameScanner');
+const {
+  decideLaunchStrategy,
+  resolveMonitorDirectory,
+  findRunningGameProcesses,
+  terminateMatchingGameProcesses,
+} = require('./gameSession');
 const { searchGifs } = require('./gifSearch');
+const { fetchGamingNews } = require('./newsFetcher');
+const discordRpc = require('./discordRpc');
 const updater = require('./updater');
 
 const APP_USER_MODEL_ID = 'com.aetherplay.launcher';
@@ -62,6 +70,8 @@ const AUTH_CALLBACK_URL = `http://${AUTH_CALLBACK_HOST}:${AUTH_CALLBACK_PORT}`;
 let mainWindow = null;
 let activeGameChild = null;
 let activeGameMeta = null;
+let activeGameMonitorTimer = null;
+let activeGameToken = 0;
 let currentShortcut = 'Shift+Tab';
 let lastOverlayToggleAt = 0;
 let authCallbackServer = null;
@@ -360,6 +370,7 @@ function startAuthCallbackServer() {
   });
 }
 
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
 protocol.registerSchemesAsPrivileged([
@@ -411,8 +422,94 @@ function applyDisplayConfig(display) {
   }
 }
 
+function isGameSessionActive() {
+  return Boolean(activeGameChild || activeGameMeta);
+}
+
+function stopActiveGameMonitor() {
+  if (activeGameMonitorTimer) {
+    clearInterval(activeGameMonitorTimer);
+    activeGameMonitorTimer = null;
+  }
+}
+
+function endActiveGameSession(trackElapsed = true) {
+  activeGameToken += 1;
+  stopActiveGameMonitor();
+  const prevMeta = activeGameMeta;
+  const prevChild = activeGameChild;
+  activeGameChild = null;
+  activeGameMeta = null;
+
+  const started = prevMeta?.startedAt || Date.now();
+  const elapsedHours = trackElapsed
+    ? Number(((Date.now() - started) / 3600000).toFixed(2))
+    : 0;
+
+  if (prevChild) {
+    try {
+      prevChild.removeAllListeners('exit');
+      prevChild.removeAllListeners('error');
+    } catch {
+    }
+  }
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.setBackgroundThrottling(false);
+    } catch {
+    }
+  }
+  unregisterOverlayShortcuts();
+  hideOverlay();
+  broadcast('overlay:toggled', false);
+  broadcast('game:stateChanged', {
+    running: false,
+    elapsedHours,
+    gameId: prevMeta?.id || null,
+  });
+  discordRpc.setPresence({
+    mode: 'browsing',
+    gameTitle: undefined,
+    gameSource: undefined,
+  });
+}
+
+function startActiveGameDirectoryMonitor(sessionMeta, sessionToken) {
+  stopActiveGameMonitor();
+  if (process.platform !== 'win32') return;
+  const monDir = resolveMonitorDirectory(sessionMeta);
+  if (!monDir && !sessionMeta?.exePath) return;
+
+  let sawRunningProcess = false;
+  let consecutiveMisses = 0;
+  let pollBusy = false;
+
+  activeGameMonitorTimer = setInterval(async () => {
+    if (pollBusy || activeGameToken !== sessionToken || !activeGameMeta) return;
+    pollBusy = true;
+    try {
+      const matches = await findRunningGameProcesses(monDir, sessionMeta.exePath || '');
+      if (activeGameToken !== sessionToken || !activeGameMeta) return;
+
+      if (matches.length > 0) {
+        sawRunningProcess = true;
+        consecutiveMisses = 0;
+      } else if (sawRunningProcess) {
+        consecutiveMisses += 1;
+        if (consecutiveMisses >= 2) {
+          endActiveGameSession(true);
+        }
+      }
+    } catch {
+    } finally {
+      pollBusy = false;
+    }
+  }, 3000);
+}
+
 function performOverlayToggle() {
-  if (!activeGameChild) {
+  if (!isGameSessionActive()) {
     hideOverlay();
     broadcast('overlay:toggled', false);
     return false;
@@ -443,7 +540,7 @@ function registerShortcut(accelerator) {
   const target = accelerator || currentShortcut || 'Shift+Tab';
   currentShortcut = target;
   unregisterOverlayShortcuts();
-  if (!activeGameChild) {
+  if (!isGameSessionActive()) {
     return true;
   }
   let ok = false;
@@ -506,7 +603,7 @@ function createMainWindow() {
 
   const triggerLightweightRepaint = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (activeGameChild) {
+    if (isGameSessionActive()) {
       try {
         mainWindow.webContents.setBackgroundThrottling(false);
       } catch {
@@ -518,7 +615,7 @@ function createMainWindow() {
   mainWindow.on('restore', triggerLightweightRepaint);
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (activeGameChild) {
+    if (isGameSessionActive()) {
       try {
         mainWindow.webContents.setBackgroundThrottling(true);
       } catch {
@@ -527,11 +624,14 @@ function createMainWindow() {
   });
 
   mainWindow.on('closed', () => {
+    stopActiveGameMonitor();
     unregisterOverlayShortcuts();
     destroyOverlay();
     mainWindow = null;
   });
 }
+
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 app.whenReady().then(() => {
   storage.ensureDirs();
@@ -542,6 +642,7 @@ app.whenReady().then(() => {
       permission === 'audioCapture' ||
       permission === 'desktopCapture' ||
       permission === 'display-capture' ||
+      permission === 'fullscreen' ||
       permission === 'notifications' ||
       permission === 'hid'
     );
@@ -552,6 +653,7 @@ app.whenReady().then(() => {
       permission === 'audioCapture' ||
       permission === 'desktopCapture' ||
       permission === 'display-capture' ||
+      permission === 'fullscreen' ||
       permission === 'notifications' ||
       permission === 'hid';
     callback(allowed);
@@ -620,6 +722,15 @@ app.whenReady().then(() => {
   currentShortcut = bootState?.settings?.overlay?.shortcut || 'Shift+Tab';
   unregisterOverlayShortcuts();
 
+  const rpcSettings = bootState?.settings || {};
+  discordRpc.onStatusChange((status) => broadcast('discord:statusChanged', status));
+  discordRpc.configure({
+    enabled: rpcSettings.discordRpcEnabled !== false,
+    showBrowsing: rpcSettings.discordRpcShowBrowsing !== false,
+    showElapsed: rpcSettings.discordRpcShowElapsed !== false,
+    clientId: rpcSettings.discordClientId || '',
+  });
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createMainWindow();
@@ -628,6 +739,8 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  discordRpc.shutdown();
+  stopActiveGameMonitor();
   closeAuthCallbackServer();
   updater.clearTimers();
   unregisterOverlayShortcuts();
@@ -724,16 +837,8 @@ ipcMain.handle('auth:stopEmailCallbackServer', () => {
 
 ipcMain.handle('games:scanInstalled', async () => scanInstalledGames());
 
-function isAllowedLaunchUri(uri) {
-  if (typeof uri !== 'string') return false;
-  return (
-    /^steam:\/\/rungameid\/\d{1,12}$/.test(uri) ||
-    /^com\.epicgames\.launcher:\/\/apps\/[A-Za-z0-9_.:%-]+\?action=launch&silent=true$/.test(uri)
-  );
-}
-
 ipcMain.handle('game:launch', async (_e, game) => {
-  if (activeGameChild) {
+  if (isGameSessionActive()) {
     return {
       launched: false,
       blocked: true,
@@ -741,21 +846,32 @@ ipcMain.handle('game:launch', async (_e, game) => {
     };
   }
 
-  if (game?.exePath && path.extname(game.exePath).toLowerCase() === '.exe') {
-    if (!fs.existsSync(game.exePath)) {
-      throw new Error(`Executable not found: ${game.exePath}`);
-    }
+  const exeExists = Boolean(game?.exePath && fs.existsSync(game.exePath));
+  const strategy = decideLaunchStrategy(game, exeExists);
 
-    const cwd = path.dirname(game.exePath);
-    const child = spawn(game.exePath, [], {
+  if (strategy.mode === 'exe') {
+    const cwd = path.dirname(strategy.exePath);
+    const child = spawn(strategy.exePath, [], {
       cwd,
       detached: false,
       shell: false,
       stdio: 'ignore',
     });
 
+    activeGameToken += 1;
+    const myToken = activeGameToken;
+    const startedAt = Date.now();
     activeGameChild = child;
-    activeGameMeta = { id: game.id, title: game.title, startedAt: Date.now() };
+    activeGameMeta = {
+      id: game.id,
+      title: game.title,
+      source: strategy.source,
+      directory: game.directory || cwd,
+      exePath: strategy.exePath,
+      isUriSession: false,
+      startedAt,
+    };
+
     registerShortcut(currentShortcut);
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
       try {
@@ -764,70 +880,111 @@ ipcMain.handle('game:launch', async (_e, game) => {
       }
     }
     broadcast('game:stateChanged', { running: true, game: activeGameMeta });
+    discordRpc.setPresence({
+      mode: 'playing',
+      gameTitle: game.title,
+      gameSource: strategy.source,
+      startedAtMs: activeGameMeta.startedAt,
+    });
 
-    let released = false;
-    const releaseGameLock = (trackElapsed) => {
-      if (released) return;
-      released = true;
-      const started = activeGameMeta?.startedAt || Date.now();
-      const elapsedHours = trackElapsed
-        ? Number(((Date.now() - started) / 3600000).toFixed(2))
-        : 0;
-      if (activeGameChild === child) {
-        activeGameChild = null;
-        activeGameMeta = null;
-      }
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        try {
-          mainWindow.webContents.setBackgroundThrottling(false);
-        } catch {
+    let exitHandled = false;
+    child.once('exit', async () => {
+      if (exitHandled || activeGameToken !== myToken) return;
+      exitHandled = true;
+
+      const quickExit = Date.now() - startedAt < 20000;
+      const monDir = resolveMonitorDirectory(activeGameMeta);
+      if (
+        process.platform === 'win32' &&
+        (quickExit || strategy.source === 'epic') &&
+        (monDir || strategy.exePath)
+      ) {
+        await new Promise((r) => setTimeout(r, 1400));
+        if (activeGameToken !== myToken || !activeGameMeta) return;
+        const handedOff = await findRunningGameProcesses(monDir, strategy.exePath);
+        if (activeGameToken !== myToken || !activeGameMeta) return;
+        if (handedOff.length > 0) {
+          activeGameChild = null;
+          startActiveGameDirectoryMonitor(activeGameMeta, myToken);
+          return;
         }
       }
-      unregisterOverlayShortcuts();
-      hideOverlay();
-      broadcast('overlay:toggled', false);
-      broadcast('game:stateChanged', { running: false, elapsedHours, gameId: game.id });
-    };
 
-    child.once('exit', () => releaseGameLock(true));
-    child.once('error', () => releaseGameLock(false));
+      if (activeGameToken === myToken) {
+        endActiveGameSession(true);
+      }
+    });
+
+    child.once('error', () => {
+      if (exitHandled || activeGameToken !== myToken) return;
+      exitHandled = true;
+      endActiveGameSession(false);
+    });
 
     return { launched: true, blocked: false, activeGame: activeGameMeta };
   }
 
-  if (game?.launchUri && isAllowedLaunchUri(game.launchUri)) {
-    await shell.openExternal(game.launchUri);
-    return { launched: true, blocked: false, activeGame: null };
+  if (strategy.mode === 'uri') {
+    await shell.openExternal(strategy.uri);
+
+    activeGameToken += 1;
+    const myToken = activeGameToken;
+    activeGameChild = null;
+    activeGameMeta = {
+      id: game.id,
+      title: game.title,
+      source: strategy.source,
+      directory: game.directory || '',
+      exePath: game.exePath || '',
+      launchUri: strategy.uri,
+      isUriSession: true,
+      startedAt: Date.now(),
+    };
+
+    registerShortcut(currentShortcut);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(true);
+      } catch {
+      }
+    }
+    broadcast('game:stateChanged', { running: true, game: activeGameMeta });
+    discordRpc.setPresence({
+      mode: 'playing',
+      gameTitle: game.title,
+      gameSource: strategy.source,
+      startedAtMs: activeGameMeta.startedAt,
+    });
+    startActiveGameDirectoryMonitor(activeGameMeta, myToken);
+
+    return { launched: true, blocked: false, activeGame: activeGameMeta };
   }
 
   throw new Error('Invalid game executable path or launch URI');
 });
 
-ipcMain.handle('game:forceQuit', () => {
-  if (activeGameChild) {
+ipcMain.handle('game:forceQuit', async () => {
+  if (!isGameSessionActive()) {
+    return false;
+  }
+
+  const prevChild = activeGameChild;
+  const prevMeta = activeGameMeta;
+  if (prevChild) {
     try {
-      activeGameChild.kill('SIGTERM');
+      prevChild.kill('SIGTERM');
     } catch {
     }
-    activeGameChild = null;
-    activeGameMeta = null;
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      try {
-        mainWindow.webContents.setBackgroundThrottling(false);
-      } catch {
-      }
-    }
-    unregisterOverlayShortcuts();
-    hideOverlay();
-    broadcast('overlay:toggled', false);
-    broadcast('game:stateChanged', { running: false });
-    return true;
+  } else if (prevMeta) {
+    await terminateMatchingGameProcesses(prevMeta.directory, prevMeta.exePath).catch(() => 0);
   }
-  return false;
+
+  endActiveGameSession(true);
+  return true;
 });
 
 ipcMain.handle('game:activeState', () => ({
-  running: Boolean(activeGameChild),
+  running: isGameSessionActive(),
   game: activeGameMeta,
 }));
 
@@ -855,12 +1012,17 @@ ipcMain.handle('steamgrid:fetch', async (_e, payload) => {
       if (idMatch || steamMatch || (!reqId && titleMatch)) {
         didUpdate = true;
         matchedGameId = g.id;
+        const nextCover = art.coverUrl || g.coverUrl || '';
+        const prevDistinctHero =
+          g.heroUrl && g.heroUrl !== g.coverUrl && g.heroUrl !== nextCover ? g.heroUrl : '';
+        const nextHero =
+          art.heroUrl && art.heroUrl !== nextCover ? art.heroUrl : prevDistinctHero;
         return {
           ...g,
-          coverUrl: art.coverUrl || g.coverUrl || '',
+          coverUrl: nextCover,
           cover: art.coverUrl || g.cover || g.coverUrl || '',
           boxArt: art.coverUrl || g.boxArt || g.coverUrl || '',
-          heroUrl: art.heroUrl || g.heroUrl || '',
+          heroUrl: nextHero,
         };
       }
       return g;
@@ -877,7 +1039,7 @@ ipcMain.handle('steamgrid:fetch', async (_e, payload) => {
       coverUrl: art.coverUrl || '',
       cover: art.coverUrl || '',
       boxArt: art.coverUrl || '',
-      heroUrl: art.heroUrl || '',
+      heroUrl: art.heroUrl && art.heroUrl !== art.coverUrl ? art.heroUrl : '',
     });
   }
 
@@ -1111,6 +1273,8 @@ ipcMain.handle('system:setAutoStart', (_e, enabled) => {
 });
 
 ipcMain.handle('app:quit', () => {
+  discordRpc.shutdown();
+  stopActiveGameMonitor();
   unregisterOverlayShortcuts();
   destroyOverlay();
   closeAuthCallbackServer();
@@ -1180,3 +1344,22 @@ ipcMain.handle('download:reveal', (_e, id) => revealDownload(id));
 ipcMain.handle('updater:getState', () => updater.getUpdaterState());
 ipcMain.handle('updater:check', () => updater.checkForUpdates());
 ipcMain.handle('updater:restartAndInstall', () => updater.restartAndInstall());
+ipcMain.handle('news:fetch', async (_e, payload) => {
+  return fetchGamingNews(payload || {});
+});
+
+ipcMain.handle('discord:getStatus', () => discordRpc.getStatus());
+ipcMain.handle('discord:configure', (_e, payload) => discordRpc.configure(payload || {}));
+ipcMain.handle('discord:setPresence', (_e, payload) => discordRpc.setPresence(payload || {}));
+
+ipcMain.handle('shell:openExternal', async (_e, rawUrl) => {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      await shell.openExternal(parsed.toString());
+      return true;
+    }
+  } catch {
+  }
+  return false;
+});

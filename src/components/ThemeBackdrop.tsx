@@ -34,7 +34,9 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const parallaxRef = useRef<HTMLDivElement | null>(null);
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
-  const { rightStickRef, subscribeRightStick } = useController();
+  const { activeScope, launcherZone, rightStickRef, subscribeRightStick } = useController();
+  const stickCarouselActive =
+    activeScope === 'launcher' && launcherZone === 'carousel';
 
   const isDynamicGameArt = backgroundMode === 'dynamic-game';
   const resolvedHeroUrl = isDynamicGameArt ? dynamicHeroUrl || '' : '';
@@ -51,6 +53,7 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
     resolvedHeroUrl ? 0 : null,
   );
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const failedUrlsRef = useRef<Record<string, boolean>>({});
   const activeUrlRef = useRef<string>(resolvedHeroUrl);
   const requestedUrlRef = useRef<string>(resolvedHeroUrl);
   const activeSlotRef = useRef<0 | 1>(0);
@@ -58,8 +61,11 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    let rafId = 0;
+    let rafId1 = 0;
+    let rafId2 = 0;
+    let settleTimer = 0;
     let cleanupTimer = 0;
+    let activePreload: HTMLImageElement | null = null;
     const seq = ++loadSeqRef.current;
     requestedUrlRef.current = resolvedHeroUrl;
 
@@ -73,7 +79,7 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
           if (!cancelled && loadSeqRef.current === seq) {
             setHeroSlots(['', '']);
           }
-        }, 950);
+        }, 520);
       }
       return () => {
         cancelled = true;
@@ -81,18 +87,23 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
       };
     }
 
-    if (resolvedHeroUrl === activeUrlRef.current && !failedUrls[resolvedHeroUrl]) {
+    if (
+      resolvedHeroUrl === activeUrlRef.current &&
+      !failedUrlsRef.current[resolvedHeroUrl]
+    ) {
       return;
     }
 
-    if (failedUrls[resolvedHeroUrl]) {
+    // Fade previous artwork out first so the new artwork never pops in abruptly on switch
+    setVisibleSlot(null);
+
+    if (failedUrlsRef.current[resolvedHeroUrl]) {
       activeUrlRef.current = '';
-      setVisibleSlot(null);
       cleanupTimer = window.setTimeout(() => {
         if (!cancelled && loadSeqRef.current === seq) {
           setHeroSlots(['', '']);
         }
-      }, 950);
+      }, 520);
       return () => {
         cancelled = true;
         if (cleanupTimer) window.clearTimeout(cleanupTimer);
@@ -100,7 +111,11 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
     }
 
     const commitLoadedUrl = () => {
-      if (cancelled || loadSeqRef.current !== seq || requestedUrlRef.current !== resolvedHeroUrl) {
+      if (
+        cancelled ||
+        loadSeqRef.current !== seq ||
+        requestedUrlRef.current !== resolvedHeroUrl
+      ) {
         return;
       }
       const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
@@ -115,58 +130,94 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
       );
 
-      rafId = window.requestAnimationFrame(() => {
-        if (!cancelled && loadSeqRef.current === seq && activeSlotRef.current === nextSlot) {
-          setVisibleSlot(nextSlot);
+      // Paint two frames at opacity: 0 on a promoted layer before triggering the CSS fade-in
+      rafId1 = window.requestAnimationFrame(() => {
+        if (
+          cancelled ||
+          loadSeqRef.current !== seq ||
+          activeSlotRef.current !== nextSlot
+        ) {
+          return;
         }
+        rafId2 = window.requestAnimationFrame(() => {
+          if (
+            !cancelled &&
+            loadSeqRef.current === seq &&
+            activeSlotRef.current === nextSlot
+          ) {
+            setVisibleSlot(nextSlot);
+          }
+        });
       });
 
       cleanupTimer = window.setTimeout(() => {
-        if (!cancelled && loadSeqRef.current === seq && activeSlotRef.current === nextSlot) {
+        if (
+          !cancelled &&
+          loadSeqRef.current === seq &&
+          activeSlotRef.current === nextSlot
+        ) {
           setHeroSlots((prev) =>
             oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
           );
         }
-      }, 950);
+      }, 650);
     };
 
-    const preload = new Image();
-    preload.referrerPolicy = 'no-referrer';
-    preload.onload = () => {
-      if (typeof preload.decode === 'function') {
-        preload.decode().catch(() => undefined).finally(commitLoadedUrl);
-      } else {
-        commitLoadedUrl();
+    // Deliberate 260ms settle beat when switching games: skips intermediate high-res decodes during rapid scrolling
+    settleTimer = window.setTimeout(() => {
+      if (
+        cancelled ||
+        loadSeqRef.current !== seq ||
+        requestedUrlRef.current !== resolvedHeroUrl
+      ) {
+        return;
       }
-    };
-    preload.onerror = () => {
-      if (cancelled || loadSeqRef.current !== seq) return;
-      setFailedUrls((prev) => ({ ...prev, [resolvedHeroUrl]: true }));
-      if (requestedUrlRef.current === resolvedHeroUrl) {
-        activeUrlRef.current = '';
-        setVisibleSlot(null);
-        cleanupTimer = window.setTimeout(() => {
-          if (!cancelled && loadSeqRef.current === seq) {
-            setHeroSlots(['', '']);
-          }
-        }, 950);
-      }
-    };
-    preload.src = resolvedHeroUrl;
+
+      const preload = new Image();
+      activePreload = preload;
+      preload.referrerPolicy = 'no-referrer';
+      preload.onload = () => {
+        if (cancelled || loadSeqRef.current !== seq) return;
+        if (typeof preload.decode === 'function') {
+          preload.decode().catch(() => undefined).finally(commitLoadedUrl);
+        } else {
+          commitLoadedUrl();
+        }
+      };
+      preload.onerror = () => {
+        if (cancelled || loadSeqRef.current !== seq) return;
+        failedUrlsRef.current[resolvedHeroUrl] = true;
+        setFailedUrls((prev) => ({ ...prev, [resolvedHeroUrl]: true }));
+        if (requestedUrlRef.current === resolvedHeroUrl) {
+          activeUrlRef.current = '';
+          setVisibleSlot(null);
+          cleanupTimer = window.setTimeout(() => {
+            if (!cancelled && loadSeqRef.current === seq) {
+              setHeroSlots(['', '']);
+            }
+          }, 520);
+        }
+      };
+      preload.src = resolvedHeroUrl;
+    }, 260);
 
     return () => {
       cancelled = true;
-      preload.onload = null;
-      preload.onerror = null;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (activePreload) {
+        activePreload.onload = null;
+        activePreload.onerror = null;
+      }
+      if (rafId1) window.cancelAnimationFrame(rafId1);
+      if (rafId2) window.cancelAnimationFrame(rafId2);
+      if (settleTimer) window.clearTimeout(settleTimer);
       if (cleanupTimer) window.clearTimeout(cleanupTimer);
     };
-  }, [failedUrls, isDynamicGameArt, resolvedHeroUrl]);
+  }, [isDynamicGameArt, resolvedHeroUrl]);
 
   useEffect(() => {
     const el = parallaxRef.current;
     if (!el) return;
-    if (!isDynamicGameArt || paused) {
+    if (!isDynamicGameArt || paused || !stickCarouselActive) {
       el.style.transform = 'perspective(1200px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)';
       return;
     }
@@ -236,7 +287,7 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
       unsubscribe();
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [isDynamicGameArt, paused, rightStickRef, subscribeRightStick]);
+  }, [isDynamicGameArt, paused, rightStickRef, stickCarouselActive, subscribeRightStick]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -413,9 +464,13 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
             return (
               <div
                 key={slotIdx}
-                className="aether-hero-layer absolute inset-0 overflow-hidden"
+                className={`aether-hero-layer ${
+                  isVisible ? 'aether-hero-layer--visible' : ''
+                } absolute inset-0 overflow-hidden`}
                 style={{
+                  zIndex: isVisible ? 2 : 1,
                   opacity: isVisible ? 1 : 0,
+                  transform: 'translate3d(0, 0, 0)',
                   transition: paused ? 'none' : undefined,
                 }}
               >
@@ -426,12 +481,16 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
                       src={url}
                       alt=""
                       aria-hidden="true"
+                      decoding="async"
                       referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedUrls((prev) => ({ ...prev, [url]: true }))
-                      }
+                      onError={() => {
+                        failedUrlsRef.current[url] = true;
+                        setFailedUrls((prev) => ({ ...prev, [url]: true }));
+                      }}
                       className={`w-full h-full object-cover ${
-                        paused ? 'aether-hero-kenburns-paused' : 'aether-hero-kenburns'
+                        paused || !isVisible
+                          ? 'aether-hero-kenburns-paused'
+                          : 'aether-hero-kenburns'
                       }`}
                     />
                     <div

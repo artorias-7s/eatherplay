@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
   Camera,
+  Check,
   Expand,
+  Gamepad2,
   Heart,
   Image as ImageIcon,
   KeyRound,
+  Lock,
   MessageSquare,
   Phone,
   Pin,
@@ -17,6 +20,14 @@ import {
   X,
 } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { audioEngine } from '../utils/audioEngine';
+import {
+  GAMERTAG_COOLDOWN_DAYS,
+  formatGamertagUnlockDate,
+  getGamertagCooldownStatus,
+  recordGamertagChangeTimestamp,
+} from '../utils/gamertagCooldown';
+import { AvatarMedia, sanitizeMediaUrl } from './AvatarMedia';
 import {
   ExeGame,
   LauncherSettings,
@@ -156,26 +167,75 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [uploadingMedia, setUploadingMedia] = useState<'avatar' | 'banner' | null>(null);
   const [confirmRemoveFriend, setConfirmRemoveFriend] = useState(false);
   const [removingFriend, setRemovingFriend] = useState(false);
+  const [showAllSteamGames, setShowAllSteamGames] = useState(false);
   const [presenceSnapshot, setPresenceSnapshot] = useState<LivePresenceSnapshot>({
     ready: false,
     map: {},
   });
   const autoSyncedOnOpenRef = useRef(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const rightStickYRef = useRef(0);
 
-  const { layout } = useController();
+  const { layout, subscribeRightStick } = useController();
   const syncing = syncingSteam || localSyncing;
+  const gamertagCooldown = getGamertagCooldownStatus(profile);
+  const gamertagUnlockLabel = formatGamertagUnlockDate(gamertagCooldown.nextAvailableAt);
 
   useEffect(() => {
     if (isOpen && !isViewingFriend) {
       setTab(initialTab);
     }
+    if (!isOpen) {
+      setAvatarLightboxOpen(false);
+      setShowAllSteamGames(false);
+    }
   }, [initialTab, isOpen, isViewingFriend]);
+
+  useEffect(() => {
+    if (!isOpen || !avatarLightboxOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        audioEngine.playBack();
+        setAvatarLightboxOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [avatarLightboxOpen, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || avatarLightboxOpen) {
+      rightStickYRef.current = 0;
+      return;
+    }
+    const unsubscribe = subscribeRightStick((_x, y) => {
+      rightStickYRef.current = y;
+    });
+    let rafId = 0;
+    const step = () => {
+      const y = rightStickYRef.current;
+      const el = scrollContainerRef.current;
+      if (el && Math.abs(y) > 0.08) {
+        el.scrollTop += y * 15;
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      unsubscribe();
+      window.cancelAnimationFrame(rafId);
+      rightStickYRef.current = 0;
+    };
+  }, [avatarLightboxOpen, isOpen, subscribeRightStick]);
 
   const profileTabs = ['overview', 'wishlist', 'trophies'] as const;
   const cycleProfileTab = (dir: -1 | 1) => {
     const idx = profileTabs.indexOf(tab);
     const nextIdx = (idx + dir + profileTabs.length) % profileTabs.length;
+    audioEngine.playNavigate();
     setTab(profileTabs[nextIdx]);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useControllerScopeActions(
@@ -587,50 +647,133 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     }
   };
 
+  const handleSelectAccent = async (hex: string) => {
+    if (profile.accentColor === hex) return;
+    audioEngine.playConfirm();
+    setStatusError(null);
+    const optimistic: UserProfile = { ...profile, accentColor: hex };
+    onUpdateProfile(optimistic);
+    if (profile.isCloudAccount) {
+      try {
+        const cloudUpdated = await updateCloudProfile(profile.id, { accent_color: hex });
+        onUpdateProfile({
+          ...optimistic,
+          ...cloudUpdated,
+          email: optimistic.email || cloudUpdated.email,
+        });
+      } catch (err) {
+        setStatusError(
+          err instanceof Error ? err.message : 'Unable to sync accent color.',
+        );
+      }
+    }
+  };
+
+  const handleSelectProfileEffect = async (effectId: ProfileEffectId) => {
+    const normalized = normalizeProfileEffect(effectId);
+    audioEngine.playConfirm();
+    setEditingEffect(normalized);
+    setStatusError(null);
+    const optimistic: UserProfile = { ...profile, profileEffect: normalized };
+    onUpdateProfile(optimistic);
+    if (profile.isCloudAccount) {
+      try {
+        const cloudUpdated = await updateCloudProfile(profile.id, {
+          profile_effect: normalized,
+        });
+        onUpdateProfile({
+          ...optimistic,
+          ...cloudUpdated,
+          profileEffect: normalized,
+          email: optimistic.email || cloudUpdated.email,
+        });
+      } catch (err) {
+        setStatusError(
+          err instanceof Error ? err.message : 'Unable to sync profile effect.',
+        );
+      }
+    }
+  };
+
   const handleSaveDetails = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingDetails) return;
     setStatusError(null);
     setStatusNotice(null);
 
-    const rawUsername = editingUsername.trim();
-    if (rawUsername.length < 2 || rawUsername.length > 24) {
+    const cooldown = getGamertagCooldownStatus(profile);
+    const previousUsername = profile.username.trim();
+    const candidateRawUsername = cooldown.locked
+      ? previousUsername
+      : editingUsername.trim();
+
+    if (
+      cooldown.locked &&
+      editingUsername.trim().toLowerCase() !== previousUsername.toLowerCase()
+    ) {
+      audioEngine.playError();
+      const unlockText = formatGamertagUnlockDate(cooldown.nextAvailableAt);
+      setStatusError(
+        `Gamertag can only be edited once every ${GAMERTAG_COOLDOWN_DAYS} days. Next change available ${
+          unlockText ? `on ${unlockText}` : `in ${cooldown.remainingDays} day(s)`
+        }.`,
+      );
+      return;
+    }
+
+    if (candidateRawUsername.length < 2 || candidateRawUsername.length > 24) {
+      audioEngine.playError();
       setStatusError('Gamertag must be between 2 and 24 characters.');
       return;
     }
 
-    const usernameCheck = evaluateTextSafety(rawUsername);
+    const usernameCheck = evaluateTextSafety(candidateRawUsername);
     if (!usernameCheck.allowed) {
+      audioEngine.playError();
       setStatusError(usernameCheck.reason || 'Gamertag blocked by safety policy.');
       return;
     }
     const cleanUsername = usernameCheck.sanitizedText.trim();
+    const isUsernameChanging =
+      !cooldown.locked &&
+      cleanUsername.toLowerCase() !== previousUsername.toLowerCase();
 
     const bioCheck = evaluateTextSafety(editingBio);
     if (!bioCheck.allowed) {
+      audioEngine.playError();
       setStatusError(bioCheck.reason || 'Bio blocked by safety policy.');
       return;
     }
 
     const cleanSteamId = editingSteamId.trim();
+    if (cleanSteamId && !/^\d{17}$/.test(cleanSteamId)) {
+      audioEngine.playError();
+      setStatusError(
+        'SteamID64 must be a valid 17-digit number (leave blank if unlinked).',
+      );
+      return;
+    }
     const nextEffect = normalizeProfileEffect(editingEffect);
 
     setSavingDetails(true);
     try {
-      if (
-        profile.isCloudAccount &&
-        cleanUsername.toLowerCase() !== profile.username.trim().toLowerCase()
-      ) {
+      if (profile.isCloudAccount && isUsernameChanging) {
         const avail = await checkUsernameAvailability(cleanUsername, profile.id);
         if (!avail.available) {
+          audioEngine.playError();
           setStatusError(avail.reason || 'That Gamertag is already taken — choose another.');
           return;
         }
       }
 
+      const nextUsernameChangedAt = isUsernameChanging
+        ? recordGamertagChangeTimestamp(profile.id)
+        : profile.usernameChangedAt || cooldown.lastChangedAt || undefined;
+
       const updated: UserProfile = {
         ...profile,
         username: cleanUsername,
+        usernameChangedAt: nextUsernameChangedAt,
         bio: bioCheck.sanitizedText,
         discordUsername: editingDiscord.trim(),
         steamId64: cleanSteamId,
@@ -639,7 +782,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
       if (profile.isCloudAccount) {
         const cloudUpdated = await updateCloudProfile(profile.id, {
-          username: updated.username,
+          ...(isUsernameChanging ? { username: updated.username } : {}),
           bio: updated.bio,
           discord_username: updated.discordUsername,
           steam_id64: updated.steamId64,
@@ -650,14 +793,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           ...updated,
           ...cloudUpdated,
           profileEffect: nextEffect,
+          usernameChangedAt: cloudUpdated.usernameChangedAt || nextUsernameChangedAt,
           email: updated.email || cloudUpdated.email,
         });
       } else {
         onUpdateProfile(updated);
       }
 
-      setStatusNotice('Profile customization saved.');
+      audioEngine.playConfirm();
+      setStatusNotice(
+        isUsernameChanging
+          ? `Profile saved! Your Gamertag is locked for the next ${GAMERTAG_COOLDOWN_DAYS} days.`
+          : 'Profile customization saved.',
+      );
     } catch (err) {
+      audioEngine.playError();
       setStatusError(err instanceof Error ? err.message : 'Unable to save profile.');
     } finally {
       setSavingDetails(false);
@@ -761,36 +911,50 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         }
       : null);
 
+  const totalUnlockedCount = effectiveTrophyTotals?.unlockedCount ?? 0;
+  const hasUnsavedDetails =
+    (!gamertagCooldown.locked &&
+      editingUsername.trim() !== profile.username.trim()) ||
+    editingBio !== profile.bio ||
+    editingDiscord.trim() !== profile.discordUsername.trim() ||
+    editingSteamId.trim() !== (profile.steamId64 || settings.steamId64 || '').trim() ||
+    editingEffect !== normalizeProfileEffect(profile.profileEffect);
+
   return (
     <div
       data-controller-scope="profile-page"
       data-scope-id={`profile-${tab}-${isViewingFriend ? 'friend' : 'self'}`}
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 backdrop-blur-md p-4 pb-16 md:p-6 md:pb-16"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-[#05070C]/80 backdrop-blur-md p-4 pb-16 md:p-6 md:pb-16"
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-page-title"
     >
-      <div className="w-full max-w-4xl max-h-[86vh] rounded-2xl bg-[#0B0F18]/95 border border-white/15 shadow-2xl overflow-hidden flex flex-col">
-        <div className="relative h-40 bg-gradient-to-r from-[#0F172A] to-[#1E293B] overflow-hidden shrink-0">
+      <div
+        data-controller-ignore={avatarLightboxOpen ? 'true' : undefined}
+        className="w-full max-w-5xl max-h-[88vh] rounded-2xl bg-[#101622] border border-white/[0.09] shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col"
+      >
+        {/* Top Cover Banner */}
+        <div className="relative h-32 sm:h-40 bg-[#151D2E] overflow-hidden shrink-0">
           {displayProfile.bannerUrl && (
             <img
               src={displayProfile.bannerUrl}
               alt="Profile cover"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover opacity-70 pointer-events-none"
+              className="w-full h-full object-cover opacity-80 pointer-events-none"
             />
           )}
           <div
             className="absolute inset-0 pointer-events-none"
             style={{
-              background: `linear-gradient(180deg, transparent 10%, #0B0F18 100%), radial-gradient(circle at 18% 40%, ${displayProfile.accentColor}40, transparent 60%)`,
+              background: `linear-gradient(180deg, rgba(16,22,34,0.12) 0%, rgba(16,22,34,0.58) 65%, #101622 100%), radial-gradient(circle at 16% 35%, ${displayProfile.accentColor}36, transparent 58%)`,
             }}
           />
 
-          <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
+          <div className="absolute top-4 right-5 z-20 flex items-center gap-2.5">
             {isViewingFriend ? (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-black/60 border border-white/15 text-[11px] font-medium text-sky-200">
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0B101B]/75 backdrop-blur-sm border border-white/10 text-xs font-medium text-slate-200">
                 <span
+                  aria-hidden="true"
                   className={`w-2 h-2 rounded-full ${
                     displayProfile.status === 'in_game'
                       ? 'bg-sky-400'
@@ -803,19 +967,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   {displayProfile.status === 'in_game' && displayProfile.currentGame
                     ? `Playing ${displayProfile.currentGame}`
                     : displayProfile.status === 'online'
-                      ? 'Online Friend'
-                      : 'Disconnected / Offline'}
+                      ? 'Online'
+                      : 'Offline'}
                 </span>
-              </span>
+              </div>
             ) : (
               <button
                 type="button"
                 data-focusable="true"
                 disabled={uploadingMedia !== null}
                 onClick={handlePickBanner}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-black/60 hover:bg-black/80 disabled:opacity-50 border border-white/15 text-xs text-white"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0B101B]/75 hover:bg-[#0B101B]/95 backdrop-blur-sm disabled:opacity-50 border border-white/12 text-xs font-medium text-slate-100 whitespace-nowrap shrink-0 transition-colors"
               >
-                <ImageIcon className="w-3.5 h-3.5" />
+                <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
                 <span>
                   {uploadingMedia === 'banner' ? 'Uploading...' : 'Change Banner'}
                 </span>
@@ -826,62 +990,50 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               data-focusable="true"
               onClick={onClose}
               aria-label="Close profile page"
-              className="p-2 rounded-xl bg-black/60 hover:bg-black/80 border border-white/15 text-slate-200 hover:text-white"
+              className="p-2 rounded-lg bg-[#0B101B]/75 hover:bg-[#0B101B]/95 backdrop-blur-sm border border-white/12 text-slate-300 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
 
-          <div className="absolute bottom-4 left-6 right-6 z-20 flex items-end justify-between gap-4">
-            <div className="flex items-end gap-4 min-w-0">
+        {/* Identity Strip */}
+        <div className="relative z-10 px-6 sm:px-8 pb-5 -mt-10 border-b border-white/[0.07] shrink-0">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="flex items-end gap-4 sm:gap-5 min-w-0">
               <div className="relative shrink-0">
                 <ProfileEffectFrame
                   effect={isViewingFriend ? displayProfile.profileEffect : editingEffect}
                   paused={gameRunning}
-                  className="w-20 h-20"
+                  className="w-20 h-20 sm:w-24 sm:h-24"
                 >
                   {isViewingFriend ? (
                     <button
                       type="button"
                       data-focusable="true"
-                      disabled={!displayProfile.avatarUrl}
+                      disabled={!sanitizeMediaUrl(displayProfile.avatarUrl)}
                       onClick={() => {
-                        if (displayProfile.avatarUrl) setAvatarLightboxOpen(true);
+                        if (sanitizeMediaUrl(displayProfile.avatarUrl)) {
+                          setAvatarLightboxOpen(true);
+                        }
                       }}
                       title={
-                        displayProfile.avatarUrl
+                        sanitizeMediaUrl(displayProfile.avatarUrl)
                           ? 'Expand full uncropped avatar'
                           : displayProfile.username
                       }
-                      className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-white/25 bg-[#06080D] shrink-0 group cursor-pointer disabled:cursor-default"
+                      className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ring-4 ring-[#101622] border border-white/20 bg-[#0B101B] shrink-0 group cursor-pointer disabled:cursor-default"
                     >
-                      {displayProfile.avatarUrl ? (
-                        displayProfile.avatarIsVideo ? (
-                          <video
-                            src={displayProfile.avatarUrl}
-                            autoPlay={!gameRunning}
-                            loop
-                            muted
-                            playsInline
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <img
-                            src={displayProfile.avatarUrl}
-                            alt={displayProfile.username}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        )
-                      ) : (
-                        <div
-                          className="w-full h-full flex items-center justify-center font-display text-2xl font-bold text-white"
-                          style={{ backgroundColor: `${displayProfile.accentColor}38` }}
-                        >
-                          {displayProfile.username.slice(0, 1).toUpperCase()}
-                        </div>
-                      )}
-                      {displayProfile.avatarUrl && (
+                      <AvatarMedia
+                        src={displayProfile.avatarUrl}
+                        isVideo={displayProfile.avatarIsVideo}
+                        alt={displayProfile.username}
+                        fallbackText={displayProfile.username}
+                        accentColor={displayProfile.accentColor}
+                        paused={gameRunning}
+                        fallbackClassName="w-full h-full flex items-center justify-center font-display text-2xl sm:text-3xl font-bold text-white"
+                      />
+                      {sanitizeMediaUrl(displayProfile.avatarUrl) && (
                         <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                           <Expand className="w-5 h-5 text-white" />
                         </span>
@@ -894,34 +1046,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       disabled={uploadingMedia !== null}
                       onClick={handlePickAvatar}
                       title="Change static or animated avatar"
-                      className="relative w-20 h-20 rounded-full overflow-hidden border-2 border-white/25 bg-[#06080D] shrink-0 group disabled:opacity-60"
+                      className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ring-4 ring-[#101622] border border-white/20 bg-[#0B101B] shrink-0 group disabled:opacity-60"
                     >
-                      {displayProfile.avatarUrl ? (
-                        displayProfile.avatarIsVideo ? (
-                          <video
-                            src={displayProfile.avatarUrl}
-                            autoPlay={!gameRunning}
-                            loop
-                            muted
-                            playsInline
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <img
-                            src={displayProfile.avatarUrl}
-                            alt={displayProfile.username}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        )
-                      ) : (
-                        <div
-                          className="w-full h-full flex items-center justify-center font-display text-2xl font-bold text-white"
-                          style={{ backgroundColor: `${displayProfile.accentColor}38` }}
-                        >
-                          {displayProfile.username.slice(0, 1).toUpperCase()}
-                        </div>
-                      )}
+                      <AvatarMedia
+                        src={displayProfile.avatarUrl}
+                        isVideo={displayProfile.avatarIsVideo}
+                        alt={displayProfile.username}
+                        fallbackText={displayProfile.username}
+                        accentColor={displayProfile.accentColor}
+                        paused={gameRunning}
+                        fallbackClassName="w-full h-full flex items-center justify-center font-display text-2xl sm:text-3xl font-bold text-white"
+                      />
                       <span className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                         <Camera className="w-5 h-5 text-white" />
                       </span>
@@ -935,22 +1070,22 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     onClick={() => setAvatarLightboxOpen(true)}
                     title="View full uncropped avatar"
                     aria-label="View full uncropped avatar"
-                    className="absolute -bottom-1 -right-1 z-20 w-6 h-6 rounded-full bg-[#0B0F18] hover:bg-white/20 border border-white/25 text-white flex items-center justify-center shadow-lg"
+                    className="absolute bottom-0 right-0 z-20 w-7 h-7 rounded-full bg-[#182133] hover:bg-[#23304A] border border-white/20 text-slate-100 flex items-center justify-center shadow-lg transition-colors"
                   >
-                    <Expand className="w-3 h-3" />
+                    <Expand className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>
 
-              <div className="pb-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="pt-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <h2
                     id="profile-page-title"
-                    className="font-display text-2xl font-semibold text-white truncate"
+                    className="font-display text-2xl sm:text-[1.75rem] font-semibold tracking-tight text-slate-50 truncate [text-wrap:balance]"
                   >
                     {displayProfile.username}
                   </h2>
-                  <span className="font-mono text-sm text-slate-300">
+                  <span className="font-mono text-sm text-slate-400 tabular-nums">
                     {displayProfile.tagCode}
                   </span>
                   <SteamStatusBadge
@@ -985,27 +1120,41 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     }
                   />
                 </div>
-                <p className="text-xs text-slate-300 mt-1 truncate">
-                  {displayProfile.discordUsername
-                    ? `Discord: ${displayProfile.discordUsername} · `
-                    : ''}
-                  {displayGames.length}{' '}
-                  {displayGames.length === 1 ? 'Showcased Title' : 'Showcased Titles'}
-                  {displaySteamSync?.linked
-                    ? ` · ${displaySteamSync.ownedGames.length} Steam Games`
-                    : ''}
-                </p>
+                <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] text-slate-400 mt-1.5 tabular-nums">
+                  {displayProfile.discordUsername && (
+                    <>
+                      <span>Discord: {displayProfile.discordUsername}</span>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                    </>
+                  )}
+                  <span>
+                    {displayGames.length}{' '}
+                    {displayGames.length === 1 ? 'Showcased Title' : 'Showcased Titles'}
+                  </span>
+                  {displaySteamSync?.linked && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span>{displaySteamSync.ownedGames.length} Steam Games</span>
+                    </>
+                  )}
+                  {totalUnlockedCount > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span>{totalUnlockedCount} Trophies</span>
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
             {isViewingFriend ? (
-              <div className="shrink-0 flex items-center gap-2">
+              <div className="shrink-0 flex items-center gap-2.5">
                 {onSendMessageToFriend && (
                   <button
                     type="button"
                     data-focusable="true"
                     onClick={() => onSendMessageToFriend(displayProfile)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-lg transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] shadow-sm whitespace-nowrap shrink-0 transition-colors"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
                     <span>Message</span>
@@ -1016,7 +1165,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     type="button"
                     data-focusable="true"
                     onClick={() => onStartVoiceCall(displayProfile)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-xs font-semibold text-emerald-100 shadow-lg transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-100 whitespace-nowrap shrink-0 transition-colors"
                   >
                     <Phone className="w-3.5 h-3.5" />
                     <span>Voice Call</span>
@@ -1030,7 +1179,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 data-controller-focusable="true"
                 disabled={syncing}
                 onClick={() => runFullSteamSync(false)}
-                className="shrink-0 relative z-20 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/45 text-xs font-semibold text-sky-100 shadow-lg cursor-pointer transition-colors"
+                className="shrink-0 relative z-20 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 border border-sky-400/35 text-xs font-semibold text-sky-100 cursor-pointer whitespace-nowrap transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span>
@@ -1041,18 +1190,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-2 px-4 pt-2 pb-0 border-b border-white/10 bg-[#080B12] shrink-0">
+        {/* Navigation Tabs */}
+        <div className="flex items-center justify-between gap-3 px-6 sm:px-8 bg-[#0D131E] border-b border-white/[0.07] shrink-0">
           <button
             type="button"
+            tabIndex={-1}
+            data-controller-ignore="true"
             onClick={() => cycleProfileTab(-1)}
             aria-label="Previous Profile Tab"
             title="Previous Tab (L1 / LB)"
-            className="shrink-0 mb-2 p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 transition-colors"
+            className="shrink-0 p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-colors"
           >
             <ControllerGlyph button="lb" layout={layout} />
           </button>
 
-          <div className="flex items-center justify-center gap-2 flex-1">
+          <nav className="flex items-center justify-center gap-2 sm:gap-4 flex-1 overflow-x-auto">
             {(
               [
                 { id: 'overview', label: 'Aether Account & Owned Games' },
@@ -1064,47 +1216,69 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     : 'Steam Trophies',
                 },
               ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                data-focusable="true"
-                data-controller-default={t.id === tab ? 'true' : undefined}
-                onClick={() => setTab(t.id)}
-                className={`px-4 py-2.5 text-xs font-medium border-b-2 transition-colors ${
-                  tab === t.id
-                    ? 'border-white text-white'
-                    : 'border-transparent text-slate-400 hover:text-white'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+            ).map((t) => {
+              const active = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-focusable="true"
+                  data-controller-default={active ? 'true' : undefined}
+                  onClick={() => {
+                    if (tab !== t.id) {
+                      audioEngine.playNavigate();
+                      setTab(t.id);
+                      scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                    }
+                  }}
+                  className={`relative px-3.5 py-3 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    active
+                      ? 'text-slate-50'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-2 bottom-0 h-[2px] rounded-full"
+                      style={{ backgroundColor: displayProfile.accentColor || '#FFFFFF' }}
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
           <button
             type="button"
+            tabIndex={-1}
+            data-controller-ignore="true"
             onClick={() => cycleProfileTab(1)}
             aria-label="Next Profile Tab"
             title="Next Tab (R1 / RB)"
-            className="shrink-0 mb-2 p-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 transition-colors"
+            className="shrink-0 p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-colors"
           >
             <ControllerGlyph button="rb" layout={layout} />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto launcher-scroll p-6 space-y-6">
+        {/* Scrollable Content */}
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 overflow-y-auto launcher-scroll p-6 sm:p-8 space-y-6"
+        >
           {statusError && (
-            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 text-xs text-rose-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 py-3 rounded-xl bg-rose-500/10 border border-rose-400/25 text-[13px] text-rose-200 flex flex-wrap items-center justify-between gap-3">
               <span>{statusError}</span>
               {!isSteamLinked && (
                 <button
                   type="button"
                   data-focusable="true"
                   onClick={onOpenSteamSettings}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
-                  <KeyRound className="w-3 h-3" />
+                  <KeyRound className="w-3.5 h-3.5" />
                   <span>Open API Vault</span>
                 </button>
               )}
@@ -1112,64 +1286,65 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
 
           {statusNotice && (
-            <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-xs text-emerald-200">
+            <div className="px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-400/25 text-[13px] text-emerald-200">
               {statusNotice}
             </div>
           )}
 
           {tab === 'overview' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              {/* Left Column: Customization (self) or Info/Actions (friend) */}
               {isViewingFriend ? (
-                <div className="lg:col-span-5 space-y-4">
-                  <div className="p-4 rounded-2xl bg-[#06080D] border border-white/10 space-y-3">
+                <div className="lg:col-span-5 space-y-6">
+                  <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                        Aether Bio
-                      </span>
+                      <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
+                        About
+                      </h3>
                       <span
-                        className="w-3 h-3 rounded-full border border-white/30"
+                        className="w-3 h-3 rounded-full border border-white/25"
                         style={{ backgroundColor: displayProfile.accentColor }}
                         title="Profile accent"
                       />
                     </div>
-                    <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    <p className="text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap">
                       {displayProfile.bio?.trim() ||
                         `${displayProfile.username} hasn't written a bio yet.`}
                     </p>
-                  </div>
+                  </section>
 
-                  <div className="p-4 rounded-2xl bg-[#06080D] border border-white/10 space-y-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-3">
+                  <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] divide-y divide-white/[0.06] text-[13px]">
+                    <div className="pb-3 flex items-center justify-between gap-3">
                       <span className="text-slate-400">Aether ID</span>
-                      <span className="font-mono text-white">
+                      <span className="font-mono text-slate-100 tabular-nums">
                         {displayProfile.username} {displayProfile.tagCode}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="py-3 flex items-center justify-between gap-3">
                       <span className="text-slate-400">Discord</span>
                       <span className="font-mono text-slate-200">
                         {displayProfile.discordUsername || 'Not linked'}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="pt-3 flex items-center justify-between gap-3">
                       <span className="text-slate-400">SteamID64</span>
-                      <span className="font-mono text-slate-200">
+                      <span className="font-mono text-slate-200 tabular-nums">
                         {displayProfile.steamId64 || 'Not linked'}
                       </span>
                     </div>
-                  </div>
+                  </section>
 
-                  <div className="p-4 rounded-2xl bg-[#06080D] border border-white/10 space-y-2.5">
-                    <span className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] space-y-3">
+                    <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
                       Quick Actions
-                    </span>
-                    <div className="flex flex-wrap gap-2">
+                    </h3>
+                    <div className="flex flex-wrap gap-2.5">
                       {onSendMessageToFriend && (
                         <button
                           type="button"
                           data-focusable="true"
                           onClick={() => onSendMessageToFriend(displayProfile)}
-                          className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
+                          className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] whitespace-nowrap transition-colors"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
                           <span>Send Message</span>
@@ -1180,7 +1355,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           type="button"
                           data-focusable="true"
                           onClick={() => onStartVoiceCall(displayProfile)}
-                          className="flex-1 min-w-[120px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-xs font-semibold text-emerald-100 transition-colors"
+                          className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-100 whitespace-nowrap transition-colors"
                         >
                           <Phone className="w-3.5 h-3.5" />
                           <span>Start Voice Call</span>
@@ -1193,23 +1368,23 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         type="button"
                         data-focusable="true"
                         onClick={() => setConfirmRemoveFriend(true)}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25 text-xs font-medium text-rose-200 transition-colors"
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-400/20 text-xs font-medium text-rose-200 transition-colors"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
                         <span>Remove Friend</span>
                       </button>
                     ) : (
-                      <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-between gap-2 text-xs">
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 flex items-center justify-between gap-2 text-xs">
                         <span className="text-rose-100">
                           Remove {displayProfile.username}?
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             data-focusable="true"
                             disabled={removingFriend}
                             onClick={handleConfirmRemoveFriend}
-                            className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white font-semibold"
+                            className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white font-semibold"
                           >
                             {removingFriend ? 'Removing...' : 'Confirm'}
                           </button>
@@ -1217,134 +1392,212 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             type="button"
                             data-focusable="true"
                             onClick={() => setConfirmRemoveFriend(false)}
-                            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200"
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200"
                           >
                             Cancel
                           </button>
                         </div>
                       </div>
                     )}
-                  </div>
+                  </section>
                 </div>
               ) : (
-                <form onSubmit={handleSaveDetails} className="lg:col-span-5 space-y-4">
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="prof-gamertag" className="block text-xs text-slate-300">
-                        Gamertag
-                      </label>
-                      <span className="font-mono text-[11px] text-slate-400">
-                        {profile.tagCode}
+                <form
+                  onSubmit={handleSaveDetails}
+                  className="lg:col-span-5 p-5 sm:p-6 rounded-xl bg-white/[0.025] border border-white/[0.07] space-y-5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
+                      Profile Details
+                    </h3>
+                    {hasUnsavedDetails && (
+                      <span className="text-[11px] font-medium text-amber-300">
+                        Unsaved changes
                       </span>
-                    </div>
-                    <input
-                      id="prof-gamertag"
-                      type="text"
-                      minLength={2}
-                      maxLength={24}
-                      value={editingUsername}
-                      onChange={(e) => setEditingUsername(e.target.value)}
-                      placeholder="Enter your Gamertag..."
-                      className="w-full bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
-                    />
+                    )}
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label htmlFor="prof-bio" className="block text-xs text-slate-300">
-                      Bio / Status
-                    </label>
-                    <textarea
-                      id="prof-bio"
-                      rows={3}
-                      maxLength={160}
-                      value={editingBio}
-                      onChange={(e) => setEditingBio(e.target.value)}
-                      placeholder="Share your status or favorite co-op genres..."
-                      className="w-full bg-[#06080D] border border-white/10 rounded-xl p-3 text-xs text-white placeholder:text-slate-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="prof-discord" className="block text-xs text-slate-300">
-                      Linked Discord Username
-                    </label>
-                    <input
-                      id="prof-discord"
-                      type="text"
-                      maxLength={32}
-                      value={editingDiscord}
-                      onChange={(e) => setEditingDiscord(e.target.value)}
-                      placeholder="@username"
-                      className="w-full bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-500"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="prof-steamid" className="block text-xs text-slate-300">
-                      SteamID64 (For Wishlist &amp; Trophies)
-                    </label>
-                    <input
-                      id="prof-steamid"
-                      type="text"
-                      maxLength={24}
-                      value={editingSteamId}
-                      onChange={(e) => setEditingSteamId(e.target.value)}
-                      placeholder="76561198000000000"
-                      className="w-full bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-500"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <span className="block text-xs text-slate-300">Profile Accent</span>
-                    <div className="flex items-center gap-2">
-                      {ACCENT_OPTIONS.map((hex) => (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => onUpdateProfile({ ...profile, accentColor: hex })}
-                          aria-label={`Accent color ${hex}`}
-                          className={`w-7 h-7 rounded-full border-2 transition-transform ${
-                            profile.accentColor === hex
-                              ? 'border-white scale-110'
-                              : 'border-transparent opacity-70 hover:opacity-100'
-                          }`}
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="space-y-2">
-                    <span className="block text-xs text-slate-300">Profile Effect</span>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      {PROFILE_EFFECT_OPTIONS.map((opt) => {
-                        const active = editingEffect === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            data-focusable="true"
-                            onClick={() => {
-                              setEditingEffect(opt.id);
-                              onUpdateProfile({ ...profile, profileEffect: opt.id });
-                            }}
-                            className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left transition-colors ${
-                              active
-                                ? 'bg-white/15 border-white/50 text-white'
-                                : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/25 hover:text-white'
-                            }`}
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="w-4 h-4 rounded-full shrink-0 border border-white/25"
-                              style={{ background: opt.swatch }}
-                            />
-                            <span className="text-[11px] font-medium truncate">
-                              {opt.label}
+                  <div className="space-y-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="prof-gamertag"
+                          className="block text-xs font-medium text-slate-300"
+                        >
+                          Gamertag
+                        </label>
+                        <span className="font-mono text-xs text-slate-400 tabular-nums">
+                          {profile.tagCode}
+                        </span>
+                      </div>
+                      <input
+                        id="prof-gamertag"
+                        type="text"
+                        minLength={2}
+                        maxLength={24}
+                        disabled={gamertagCooldown.locked}
+                        value={gamertagCooldown.locked ? profile.username : editingUsername}
+                        onChange={(e) => {
+                          if (!gamertagCooldown.locked) {
+                            setEditingUsername(e.target.value);
+                          }
+                        }}
+                        aria-describedby="prof-gamertag-cooldown"
+                        placeholder="Enter your Gamertag..."
+                        className={`w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-3.5 py-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 transition-colors ${
+                          gamertagCooldown.locked ? 'opacity-65 cursor-not-allowed' : ''
+                        }`}
+                      />
+                      <p
+                        id="prof-gamertag-cooldown"
+                        className={`flex items-center gap-1.5 text-[11px] leading-snug ${
+                          gamertagCooldown.locked ? 'text-amber-300/90' : 'text-slate-400'
+                        }`}
+                      >
+                        {gamertagCooldown.locked ? (
+                          <>
+                            <Lock className="w-3 h-3 shrink-0" />
+                            <span>
+                              Editable once per {GAMERTAG_COOLDOWN_DAYS} days · Next change{' '}
+                              {gamertagUnlockLabel
+                                ? `on ${gamertagUnlockLabel}`
+                                : `in ${gamertagCooldown.remainingDays} day(s)`}
                             </span>
-                          </button>
-                        );
-                      })}
+                          </>
+                        ) : (
+                          <span>
+                            You can change your Gamertag once every {GAMERTAG_COOLDOWN_DAYS} days.
+                          </span>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="prof-bio"
+                          className="block text-xs font-medium text-slate-300"
+                        >
+                          Bio / Status
+                        </label>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          {editingBio.length}/160
+                        </span>
+                      </div>
+                      <textarea
+                        id="prof-bio"
+                        rows={3}
+                        maxLength={160}
+                        value={editingBio}
+                        onChange={(e) => setEditingBio(e.target.value)}
+                        placeholder="Share your status or favorite co-op genres..."
+                        className="w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl p-3.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 resize-none transition-colors"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-white/[0.06] space-y-4">
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="prof-discord"
+                        className="block text-xs font-medium text-slate-300"
+                      >
+                        Linked Discord Username
+                      </label>
+                      <input
+                        id="prof-discord"
+                        type="text"
+                        maxLength={32}
+                        value={editingDiscord}
+                        onChange={(e) => setEditingDiscord(e.target.value)}
+                        placeholder="@username"
+                        className="w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-3.5 py-2.5 text-[13px] font-mono text-slate-100 placeholder:text-slate-500 transition-colors"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="prof-steamid"
+                        className="block text-xs font-medium text-slate-300"
+                      >
+                        SteamID64 (For Wishlist &amp; Trophies)
+                      </label>
+                      <input
+                        id="prof-steamid"
+                        type="text"
+                        maxLength={24}
+                        value={editingSteamId}
+                        onChange={(e) => setEditingSteamId(e.target.value)}
+                        placeholder="76561198000000000"
+                        className="w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-3.5 py-2.5 text-[13px] font-mono tabular-nums text-slate-100 placeholder:text-slate-500 transition-colors"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-white/[0.06] space-y-4">
+                    <div className="space-y-2.5">
+                      <span className="block text-xs font-medium text-slate-300">
+                        Profile Accent
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {ACCENT_OPTIONS.map((hex) => {
+                          const selected = profile.accentColor === hex;
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              data-focusable="true"
+                              onClick={() => void handleSelectAccent(hex)}
+                              aria-label={`Accent color ${hex}`}
+                              aria-pressed={selected}
+                              className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform ${
+                                selected
+                                  ? 'ring-2 ring-white ring-offset-2 ring-offset-[#101622] scale-105'
+                                  : 'opacity-75 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: hex }}
+                            >
+                              {selected && (
+                                <Check className="w-3.5 h-3.5 text-[#0B101B] stroke-[2.75]" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <span className="block text-xs font-medium text-slate-300">
+                        Profile Effect
+                      </span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {PROFILE_EFFECT_OPTIONS.map((opt) => {
+                          const active = editingEffect === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              data-focusable="true"
+                              aria-pressed={active}
+                              onClick={() => void handleSelectProfileEffect(opt.id)}
+                              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                                active
+                                  ? 'bg-white/[0.1] border-white/40 text-white'
+                                  : 'bg-[#0B101B]/75 border-white/[0.08] text-slate-300 hover:border-white/20 hover:text-white'
+                              }`}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="w-4 h-4 rounded-full shrink-0 border border-white/25"
+                                style={{ background: opt.swatch }}
+                              />
+                              <span className="text-xs font-medium truncate">
+                                {opt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 
@@ -1352,56 +1605,72 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     type="submit"
                     data-focusable="true"
                     disabled={savingDetails}
-                    className="w-full py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-xs font-semibold text-[#06080D]"
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-white disabled:opacity-60 text-[13px] font-semibold text-[#0B101B] transition-colors"
                   >
                     {savingDetails ? 'Saving Customization...' : 'Save Profile Customization'}
                   </button>
                 </form>
               )}
 
-              <div className="lg:col-span-7 space-y-4">
-                <div className="space-y-3">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    {isViewingFriend
-                      ? `${displayProfile.username}'s Showcased Games`
-                      : 'Owned Games Showcase (Pin Favorites to Top)'}
-                  </h3>
+              {/* Right Column: Showcased Games & Synced Steam Library */}
+              <div className="lg:col-span-7 space-y-6">
+                <section className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-100">
+                      {isViewingFriend
+                        ? `${displayProfile.username}'s Showcased Games`
+                        : 'Owned Games Showcase'}
+                    </h3>
+                    {!isViewingFriend && sortedGames.length > 0 && (
+                      <span className="text-xs text-slate-400">
+                        Pin favorites to the top
+                      </span>
+                    )}
+                  </div>
+
                   {sortedGames.length === 0 ? (
-                    <p className="p-6 rounded-xl bg-[#06080D] border border-dashed border-white/10 text-xs text-slate-400 text-center">
-                      {loadingFriend
-                        ? 'Loading showcased games...'
-                        : isViewingFriend
-                          ? `${displayProfile.username} hasn't showcased any PC games yet.`
-                          : 'No .exe games added yet. Click "+ Add Game" on the main dashboard to populate your showcase.'}
-                    </p>
+                    <div className="p-8 rounded-xl bg-white/[0.02] border border-dashed border-white/[0.1] text-center space-y-2">
+                      <Gamepad2 className="w-6 h-6 mx-auto text-slate-500" />
+                      <p className="text-[13px] text-slate-400 leading-relaxed">
+                        {loadingFriend
+                          ? 'Loading showcased games...'
+                          : isViewingFriend
+                            ? `${displayProfile.username} hasn't showcased any PC games yet.`
+                            : 'No .exe games added yet. Click "+ Add Game" on the main dashboard to populate your showcase.'}
+                      </p>
+                    </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="rounded-xl bg-white/[0.025] border border-white/[0.07] divide-y divide-white/[0.06] overflow-hidden">
                       {sortedGames.map((g) => (
                         <div
                           key={g.id}
-                          className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#06080D] border border-white/10"
+                          className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-white/[0.025] transition-colors"
                         >
-                          <div className="flex items-center gap-3 min-w-0">
-                            {g.coverUrl && (
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            {g.coverUrl ? (
                               <img
                                 src={g.coverUrl}
                                 alt={g.title}
                                 referrerPolicy="no-referrer"
-                                className="w-8 h-11 rounded object-cover shrink-0 bg-slate-900"
+                                className="w-9 h-12 rounded-md object-cover shrink-0 bg-[#0B101B]"
                               />
+                            ) : (
+                              <div className="w-9 h-12 rounded-md bg-[#0B101B] border border-white/[0.08] flex items-center justify-center shrink-0">
+                                <Gamepad2 className="w-4 h-4 text-slate-500" />
+                              </div>
                             )}
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold text-white truncate">
+                              <p className="text-[13px] font-medium text-slate-100 truncate">
                                 {g.title}
                               </p>
-                              <p className="text-[11px] text-slate-400 tabular-nums">
+                              <p className="text-xs text-slate-400 tabular-nums mt-0.5">
                                 {g.playtimeHours.toFixed(1)} hrs played
                               </p>
                             </div>
                           </div>
                           {isViewingFriend ? (
                             g.pinned && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-amber-500/15 border border-amber-400/30 text-amber-200">
+                              <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-300 shrink-0">
                                 <Pin className="w-3 h-3" />
                                 <span>Pinned</span>
                               </span>
@@ -1409,11 +1678,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           ) : (
                             <button
                               type="button"
-                              onClick={() => onTogglePinGame(g.id)}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                              data-focusable="true"
+                              onClick={() => {
+                                audioEngine.playConfirm();
+                                onTogglePinGame(g.id);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition-colors ${
                                 g.pinned
-                                  ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                                  ? 'bg-amber-400/15 border-amber-400/35 text-amber-200'
+                                  : 'bg-white/[0.04] border-white/[0.09] text-slate-300 hover:text-white hover:bg-white/[0.08]'
                               }`}
                             >
                               <Pin className="w-3 h-3" />
@@ -1424,66 +1697,94 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       ))}
                     </div>
                   )}
-                </div>
+                </section>
 
                 {displaySteamSync?.linked && displaySteamSync.ownedGames.length > 0 && (
-                  <div className="space-y-2.5 pt-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                  <section className="space-y-3 pt-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-sky-200">
                         Synced Steam Account ({displaySteamSync.ownedGames.length} Games)
                       </h3>
-                      <span className="text-[11px] text-slate-400">
-                        {displaySteamSync.personaName}
-                      </span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-xs text-slate-400">
+                          {displaySteamSync.personaName}
+                        </span>
+                        {displaySteamSync.ownedGames.length > 6 && (
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            onClick={() => setShowAllSteamGames((prev) => !prev)}
+                            className="text-xs font-medium text-sky-300 hover:text-sky-200 whitespace-nowrap transition-colors"
+                          >
+                            {showAllSteamGames
+                              ? 'Show Fewer'
+                              : `Show All (${displaySteamSync.ownedGames.length})`}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {displaySteamSync.ownedGames.slice(0, 6).map((sg) => (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {(showAllSteamGames
+                        ? displaySteamSync.ownedGames
+                        : displaySteamSync.ownedGames.slice(0, 6)
+                      ).map((sg) => (
                         <div
                           key={sg.appId}
-                          className="flex items-center gap-2.5 p-2.5 rounded-xl bg-[#06080D] border border-white/10"
+                          className="flex items-center gap-3 p-3 rounded-xl bg-white/[0.025] border border-white/[0.07]"
                         >
-                          <img
-                            src={sg.coverUrl}
-                            alt={sg.name}
-                            referrerPolicy="no-referrer"
-                            className="w-8 h-11 rounded object-cover shrink-0 bg-slate-900"
-                          />
+                          {sg.coverUrl ? (
+                            <img
+                              src={sg.coverUrl}
+                              alt={sg.name}
+                              referrerPolicy="no-referrer"
+                              className="w-9 h-12 rounded-md object-cover shrink-0 bg-[#0B101B]"
+                            />
+                          ) : (
+                            <div className="w-9 h-12 rounded-md bg-[#0B101B] border border-white/[0.08] flex items-center justify-center shrink-0">
+                              <Gamepad2 className="w-4 h-4 text-slate-500" />
+                            </div>
+                          )}
                           <div className="min-w-0">
-                            <p className="text-xs font-medium text-white truncate">
+                            <p className="text-[13px] font-medium text-slate-100 truncate">
                               {sg.name}
                             </p>
-                            <p className="text-[11px] text-slate-400 tabular-nums">
+                            <p className="text-xs text-slate-400 tabular-nums mt-0.5">
                               {sg.playtimeHours.toFixed(1)} hrs
                             </p>
                           </div>
                         </div>
                       ))}
                     </div>
-                  </div>
+                  </section>
                 )}
               </div>
             </div>
           )}
 
           {tab === 'wishlist' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               {!isViewingFriend && (
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <form
                     onSubmit={handleAddManualWishlist}
-                    className="flex items-center gap-2 flex-1 min-w-[240px]"
+                    className="flex items-center gap-2.5 flex-1 min-w-[260px]"
                   >
+                    <label htmlFor="prof-wishlist-input" className="sr-only">
+                      Add game title to wishlist
+                    </label>
                     <input
+                      id="prof-wishlist-input"
                       type="text"
+                      aria-label="Add game title to wishlist"
                       value={wishlistInput}
                       onChange={(e) => setWishlistInput(e.target.value)}
                       placeholder="Add game title to wishlist..."
-                      className="flex-1 bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white placeholder:text-slate-500"
+                      className="flex-1 bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-4 py-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 transition-colors"
                     />
                     <button
                       type="submit"
                       data-focusable="true"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] whitespace-nowrap shrink-0 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Add</span>
@@ -1496,7 +1797,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     data-controller-focusable="true"
                     onClick={handleSyncSteamWishlist}
                     disabled={syncing}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-50 text-xs font-medium text-white cursor-pointer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] disabled:opacity-50 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                     <span>{syncing ? 'Syncing Steam...' : 'Sync Steam Wishlist'}</span>
@@ -1505,9 +1806,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               )}
 
               {displayWishlist.length === 0 ? (
-                <div className="p-10 rounded-xl bg-[#06080D] border border-dashed border-white/10 text-center space-y-2">
+                <div className="p-12 rounded-xl bg-white/[0.02] border border-dashed border-white/[0.1] text-center space-y-2.5">
                   <Heart className="w-7 h-7 mx-auto text-slate-500" />
-                  <p className="text-xs text-slate-400">
+                  <p className="text-[13px] text-slate-400">
                     {loadingFriend
                       ? 'Loading wishlist...'
                       : isViewingFriend
@@ -1516,26 +1817,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {displayWishlist.map((item) => (
                     <div
                       key={item.id}
-                      className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#06080D] border border-white/10"
+                      className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-white/[0.025] border border-white/[0.07] hover:bg-white/[0.045] transition-colors"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
-                        {item.coverUrl && (
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        {item.coverUrl ? (
                           <img
                             src={item.coverUrl}
                             alt={item.title}
                             referrerPolicy="no-referrer"
-                            className="w-10 h-14 rounded-md object-cover shrink-0"
+                            className="w-10 h-14 rounded-md object-cover shrink-0 bg-[#0B101B]"
                           />
+                        ) : (
+                          <div className="w-10 h-14 rounded-md bg-[#0B101B] border border-white/[0.08] flex items-center justify-center shrink-0">
+                            <Gamepad2 className="w-4 h-4 text-slate-500" />
+                          </div>
                         )}
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">
+                          <p className="text-[13px] font-medium text-slate-100 truncate">
                             {item.title}
                           </p>
-                          <p className="text-[11px] text-slate-400">
+                          <p className="text-xs text-slate-400 mt-0.5">
                             {item.source === 'steam' ? 'Steam Sync' : 'Manual'}
                           </p>
                         </div>
@@ -1543,11 +1848,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       {!isViewingFriend && (
                         <button
                           type="button"
-                          onClick={() => onRemoveWishlistItem(item.id)}
+                          data-focusable="true"
+                          onClick={() => {
+                            audioEngine.playBack();
+                            onRemoveWishlistItem(item.id);
+                          }}
                           aria-label={`Remove ${item.title}`}
-                          className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"
+                          className="p-2 rounded-lg text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors shrink-0"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       )}
                     </div>
@@ -1558,26 +1867,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
 
           {tab === 'trophies' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               {effectiveTrophyTotals && (
-                <div className="p-4 rounded-xl bg-[#06080D] border border-sky-400/25 flex flex-wrap items-center justify-between gap-4">
+                <div className="p-5 rounded-xl bg-white/[0.03] border border-sky-400/20 flex flex-wrap items-center justify-between gap-4">
                   <div>
-                    <p className="text-sm font-semibold text-white">
+                    <p className="text-sm font-semibold text-slate-100">
                       {effectiveSteamPersona || displayProfile.username}&apos;s Trophy Cabinet
                     </p>
-                    <p className="text-xs text-slate-400">
+                    <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
                       {effectiveTrophyTotals.unlockedCount} of{' '}
                       {effectiveTrophyTotals.totalCount} achievements across synced games
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums font-medium">
-                    <span className="text-amber-600">
+                  <div className="flex flex-wrap items-center gap-5 text-xs sm:text-[13px] tabular-nums font-medium">
+                    <span className="text-amber-400/90">
                       Bronze: {effectiveTrophyTotals.bronze}
                     </span>
-                    <span className="text-slate-300">
+                    <span className="text-slate-200">
                       Silver: {effectiveTrophyTotals.silver}
                     </span>
-                    <span className="text-amber-400">
+                    <span className="text-amber-300">
                       Gold: {effectiveTrophyTotals.gold}
                     </span>
                     <span className="text-sky-300 font-semibold">
@@ -1588,24 +1897,29 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               )}
 
               {!isViewingFriend && (
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-3">
                   <form
                     onSubmit={handleFetchSteamTrophies}
-                    className="flex items-center gap-2 flex-1 min-w-[240px]"
+                    className="flex items-center gap-2.5 flex-1 min-w-[260px]"
                   >
+                    <label htmlFor="prof-trophy-appid" className="sr-only">
+                      Steam AppID
+                    </label>
                     <input
+                      id="prof-trophy-appid"
                       type="text"
+                      aria-label="Steam AppID"
                       value={trophyAppId}
                       onChange={(e) => setTrophyAppId(e.target.value)}
                       placeholder="Enter Steam AppID (e.g. 1245620)..."
-                      className="flex-1 bg-[#06080D] border border-white/10 rounded-xl px-3.5 py-2 text-xs font-mono text-white placeholder:text-slate-500"
+                      className="flex-1 bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-4 py-2.5 text-[13px] font-mono tabular-nums text-slate-100 placeholder:text-slate-500 transition-colors"
                     />
                     <button
                       type="submit"
                       data-focusable="true"
                       data-controller-focusable="true"
                       disabled={syncing}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white disabled:opacity-50 text-xs font-semibold text-[#0B101B] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                     >
                       <Trophy className="w-3.5 h-3.5" />
                       <span>{syncing ? 'Loading...' : 'Load AppID Trophies'}</span>
@@ -1618,7 +1932,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     data-controller-focusable="true"
                     disabled={syncing}
                     onClick={() => runFullSteamSync(false)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 disabled:opacity-50 border border-sky-400/40 text-xs font-semibold text-sky-100 cursor-pointer"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 disabled:opacity-50 border border-sky-400/35 text-xs font-semibold text-sky-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                     <span>
@@ -1642,10 +1956,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           setTrophyReport(null);
                           setSelectedSyncedGame(gt);
                         }}
-                        className={`px-3 py-1.5 rounded-xl border text-xs transition-colors ${
+                        className={`px-3.5 py-2 rounded-xl border text-xs whitespace-nowrap shrink-0 tabular-nums transition-colors ${
                           active
-                            ? 'bg-white text-[#06080D] border-white font-semibold'
-                            : 'bg-[#06080D] border-white/10 text-slate-300 hover:border-white/30 hover:text-white'
+                            ? 'bg-slate-100 text-[#0B101B] border-slate-100 font-semibold'
+                            : 'bg-white/[0.03] border-white/[0.08] text-slate-300 hover:border-white/25 hover:text-white'
                         }`}
                       >
                         {gt.gameName} ({gt.completionPct}%)
@@ -1657,41 +1971,52 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
               {activeTrophyView ? (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-xl bg-[#06080D] border border-white/10 flex flex-wrap items-center justify-between gap-4">
-                    <div>
-                      <p className="text-sm font-semibold text-white">
-                        {activeTrophyView.gameName}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        {activeTrophyView.summary.completionPct}% Completion
-                      </p>
+                  <div className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.08] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-semibold text-slate-100">
+                          {activeTrophyView.gameName}
+                        </p>
+                        <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+                          {activeTrophyView.summary.completionPct}% Completion
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4 text-xs sm:text-[13px] tabular-nums">
+                        <span className="text-amber-400/90">
+                          Bronze: {activeTrophyView.summary.bronze}
+                        </span>
+                        <span className="text-slate-200">
+                          Silver: {activeTrophyView.summary.silver}
+                        </span>
+                        <span className="text-amber-300">
+                          Gold: {activeTrophyView.summary.gold}
+                        </span>
+                        <span className="text-sky-300 font-semibold">
+                          {activeTrophyView.summary.platinum
+                            ? 'Platinum Unlocked'
+                            : 'No Platinum'}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-4 text-xs tabular-nums">
-                      <span className="text-amber-600">
-                        Bronze: {activeTrophyView.summary.bronze}
-                      </span>
-                      <span className="text-slate-300">
-                        Silver: {activeTrophyView.summary.silver}
-                      </span>
-                      <span className="text-amber-400">
-                        Gold: {activeTrophyView.summary.gold}
-                      </span>
-                      <span className="text-sky-300 font-semibold">
-                        {activeTrophyView.summary.platinum
-                          ? 'Platinum Unlocked'
-                          : 'No Platinum'}
-                      </span>
+                    <div className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(0, Math.min(100, activeTrophyView.summary.completionPct))}%`,
+                          backgroundColor: displayProfile.accentColor || '#38BDF8',
+                        }}
+                      />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {activeTrophyView.achievements.map((a) => (
                       <div
                         key={a.apiName}
-                        className={`flex items-center gap-3 p-3 rounded-xl border ${
+                        className={`flex items-center gap-3.5 p-3.5 rounded-xl border ${
                           a.unlocked
-                            ? 'bg-[#06080D] border-white/20'
-                            : 'bg-[#06080D]/50 border-white/5 opacity-60'
+                            ? 'bg-white/[0.035] border-white/[0.12]'
+                            : 'bg-white/[0.015] border-white/[0.05] opacity-60'
                         }`}
                       >
                         {a.iconUrl ? (
@@ -1699,24 +2024,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             src={a.iconUrl}
                             alt=""
                             referrerPolicy="no-referrer"
-                            className="w-7 h-7 rounded object-cover shrink-0"
+                            className="w-8 h-8 rounded-md object-cover shrink-0 bg-[#0B101B]"
                           />
                         ) : (
                           <Award
                             className={`w-5 h-5 shrink-0 ${
                               a.tier === 'gold'
-                                ? 'text-amber-400'
+                                ? 'text-amber-300'
                                 : a.tier === 'silver'
-                                  ? 'text-slate-300'
-                                  : 'text-amber-700'
+                                  ? 'text-slate-200'
+                                  : 'text-amber-400/90'
                             }`}
                           />
                         )}
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">
+                          <p className="text-[13px] font-medium text-slate-100 truncate">
                             {a.title}
                           </p>
-                          <p className="text-[11px] text-slate-400 truncate">
+                          <p className="text-xs text-slate-400 truncate mt-0.5">
                             {a.description || (a.unlocked ? 'Unlocked' : 'Locked')}
                           </p>
                         </div>
@@ -1725,26 +2050,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </div>
                 </div>
               ) : (
-                <p className="p-8 rounded-xl bg-[#06080D] border border-dashed border-white/10 text-xs text-slate-400 text-center">
-                  {isViewingFriend
-                    ? friendHasValidSteamId
-                      ? `${displayProfile.username} has linked SteamID64 ${displayProfile.steamId64}. ${
-                          displaySteamSync?.isPrivate
-                            ? 'Their Steam Game Details are set to Private.'
-                            : isElectronRuntime()
-                              ? 'Add your Steam Web API Key in Settings → API Vault to view friend achievements.'
-                              : 'Open the Windows Electron app with a Steam Web API Key to view live friend achievements.'
-                        }`
-                      : `${displayProfile.username} hasn't linked a Steam account yet.`
-                    : 'Click "Sync Steam Trophies & Games" above (with your Steam Web API Key and 17-digit SteamID64 saved in Settings → API Vault) to load real unlocked achievements mapped to Bronze, Silver, Gold, and Platinum tiers.'}
-                </p>
+                <div className="p-10 rounded-xl bg-white/[0.02] border border-dashed border-white/[0.1] text-center space-y-2.5">
+                  <Trophy className="w-7 h-7 mx-auto text-slate-500" />
+                  <p className="text-[13px] text-slate-400 max-w-xl mx-auto leading-relaxed">
+                    {isViewingFriend
+                      ? friendHasValidSteamId
+                        ? `${displayProfile.username} has linked SteamID64 ${displayProfile.steamId64}. ${
+                            displaySteamSync?.isPrivate
+                              ? 'Their Steam Game Details are set to Private.'
+                              : isElectronRuntime()
+                                ? 'Add your Steam Web API Key in Settings → API Vault to view friend achievements.'
+                                : 'Open the Windows Electron app with a Steam Web API Key to view live friend achievements.'
+                          }`
+                        : `${displayProfile.username} hasn't linked a Steam account yet.`
+                      : 'Click "Sync Steam Trophies & Games" above (with your Steam Web API Key and 17-digit SteamID64 saved in Settings → API Vault) to load real unlocked achievements mapped to Bronze, Silver, Gold, and Platinum tiers.'}
+                  </p>
+                </div>
               )}
             </div>
           )}
         </div>
 
-        <div className="px-6 py-3.5 border-t border-white/10 bg-[#080B12] flex items-center justify-between text-xs text-slate-400 shrink-0">
-          <div className="flex items-center gap-4">
+        {/* Footer Action Bar */}
+        <div className="px-6 sm:px-8 py-3.5 border-t border-white/[0.07] bg-[#0D131E] flex items-center justify-between text-xs text-slate-400 shrink-0">
+          <div className="flex items-center gap-5">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
               <span>Select</span>
@@ -1758,7 +2087,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             type="button"
             data-focusable="true"
             onClick={onClose}
-            className="px-4 py-1.5 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10"
+            className="px-4 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 whitespace-nowrap shrink-0 transition-colors"
           >
             Done
           </button>
@@ -1780,32 +2109,29 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <button
               type="button"
               data-focusable="true"
-              onClick={() => setAvatarLightboxOpen(false)}
+              data-controller-default="true"
+              onClick={() => {
+                audioEngine.playBack();
+                setAvatarLightboxOpen(false);
+              }}
               aria-label="Close full avatar preview"
               className="self-end p-2.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white"
             >
               <X className="w-5 h-5" />
             </button>
 
-            <div className="w-full max-h-[72vh] rounded-2xl overflow-hidden bg-[#06080D] border border-white/15 flex items-center justify-center p-2">
-              {displayProfile.avatarIsVideo ? (
-                <video
-                  src={displayProfile.avatarUrl}
-                  autoPlay={!gameRunning}
-                  loop
-                  muted
-                  playsInline
-                  controls
-                  className="max-w-full max-h-[68vh] object-contain rounded-xl"
-                />
-              ) : (
-                <img
-                  src={displayProfile.avatarUrl}
-                  alt={`${displayProfile.username} full avatar`}
-                  referrerPolicy="no-referrer"
-                  className="max-w-full max-h-[68vh] object-contain rounded-xl"
-                />
-              )}
+            <div className="w-full max-h-[72vh] rounded-2xl overflow-hidden bg-[#101622] border border-white/15 flex items-center justify-center p-2">
+              <AvatarMedia
+                src={displayProfile.avatarUrl}
+                isVideo={displayProfile.avatarIsVideo}
+                alt={`${displayProfile.username} full avatar`}
+                fallbackText={displayProfile.username}
+                accentColor={displayProfile.accentColor}
+                paused={gameRunning}
+                controls={true}
+                className="max-w-full max-h-[68vh] object-contain rounded-xl"
+                fallbackClassName="w-40 h-40 rounded-full flex items-center justify-center font-display text-5xl font-bold text-white"
+              />
             </div>
 
             <p className="text-xs text-slate-300 font-medium">

@@ -3,9 +3,21 @@ import { CONSOLE_THEMES } from './themes';
 
 export type MusicScene = 'welcome' | 'dashboard';
 
+export const BUILTIN_STARTUP_AUDIO_URL = './assets/audio/aether-startup.ogg';
+export const BUILTIN_HOME_AMBIENT_AUDIO_URL = './assets/audio/aether-home-menu.ogg';
+
+interface DesiredTrackSpec {
+  url: string;
+  kind: 'custom' | 'builtin';
+  loop: boolean;
+  isPreview: boolean;
+}
+
 interface CustomAudioEntry {
   id: number;
   url: string;
+  kind: 'custom' | 'builtin';
+  isPreview: boolean;
   scene: MusicScene;
   generation: number;
   el: HTMLAudioElement;
@@ -13,6 +25,7 @@ interface CustomAudioEntry {
   fadeInRafId: number | null;
   fadeOutRafId: number | null;
   fadeOutTimerId: number | null;
+  cleanupListeners?: () => void;
 }
 
 interface AmbientSceneInstance {
@@ -27,17 +40,21 @@ interface AmbientSceneInstance {
 
 export interface AudioEngineDebugState {
   scene: MusicScene;
-  activeTrackKind: 'custom' | 'ambient' | 'none';
+  activeTrackKind: 'custom' | 'builtin' | 'ambient' | 'none';
   activeCustomUrl: string;
   activeAudioCount: number;
   fadingOutCount: number;
   ambientLoopActive: boolean;
   playing: boolean;
+  voiceCallDucked: boolean;
+  ringtoneActive: boolean;
+  startupPreviewActive: boolean;
 }
 
 class ConsoleAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private alertGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
   private sfxFilter: BiquadFilterNode | null = null;
@@ -47,6 +64,7 @@ class ConsoleAudioEngine {
   private enabled = true;
   private sfxEnabled = true;
   private musicEnabled = true;
+  private doNotDisturb = false;
   private musicManuallyPaused = false;
 
   private masterVolume = 0.65;
@@ -56,6 +74,10 @@ class ConsoleAudioEngine {
   private themeId: ThemeId = 'aether-white-gold';
   private customAudioUrl = '';
   private welcomeCustomAudioUrl = '';
+  private failedBuiltinUrls = new Set<string>();
+  private welcomeStartupCompleted = false;
+  private startupPreviewActive = false;
+  private startupPreviewListeners = new Set<(previewing: boolean) => void>();
 
   private nextEntryId = 1;
   private trackGeneration = 0;
@@ -70,6 +92,15 @@ class ConsoleAudioEngine {
 
   private inGameSuspended = false;
   private standaloneOverlayMode = false;
+  private voiceCallDucked = false;
+  private ringtoneActive = false;
+  private ringtoneLoopTimer: number | null = null;
+  private ringtoneNodes: Set<{ stop: () => void; disconnect: () => void }> = new Set();
+  private notifWavUrl: string | null = null;
+  private ringtoneWavUrl: string | null = null;
+  private notifFallbackAudio: HTMLAudioElement | null = null;
+  private ringtoneFallbackAudio: HTMLAudioElement | null = null;
+  private readonly voiceDuckMultiplier = 0.12;
   private bootPlayed = false;
   private musicScene: MusicScene = 'welcome';
   private playbackListeners = new Set<(playing: boolean) => void>();
@@ -82,6 +113,7 @@ class ConsoleAudioEngine {
     this.standaloneOverlayMode = enabled;
     if (enabled) {
       this.bootPlayed = true;
+      this.stopIncomingCallRingtone();
       this.trackGeneration += 1;
       this.retireAmbientInstance(this.activeAmbient, 0);
       this.retireAllRetiringAmbientsImmediate();
@@ -110,6 +142,7 @@ class ConsoleAudioEngine {
   private notifyPlaybackListeners() {
     const playing = this.isMusicPlaying();
     this.playbackListeners.forEach((fn) => fn(playing));
+    this.startupPreviewListeners.forEach((fn) => fn(this.startupPreviewActive));
   }
 
   public subscribePlayback(listener: (playing: boolean) => void): () => void {
@@ -118,6 +151,18 @@ class ConsoleAudioEngine {
     return () => {
       this.playbackListeners.delete(listener);
     };
+  }
+
+  public subscribeStartupPreview(listener: (previewing: boolean) => void): () => void {
+    this.startupPreviewListeners.add(listener);
+    listener(this.startupPreviewActive);
+    return () => {
+      this.startupPreviewListeners.delete(listener);
+    };
+  }
+
+  public isPreviewingStartup(): boolean {
+    return this.startupPreviewActive;
   }
 
   public getMusicScene(): MusicScene {
@@ -129,22 +174,25 @@ class ConsoleAudioEngine {
     this.audioEntries.forEach((entry) => {
       if (entry.state === 'fading-out') fadingOutCount += 1;
     });
-    const activeCustomUrl = this.getActiveCustomAudioUrl();
+    const desired = this.resolveDesiredTrack();
     const activeAmbient = Boolean(this.activeAmbient && !this.activeAmbient.disposed);
-    const activeTrackKind =
+    const activeTrackKind: AudioEngineDebugState['activeTrackKind'] =
       this.activeEntry && this.activeEntry.state !== 'disposed'
-        ? 'custom'
+        ? this.activeEntry.kind
         : activeAmbient
           ? 'ambient'
           : 'none';
     return {
       scene: this.musicScene,
       activeTrackKind,
-      activeCustomUrl,
+      activeCustomUrl: desired?.url || '',
       activeAudioCount: this.audioEntries.size,
       fadingOutCount,
       ambientLoopActive: activeAmbient,
       playing: this.isMusicPlaying(),
+      voiceCallDucked: this.voiceCallDucked,
+      ringtoneActive: this.ringtoneActive,
+      startupPreviewActive: this.startupPreviewActive,
     };
   }
 
@@ -152,7 +200,7 @@ class ConsoleAudioEngine {
     if (!this.shouldPlayMusic()) {
       return false;
     }
-    if (this.getActiveCustomAudioUrl()) {
+    if (this.resolveDesiredTrack()) {
       return Boolean(
         this.activeEntry &&
           this.activeEntry.state !== 'disposed' &&
@@ -200,6 +248,9 @@ class ConsoleAudioEngine {
       const sfxGain = ctx.createGain();
       sfxGain.gain.value = this.getEffectiveSfxGainValue();
 
+      const alertGain = ctx.createGain();
+      alertGain.gain.value = this.getEffectiveAlertGainValue();
+
       musicGain.connect(lpf);
       lpf.connect(master);
       lpf.connect(reverb);
@@ -215,8 +266,10 @@ class ConsoleAudioEngine {
       sfxReverbSend.connect(reverb);
 
       master.connect(ctx.destination);
+      alertGain.connect(ctx.destination);
 
       this.masterGain = master;
+      this.alertGain = alertGain;
       this.musicGain = musicGain;
       this.sfxGain = sfxGain;
       this.sfxFilter = sfxFilter;
@@ -241,7 +294,9 @@ class ConsoleAudioEngine {
     ) {
       return 0;
     }
-    return Math.max(0, Math.min(1, this.musicVolume * 0.55));
+    const duckFactor =
+      this.voiceCallDucked || this.ringtoneActive ? this.voiceDuckMultiplier : 1;
+    return Math.max(0, Math.min(1, this.musicVolume * 0.55 * duckFactor));
   }
 
   private getEffectiveSfxGainValue(): number {
@@ -249,6 +304,15 @@ class ConsoleAudioEngine {
       return 0;
     }
     return Math.max(0, Math.min(1.2, this.sfxVolume * 0.85));
+  }
+
+  private getEffectiveAlertGainValue(): number {
+    if (!this.enabled || !this.sfxEnabled || this.doNotDisturb) {
+      return 0;
+    }
+    const masterFactor = Math.max(0.35, this.masterVolume);
+    const sfxFactor = Math.max(0.45, this.sfxVolume);
+    return Math.max(0, Math.min(1.1, masterFactor * sfxFactor));
   }
 
   private buildStereoHallImpulse(
@@ -272,7 +336,12 @@ class ConsoleAudioEngine {
     if (!this.shouldPlayMusic()) {
       return 0;
     }
-    return Math.max(0, Math.min(1, this.masterVolume * this.musicVolume * 0.92));
+    const duckFactor =
+      this.voiceCallDucked || this.ringtoneActive ? this.voiceDuckMultiplier : 1;
+    return Math.max(
+      0,
+      Math.min(1, this.masterVolume * this.musicVolume * 0.92 * duckFactor),
+    );
   }
 
   private cancelEntryFadeIn(entry: CustomAudioEntry) {
@@ -351,6 +420,10 @@ class ConsoleAudioEngine {
     entry.state = 'disposed';
     this.cancelEntryFadeIn(entry);
     this.cancelEntryFadeOut(entry);
+    if (entry.cleanupListeners) {
+      entry.cleanupListeners();
+      entry.cleanupListeners = undefined;
+    }
     if (this.activeEntry === entry) {
       this.activeEntry = null;
     }
@@ -438,32 +511,89 @@ class ConsoleAudioEngine {
     window.addEventListener('keydown', retry, { capture: true, once: true });
   }
 
-  private getActiveCustomAudioUrl(): string {
-    return this.musicScene === 'welcome'
-      ? this.welcomeCustomAudioUrl
-      : this.customAudioUrl;
+  private resolveDesiredTrack(): DesiredTrackSpec | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+      return null;
+    }
+
+    if (this.startupPreviewActive && !this.failedBuiltinUrls.has(BUILTIN_STARTUP_AUDIO_URL)) {
+      return {
+        url: BUILTIN_STARTUP_AUDIO_URL,
+        kind: 'builtin',
+        loop: false,
+        isPreview: true,
+      };
+    }
+
+    if (this.musicScene === 'welcome') {
+      if (this.welcomeCustomAudioUrl) {
+        return {
+          url: this.welcomeCustomAudioUrl,
+          kind: 'custom',
+          loop: true,
+          isPreview: false,
+        };
+      }
+      if (!this.welcomeStartupCompleted && !this.failedBuiltinUrls.has(BUILTIN_STARTUP_AUDIO_URL)) {
+        return {
+          url: BUILTIN_STARTUP_AUDIO_URL,
+          kind: 'builtin',
+          loop: false,
+          isPreview: false,
+        };
+      }
+      if (!this.failedBuiltinUrls.has(BUILTIN_HOME_AMBIENT_AUDIO_URL)) {
+        return {
+          url: BUILTIN_HOME_AMBIENT_AUDIO_URL,
+          kind: 'builtin',
+          loop: true,
+          isPreview: false,
+        };
+      }
+      return null;
+    }
+
+    if (this.customAudioUrl) {
+      return {
+        url: this.customAudioUrl,
+        kind: 'custom',
+        loop: true,
+        isPreview: false,
+      };
+    }
+    if (!this.failedBuiltinUrls.has(BUILTIN_HOME_AMBIENT_AUDIO_URL)) {
+      return {
+        url: BUILTIN_HOME_AMBIENT_AUDIO_URL,
+        kind: 'builtin',
+        loop: true,
+        isPreview: false,
+      };
+    }
+    return null;
   }
 
   private shouldPlayMusic(): boolean {
     return (
       !this.standaloneOverlayMode &&
       this.enabled &&
-      this.musicEnabled &&
+      (this.musicEnabled || this.startupPreviewActive) &&
       !this.musicManuallyPaused &&
       !this.inGameSuspended
     );
   }
 
-  private startCustomAudioElement(url: string, generation: number) {
+  private startCustomAudioElement(spec: DesiredTrackSpec, generation: number) {
     if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
-    const audio = new Audio(url);
-    audio.loop = true;
+    const audio = new Audio(spec.url);
+    audio.loop = spec.loop;
     audio.preload = 'auto';
     audio.volume = 0;
 
     const entry: CustomAudioEntry = {
       id: this.nextEntryId++,
-      url,
+      url: spec.url,
+      kind: spec.kind,
+      isPreview: spec.isPreview,
       scene: this.musicScene,
       generation,
       el: audio,
@@ -472,6 +602,44 @@ class ConsoleAudioEngine {
       fadeOutRafId: null,
       fadeOutTimerId: null,
     };
+
+    const onError = () => {
+      if (entry.state === 'disposed' || entry.kind !== 'builtin') return;
+      this.failedBuiltinUrls.add(entry.url);
+      if (entry.isPreview) {
+        this.startupPreviewActive = false;
+      }
+      if (this.activeEntry === entry && this.trackGeneration === generation) {
+        this.disposeEntryImmediate(entry);
+        this.syncActiveMusicTrack(true);
+      } else {
+        this.disposeEntryImmediate(entry);
+      }
+    };
+
+    const onEnded = () => {
+      if (entry.state === 'disposed' || this.activeEntry !== entry) return;
+      if (entry.isPreview) {
+        this.startupPreviewActive = false;
+        this.disposeEntryImmediate(entry);
+        this.syncActiveMusicTrack(true);
+        return;
+      }
+      if (entry.kind === 'builtin' && entry.scene === 'welcome' && !this.welcomeCustomAudioUrl) {
+        this.welcomeStartupCompleted = true;
+        this.disposeEntryImmediate(entry);
+        this.syncActiveMusicTrack(true);
+      }
+    };
+
+    if (typeof audio.addEventListener === 'function') {
+      audio.addEventListener('error', onError);
+      audio.addEventListener('ended', onEnded);
+      entry.cleanupListeners = () => {
+        audio.removeEventListener?.('error', onError);
+        audio.removeEventListener?.('ended', onEnded);
+      };
+    }
 
     this.audioEntries.add(entry);
     this.activeEntry = entry;
@@ -501,7 +669,7 @@ class ConsoleAudioEngine {
           return;
         }
         entry.state = 'playing';
-        this.fadeActiveEntryVolume(entry, targetVol, 480);
+        this.fadeActiveEntryVolume(entry, targetVol, entry.kind === 'builtin' ? 1100 : 480);
         this.notifyPlaybackListeners();
       })
       .catch(() => {
@@ -520,10 +688,10 @@ class ConsoleAudioEngine {
   }
 
   private syncActiveMusicTrack(forceRestart = false) {
-    const desiredUrl = this.getActiveCustomAudioUrl();
+    const desired = this.resolveDesiredTrack();
     const shouldPlay = this.shouldPlayMusic();
 
-    if (desiredUrl) {
+    if (desired) {
       this.retireAmbientInstance(this.activeAmbient, forceRestart ? 300 : 200);
 
       const current = this.activeEntry;
@@ -532,14 +700,15 @@ class ConsoleAudioEngine {
         !current ||
         current.state === 'disposed' ||
         current.state === 'fading-out' ||
-        current.url !== desiredUrl ||
-        current.scene !== this.musicScene;
+        current.url !== desired.url ||
+        current.scene !== this.musicScene ||
+        current.isPreview !== desired.isPreview;
 
       if (needsNewElement) {
         this.trackGeneration += 1;
         const gen = this.trackGeneration;
         this.retireAllCustomEntries(320);
-        this.startCustomAudioElement(desiredUrl, gen);
+        this.startCustomAudioElement(desired, gen);
         return;
       }
 
@@ -623,7 +792,10 @@ class ConsoleAudioEngine {
     const ctx = this.ensureContext();
     if (!this.bootPlayed) {
       this.bootPlayed = true;
-      if (ctx) {
+      const desired = this.resolveDesiredTrack();
+      const willPlayFullStartupTrack =
+        desired?.kind === 'builtin' && desired.url === BUILTIN_STARTUP_AUDIO_URL;
+      if (ctx && !willPlayFullStartupTrack) {
         this.playWelcomeStartupChime();
       }
     }
@@ -640,6 +812,19 @@ class ConsoleAudioEngine {
   public setSfxEnabled(enabled: boolean) {
     if (this.sfxEnabled === enabled) return;
     this.sfxEnabled = enabled;
+    if (!enabled) {
+      this.stopRingtoneFallbackAudio();
+    }
+    this.syncChannelGains();
+  }
+
+  public setDoNotDisturb(dnd: boolean) {
+    const next = Boolean(dnd);
+    if (this.doNotDisturb === next) return;
+    this.doNotDisturb = next;
+    if (next) {
+      this.stopIncomingCallRingtone();
+    }
     this.syncChannelGains();
   }
 
@@ -704,7 +889,7 @@ class ConsoleAudioEngine {
     this.themeId = themeId;
     if (
       this.shouldPlayMusic() &&
-      !this.getActiveCustomAudioUrl() &&
+      !this.resolveDesiredTrack() &&
       this.musicScene === 'dashboard' &&
       this.ctx
     ) {
@@ -715,6 +900,31 @@ class ConsoleAudioEngine {
   public setMusicScene(scene: MusicScene) {
     if (this.musicScene === scene) return;
     this.musicScene = scene;
+    this.startupPreviewActive = false;
+    if (scene === 'welcome') {
+      this.welcomeStartupCompleted = false;
+    }
+    this.syncActiveMusicTrack(true);
+  }
+
+  public toggleStartupPreview(): boolean {
+    if (this.standaloneOverlayMode) return false;
+    this.ensureContext();
+    this.startupPreviewActive = !this.startupPreviewActive;
+    if (this.startupPreviewActive) {
+      this.failedBuiltinUrls.delete(BUILTIN_STARTUP_AUDIO_URL);
+      this.enabled = true;
+      this.musicManuallyPaused = false;
+    }
+    this.syncChannelGains();
+    this.syncActiveMusicTrack(true);
+    return this.startupPreviewActive;
+  }
+
+  public stopStartupPreview() {
+    if (!this.startupPreviewActive) return;
+    this.startupPreviewActive = false;
+    this.syncChannelGains();
     this.syncActiveMusicTrack(true);
   }
 
@@ -723,6 +933,7 @@ class ConsoleAudioEngine {
     this.customAudioUrl = url;
     if (forcePlay) {
       this.musicManuallyPaused = false;
+      this.startupPreviewActive = false;
     }
     if (this.musicScene === 'dashboard' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
@@ -732,8 +943,12 @@ class ConsoleAudioEngine {
   public setWelcomeCustomAudio(url: string, forcePlay = false) {
     const changed = this.welcomeCustomAudioUrl !== url;
     this.welcomeCustomAudioUrl = url;
+    if (changed) {
+      this.welcomeStartupCompleted = false;
+    }
     if (forcePlay && this.musicScene === 'welcome') {
       this.musicManuallyPaused = false;
+      this.startupPreviewActive = false;
     }
     if (this.musicScene === 'welcome' && (changed || forcePlay)) {
       this.syncActiveMusicTrack(true);
@@ -796,11 +1011,39 @@ class ConsoleAudioEngine {
   }
 
   public disposeAllMusic() {
+    this.startupPreviewActive = false;
+    this.welcomeStartupCompleted = false;
+    this.stopIncomingCallRingtone();
+    if (this.notifFallbackAudio) {
+      try {
+        this.notifFallbackAudio.pause();
+      } catch {
+      }
+    }
     this.trackGeneration += 1;
     this.retireAmbientInstance(this.activeAmbient, 0);
     this.retireAllRetiringAmbientsImmediate();
     this.retireAllCustomEntries(0);
     this.notifyPlaybackListeners();
+  }
+
+  public setVoiceCallDucking(ducked: boolean) {
+    const next = Boolean(ducked);
+    if (this.voiceCallDucked === next) return;
+    this.voiceCallDucked = next;
+    this.syncChannelGains();
+    if (
+      this.activeEntry &&
+      this.activeEntry.state !== 'disposed' &&
+      this.activeEntry.state !== 'fading-out' &&
+      this.activeEntry.state !== 'blocked'
+    ) {
+      this.fadeActiveEntryVolume(
+        this.activeEntry,
+        this.getTargetCustomVolume(),
+        next ? 420 : 580,
+      );
+    }
   }
 
   private syncChannelGains() {
@@ -813,16 +1056,189 @@ class ConsoleAudioEngine {
     }
     if (this.musicGain) {
       this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setTargetAtTime(this.getEffectiveMusicGainValue(), now, 0.1);
+      this.musicGain.gain.setTargetAtTime(
+        this.getEffectiveMusicGainValue(),
+        now,
+        this.voiceCallDucked || this.ringtoneActive ? 0.14 : 0.18,
+      );
     }
     if (this.sfxGain) {
       this.sfxGain.gain.cancelScheduledValues(now);
       this.sfxGain.gain.setTargetAtTime(this.getEffectiveSfxGainValue(), now, 0.03);
     }
+    if (this.alertGain) {
+      this.alertGain.gain.cancelScheduledValues(now);
+      this.alertGain.gain.setTargetAtTime(this.getEffectiveAlertGainValue(), now, 0.02);
+    }
   }
 
   private canPlaySfx(): boolean {
     return this.enabled && this.sfxEnabled && !this.inGameSuspended;
+  }
+
+  private canPlayAlert(): boolean {
+    return this.enabled && this.sfxEnabled && !this.doNotDisturb;
+  }
+
+  private buildWavDataUri(
+    durationSec: number,
+    sampleRate: number,
+    renderSample: (t: number) => number,
+  ): string {
+    const numSamples = Math.max(1, Math.floor(durationSec * sampleRate));
+    const buffer = new Uint8Array(44 + numSamples * 2);
+    const view = new DataView(buffer.buffer);
+
+    const writeAscii = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i += 1) {
+        buffer[offset + i] = str.charCodeAt(i);
+      }
+    };
+
+    writeAscii(0, 'RIFF');
+    view.setUint32(4, 36 + numSamples * 2, true);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeAscii(36, 'data');
+    view.setUint32(40, numSamples * 2, true);
+
+    for (let i = 0; i < numSamples; i += 1) {
+      const s = Math.max(-0.98, Math.min(0.98, renderSample(i / sampleRate)));
+      view.setInt16(44 + i * 2, Math.round(s * 32767), true);
+    }
+
+    let bin = '';
+    const chunk = 0x4000;
+    for (let i = 0; i < buffer.length; i += chunk) {
+      bin += String.fromCharCode(...buffer.subarray(i, i + chunk));
+    }
+    if (typeof btoa === 'function') {
+      return `data:audio/wav;base64,${btoa(bin)}`;
+    }
+    return `data:audio/wav;base64,${Buffer.from(buffer).toString('base64')}`;
+  }
+
+  private getNotificationWavUrl(): string {
+    if (this.notifWavUrl) return this.notifWavUrl;
+    const notes = [
+      { freq: 659.25, start: 0.0, dur: 0.34, amp: 0.34 },
+      { freq: 987.77, start: 0.085, dur: 0.44, amp: 0.36 },
+      { freq: 1318.51, start: 0.17, dur: 0.52, amp: 0.24 },
+    ];
+    this.notifWavUrl = this.buildWavDataUri(0.75, 22050, (t) => {
+      let sample = 0;
+      for (const n of notes) {
+        const localT = t - n.start;
+        if (localT >= 0 && localT <= n.dur) {
+          const attack = Math.min(1, localT / 0.012);
+          const decay = Math.exp(-localT * 6.5);
+          const wave =
+            Math.sin(2 * Math.PI * n.freq * localT) +
+            0.22 * Math.sin(2 * Math.PI * n.freq * 2 * localT);
+          sample += wave * attack * decay * n.amp;
+        }
+      }
+      return sample;
+    });
+    return this.notifWavUrl;
+  }
+
+  private getRingtoneWavUrl(): string {
+    if (this.ringtoneWavUrl) return this.ringtoneWavUrl;
+    const motif = [
+      { freq: 659.25, start: 0.02, dur: 0.32 },
+      { freq: 830.61, start: 0.17, dur: 0.32 },
+      { freq: 987.77, start: 0.32, dur: 0.36 },
+      { freq: 1318.51, start: 0.5, dur: 0.48 },
+      { freq: 1174.66, start: 0.82, dur: 0.3 },
+      { freq: 987.77, start: 1.0, dur: 0.68 },
+    ];
+    this.ringtoneWavUrl = this.buildWavDataUri(2.55, 22050, (t) => {
+      let sample = 0;
+      if (t <= 1.95) {
+        const padEnv = Math.min(1, t / 0.15) * Math.exp(-t * 1.45);
+        sample +=
+          (Math.sin(2 * Math.PI * 164.81 * t) +
+            0.7 * Math.sin(2 * Math.PI * 246.94 * t) +
+            0.55 * Math.sin(2 * Math.PI * 329.63 * t)) *
+          padEnv *
+          0.075;
+      }
+      for (const n of motif) {
+        const localT = t - n.start;
+        if (localT >= 0 && localT <= n.dur) {
+          const attack = Math.min(1, localT / 0.016);
+          const decay = Math.exp(-localT * 4.4);
+          const wave =
+            Math.sin(2 * Math.PI * n.freq * localT) +
+            0.28 * Math.sin(2 * Math.PI * n.freq * 2 * localT);
+          sample += wave * attack * decay * 0.22;
+        }
+      }
+      return sample;
+    });
+    return this.ringtoneWavUrl;
+  }
+
+  private playNotificationFallbackAudio() {
+    if (
+      this.standaloneOverlayMode ||
+      typeof window === 'undefined' ||
+      typeof Audio === 'undefined'
+    ) {
+      return;
+    }
+    try {
+      if (!this.notifFallbackAudio) {
+        this.notifFallbackAudio = new Audio(this.getNotificationWavUrl());
+        this.notifFallbackAudio.preload = 'auto';
+      }
+      this.notifFallbackAudio.volume = Math.max(0.15, Math.min(1, this.getEffectiveAlertGainValue() * 0.78));
+      this.notifFallbackAudio.currentTime = 0;
+      Promise.resolve(this.notifFallbackAudio.play()).catch(() => undefined);
+    } catch {
+    }
+  }
+
+  private startRingtoneFallbackAudio() {
+    if (
+      this.standaloneOverlayMode ||
+      !this.ringtoneActive ||
+      !this.canPlayAlert() ||
+      typeof window === 'undefined' ||
+      typeof Audio === 'undefined'
+    ) {
+      return;
+    }
+    try {
+      if (!this.ringtoneFallbackAudio) {
+        this.ringtoneFallbackAudio = new Audio(this.getRingtoneWavUrl());
+        this.ringtoneFallbackAudio.loop = true;
+        this.ringtoneFallbackAudio.preload = 'auto';
+      }
+      this.ringtoneFallbackAudio.volume = Math.max(0.2, Math.min(1, this.getEffectiveAlertGainValue() * 0.85));
+      if (this.ringtoneFallbackAudio.paused) {
+        this.ringtoneFallbackAudio.currentTime = 0;
+        Promise.resolve(this.ringtoneFallbackAudio.play()).catch(() => undefined);
+      }
+    } catch {
+    }
+  }
+
+  private stopRingtoneFallbackAudio() {
+    if (!this.ringtoneFallbackAudio) return;
+    try {
+      this.ringtoneFallbackAudio.pause();
+      this.ringtoneFallbackAudio.currentTime = 0;
+    } catch {
+    }
   }
 
   public playWelcomeStartupChime() {
@@ -831,22 +1247,44 @@ class ConsoleAudioEngine {
     if (!ctx || !this.sfxGain) return;
 
     const now = ctx.currentTime;
-    const notes = [196.0, 293.66, 369.99, 440.0, 587.33];
-    notes.forEach((freq, idx) => {
+    // Deep cinematic D1/D2 bass resonance + warm atmospheric fifth + crystalline D Lydian confirmation chime
+    const bassFreqs = [
+      { freq: 73.42, peak: 0.14, dur: 4.2 },
+      { freq: 110.0, peak: 0.08, dur: 3.9 },
+    ];
+    bassFreqs.forEach((b) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
-      osc.type = idx < 2 ? 'sine' : 'triangle';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(b.freq, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(b.peak, now + 0.45);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + b.dur);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(now);
+      osc.stop(now + b.dur + 0.05);
+    });
 
-      const start = now + idx * 0.14;
+    const chimes = [
+      { freq: 587.33, delay: 0.28, dur: 3.0, peak: 0.095, type: 'sine' as OscillatorType },
+      { freq: 880.0, delay: 0.46, dur: 3.2, peak: 0.09, type: 'triangle' as OscillatorType },
+      { freq: 1174.66, delay: 0.66, dur: 3.6, peak: 0.085, type: 'sine' as OscillatorType },
+      { freq: 1479.98, delay: 0.9, dur: 3.8, peak: 0.055, type: 'sine' as OscillatorType },
+    ];
+    chimes.forEach((c) => {
+      const start = now + c.delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = c.type;
+      osc.frequency.setValueAtTime(c.freq, start);
       g.gain.setValueAtTime(0.0001, start);
-      g.gain.linearRampToValueAtTime(0.11 / (1 + idx * 0.2), start + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, start + 3.4);
-
+      g.gain.linearRampToValueAtTime(c.peak, start + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + c.dur);
       osc.connect(g);
       g.connect(this.sfxGain!);
       osc.start(start);
-      osc.stop(start + 3.5);
+      osc.stop(start + c.dur + 0.06);
     });
   }
 
@@ -922,7 +1360,7 @@ class ConsoleAudioEngine {
   }
 
   private startAmbientLoop(forceRestart = false) {
-    if (!this.shouldPlayMusic() || this.getActiveCustomAudioUrl()) return;
+    if (!this.shouldPlayMusic() || this.resolveDesiredTrack()) return;
     const ctx = this.ensureContext();
     if (!ctx || !this.musicGain) return;
 
@@ -987,7 +1425,7 @@ class ConsoleAudioEngine {
         this.activeAmbient !== inst ||
         !this.shouldPlayMusic() ||
         !this.ctx ||
-        this.getActiveCustomAudioUrl()
+        this.resolveDesiredTrack()
       ) {
         return;
       }
@@ -1103,22 +1541,38 @@ class ConsoleAudioEngine {
   }
 
   public playNotification() {
-    if (!this.canPlaySfx()) return;
+    if (!this.canPlayAlert()) return;
+    if (this.inGameSuspended) {
+      this.playNotificationFallbackAudio();
+      return;
+    }
+
     const ctx = this.ensureContext();
-    if (!ctx || !this.sfxGain) return;
+    const targetNode = this.alertGain || this.sfxGain;
+    if (!ctx || !targetNode || ctx.state !== 'running') {
+      this.playNotificationFallbackAudio();
+      return;
+    }
+
     const now = ctx.currentTime;
-    [587.33, 880.0].forEach((freq, idx) => {
+    const notes = [
+      { freq: 659.25, delay: 0, dur: 0.38, peak: 0.22, type: 'sine' as OscillatorType },
+      { freq: 987.77, delay: 0.085, dur: 0.46, peak: 0.25, type: 'sine' as OscillatorType },
+      { freq: 1318.51, delay: 0.165, dur: 0.54, peak: 0.14, type: 'triangle' as OscillatorType },
+    ];
+    notes.forEach((n) => {
+      const start = now + n.delay;
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.085);
-      g.gain.setValueAtTime(0.0001, now + idx * 0.085);
-      g.gain.linearRampToValueAtTime(0.11, now + idx * 0.085 + 0.018);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.085 + 0.44);
+      osc.type = n.type;
+      osc.frequency.setValueAtTime(n.freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(n.peak, start + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + n.dur);
       osc.connect(g);
-      g.connect(this.sfxGain!);
-      osc.start(now + idx * 0.085);
-      osc.stop(now + idx * 0.085 + 0.46);
+      g.connect(targetNode);
+      osc.start(start);
+      osc.stop(start + n.dur + 0.04);
     });
   }
 
@@ -1140,6 +1594,257 @@ class ConsoleAudioEngine {
       osc.start(now + idx * 0.06);
       osc.stop(now + idx * 0.06 + 0.7);
     });
+  }
+
+  public playVoiceJoin() {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const steps = [
+      { freq: 440.0, delay: 0, dur: 0.16, type: 'sine' as OscillatorType, peak: 0.12 },
+      { freq: 554.37, delay: 0.065, dur: 0.18, type: 'triangle' as OscillatorType, peak: 0.11 },
+      { freq: 659.25, delay: 0.13, dur: 0.34, type: 'sine' as OscillatorType, peak: 0.13 },
+      { freq: 880.0, delay: 0.19, dur: 0.42, type: 'sine' as OscillatorType, peak: 0.085 },
+    ];
+    steps.forEach((step) => {
+      const start = now + step.delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = step.type;
+      osc.frequency.setValueAtTime(step.freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(step.peak, start + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + step.dur);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + step.dur + 0.03);
+    });
+  }
+
+  public playVoiceLeave() {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const steps = [
+      { freq: 523.25, delay: 0, dur: 0.16, type: 'triangle' as OscillatorType, peak: 0.11 },
+      { freq: 392.0, delay: 0.08, dur: 0.2, type: 'sine' as OscillatorType, peak: 0.11 },
+      { freq: 293.66, delay: 0.16, dur: 0.32, type: 'sine' as OscillatorType, peak: 0.1 },
+    ];
+    steps.forEach((step) => {
+      const start = now + step.delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = step.type;
+      osc.frequency.setValueAtTime(step.freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(step.peak, start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + step.dur);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + step.dur + 0.03);
+    });
+  }
+
+  public playScreenShareStart() {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const notes = [392.0, 587.33, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      const start = now + idx * 0.05;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.03, start + 0.14);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(0.11 / (1 + idx * 0.14), start + 0.014);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + 0.34);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + 0.38);
+    });
+  }
+
+  public playScreenShareStop() {
+    if (!this.canPlaySfx()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    [659.25, 440.0].forEach((freq, idx) => {
+      const start = now + idx * 0.075;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(0.095, start + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + 0.24);
+      osc.connect(g);
+      g.connect(this.sfxGain!);
+      osc.start(start);
+      osc.stop(start + 0.27);
+    });
+  }
+
+  private playIncomingCallPhrase() {
+    if (!this.ringtoneActive || !this.canPlayAlert()) return;
+
+    if (this.inGameSuspended) {
+      this.startRingtoneFallbackAudio();
+      return;
+    }
+
+    const ctx = this.ensureContext();
+    const targetNode = this.alertGain || this.sfxGain;
+    if (!ctx || !targetNode || ctx.state !== 'running') {
+      this.startRingtoneFallbackAudio();
+      return;
+    }
+    this.stopRingtoneFallbackAudio();
+    const now = ctx.currentTime;
+
+    // Warm ethereal pad chord underneath the incoming call ringtone
+    const padFreqs = [164.81, 246.94, 329.63];
+    padFreqs.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.detune.setValueAtTime((i - 1) * 5, now);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.095, now + 0.16);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 2.05);
+      osc.connect(g);
+      g.connect(targetNode);
+      osc.start(now);
+      osc.stop(now + 2.1);
+
+      const handle = {
+        stop: () => {
+          try {
+            osc.stop();
+          } catch {
+          }
+        },
+        disconnect: () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+          }
+        },
+      };
+      this.ringtoneNodes.add(handle);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          this.ringtoneNodes.delete(handle);
+        }, 2200);
+      }
+    });
+
+    // Signature incoming call melodic motif (E5 -> G#5 -> B5 -> E6 -> D#6 -> B5)
+    const motif = [
+      { freq: 659.25, delay: 0.02, dur: 0.34 },
+      { freq: 830.61, delay: 0.18, dur: 0.34 },
+      { freq: 987.77, delay: 0.34, dur: 0.38 },
+      { freq: 1318.51, delay: 0.54, dur: 0.52 },
+      { freq: 1174.66, delay: 0.86, dur: 0.32 },
+      { freq: 987.77, delay: 1.06, dur: 0.72 },
+    ];
+    motif.forEach((note, idx) => {
+      const start = now + note.delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = idx % 2 === 0 ? 'triangle' : 'sine';
+      osc.frequency.setValueAtTime(note.freq, start);
+      g.gain.setValueAtTime(0.0001, start);
+      g.gain.linearRampToValueAtTime(0.22, start + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0001, start + note.dur);
+      osc.connect(g);
+      g.connect(targetNode);
+      osc.start(start);
+      osc.stop(start + note.dur + 0.04);
+
+      const handle = {
+        stop: () => {
+          try {
+            osc.stop();
+          } catch {
+          }
+        },
+        disconnect: () => {
+          try {
+            osc.disconnect();
+            g.disconnect();
+          } catch {
+          }
+        },
+      };
+      this.ringtoneNodes.add(handle);
+      if (typeof window !== 'undefined') {
+        window.setTimeout(() => {
+          this.ringtoneNodes.delete(handle);
+        }, (note.delay + note.dur) * 1000 + 120);
+      }
+    });
+  }
+
+  public startIncomingCallRingtone() {
+    if (this.ringtoneActive || !this.canPlayAlert()) return;
+    this.ringtoneActive = true;
+    this.syncChannelGains();
+    if (
+      this.activeEntry &&
+      this.activeEntry.state !== 'disposed' &&
+      this.activeEntry.state !== 'fading-out' &&
+      this.activeEntry.state !== 'blocked'
+    ) {
+      this.fadeActiveEntryVolume(this.activeEntry, this.getTargetCustomVolume(), 320);
+    }
+
+    this.playIncomingCallPhrase();
+    if (typeof window !== 'undefined') {
+      if (this.ringtoneLoopTimer !== null) {
+        window.clearInterval(this.ringtoneLoopTimer);
+      }
+      this.ringtoneLoopTimer = window.setInterval(() => {
+        if (!this.ringtoneActive) return;
+        this.playIncomingCallPhrase();
+      }, 2600);
+    }
+  }
+
+  public stopIncomingCallRingtone() {
+    const wasActive = this.ringtoneActive;
+    this.ringtoneActive = false;
+    if (this.ringtoneLoopTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.ringtoneLoopTimer);
+      this.ringtoneLoopTimer = null;
+    }
+    this.stopRingtoneFallbackAudio();
+    this.ringtoneNodes.forEach((node) => {
+      node.stop();
+      node.disconnect();
+    });
+    this.ringtoneNodes.clear();
+    if (wasActive) {
+      this.syncChannelGains();
+      if (
+        this.activeEntry &&
+        this.activeEntry.state !== 'disposed' &&
+        this.activeEntry.state !== 'fading-out' &&
+        this.activeEntry.state !== 'blocked'
+      ) {
+        this.fadeActiveEntryVolume(this.activeEntry, this.getTargetCustomVolume(), 480);
+      }
+    }
   }
 }
 

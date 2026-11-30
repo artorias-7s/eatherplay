@@ -108,8 +108,9 @@ for %%F in ("dist\*.exe") do echo     %%~nxF
 if exist "dist\latest.yml" echo     latest.yml
 for %%F in ("dist\*.blockmap") do echo     %%~nxF
 echo.
-echo   Upload both the .exe and latest.yml to:
-echo   https://github.com/artorias-7s/AetherPlay-/releases
+echo   Use GitHub tag: v%CURRENT_VER%
+echo   Upload the .exe, latest.yml, and .blockmap (if present) to:
+echo   https://github.com/artorias-7s/AetherPlay/releases
 echo ============================================================
 echo.
 explorer "dist"

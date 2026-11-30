@@ -26,6 +26,7 @@ CREATE SEQUENCE IF NOT EXISTS public.player_tag_seq START 1 INCREMENT 1;
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   username TEXT NOT NULL CHECK (char_length(username) BETWEEN 2 AND 24),
+  username_changed_at TIMESTAMPTZ DEFAULT NULL,
   tag_code TEXT UNIQUE NOT NULL,
   avatar_url TEXT DEFAULT '',
   avatar_is_video BOOLEAN NOT NULL DEFAULT FALSE,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 );
 
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS profile_effect TEXT NOT NULL DEFAULT 'none';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS username_changed_at TIMESTAMPTZ DEFAULT NULL;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_persona TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_bronze INT NOT NULL DEFAULT 0;
 ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS steam_trophy_silver INT NOT NULL DEFAULT 0;
@@ -681,6 +683,18 @@ USING (
   expires_at > now()
   AND public.is_caller_active()
   AND (sender_id = auth.uid() OR recipient_id = auth.uid())
+)
+WITH CHECK (
+  public.is_caller_active()
+  AND (sender_id = auth.uid() OR recipient_id = auth.uid())
+);
+
+DROP POLICY IF EXISTS "chat_delete_own" ON public.chat_messages;
+CREATE POLICY "chat_delete_own" ON public.chat_messages
+FOR DELETE TO authenticated
+USING (
+  sender_id = auth.uid()
+  AND public.is_caller_active()
 );
 
 -- Party Groups & Ephemeral Party Messages RLS
@@ -757,6 +771,20 @@ FOR UPDATE TO authenticated
 USING (
   sender_id = auth.uid()
   AND created_at > (now() - interval '24 hours')
+  AND public.is_caller_active()
+  AND public.is_party_member(group_id)
+)
+WITH CHECK (
+  sender_id = auth.uid()
+  AND public.is_caller_active()
+  AND public.is_party_member(group_id)
+);
+
+DROP POLICY IF EXISTS "party_messages_delete_own" ON public.party_messages;
+CREATE POLICY "party_messages_delete_own" ON public.party_messages
+FOR DELETE TO authenticated
+USING (
+  sender_id = auth.uid()
   AND public.is_caller_active()
   AND public.is_party_member(group_id)
 );

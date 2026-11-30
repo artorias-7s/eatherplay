@@ -6,63 +6,60 @@ import { useController } from '../context/ControllerContext';
 
 export interface GameCard2DProps {
   game: ExeGame;
+  index: number;
   themeId: ThemeId;
   isSelected: boolean;
-  offsetFromCenter?: number;
+  navDirection?: 1 | -1;
+  visualOffset?: number;
+  eagerImage?: boolean;
   gameRunning?: boolean;
-  onSelect: () => void;
+  onSelectIndex: (index: number) => void;
   onLaunch: () => void;
 }
 
-const MAX_TILT_DEG = 9.5;
+const MAX_TILT_DEG = 12.5;
 const POINTER_TILT_SCALE = 1;
 
 function clampUnit(v: number): number {
   return Math.max(-1, Math.min(1, v));
 }
 
-const GameCard2DInner: React.FC<GameCard2DProps> = ({
-  game,
-  themeId,
-  isSelected,
-  offsetFromCenter = 0,
-  gameRunning = false,
-  onSelect,
-  onLaunch,
+interface TiltDomRefs {
+  tiltStageRef: React.RefObject<HTMLDivElement | null>;
+  ringRef: React.RefObject<HTMLDivElement | null>;
+  sheenRef: React.RefObject<HTMLDivElement | null>;
+  badgeLayerRef: React.RefObject<HTMLDivElement | null>;
+  coverLayerRef: React.RefObject<HTMLDivElement | null>;
+  pointerTargetRef: React.MutableRefObject<{ x: number; y: number; active: boolean }>;
+  startLoopRef: React.MutableRefObject<(() => void) | null>;
+}
+
+const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
+  tiltStageRef,
+  ringRef,
+  sheenRef,
+  badgeLayerRef,
+  coverLayerRef,
+  pointerTargetRef,
+  startLoopRef,
 }) => {
-  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
-  const coverSrc = game.coverUrl || game.cover || game.boxArt || '';
-  const [imgFailed, setImgFailed] = useState(false);
-  const [hovered, setHovered] = useState(false);
+  const { activeScope, launcherZone, rightStickRef, subscribeRightStick } =
+    useController();
+  const carouselStickActive =
+    activeScope === 'launcher' && launcherZone === 'carousel';
+
   const [reducedMotion, setReducedMotion] = useState(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false,
   );
 
-  const { rightStickRef, subscribeRightStick } = useController();
-
-  const tiltStageRef = useRef<HTMLDivElement | null>(null);
-  const ringRef = useRef<HTMLDivElement | null>(null);
-  const sheenRef = useRef<HTMLDivElement | null>(null);
-  const badgeLayerRef = useRef<HTMLDivElement | null>(null);
-  const coverLayerRef = useRef<HTMLDivElement | null>(null);
-
   const stickTargetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const pointerTargetRef = useRef<{ x: number; y: number; active: boolean }>({
-    x: 0,
-    y: 0,
-    active: false,
-  });
   const currentTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
 
-  const canTilt = isSelected && !gameRunning && !reducedMotion;
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [coverSrc]);
+  const allowAmbientFloat = !reducedMotion;
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -79,29 +76,31 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
       const rotX = -ny * MAX_TILT_DEG;
 
       if (tiltStageRef.current) {
-        tiltStageRef.current.style.transform = `perspective(1050px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`;
+        tiltStageRef.current.style.transform = elevated
+          ? `perspective(1050px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`
+          : 'none';
       }
       if (coverLayerRef.current) {
         coverLayerRef.current.style.transform = elevated
-          ? `translate3d(${(-nx * 5.5).toFixed(2)}px, ${(-ny * 5.5).toFixed(2)}px, 0) scale3d(1.03, 1.03, 1)`
-          : 'translate3d(0, 0, 0) scale3d(1, 1, 1)';
+          ? `translate3d(${(-nx * 5).toFixed(2)}px, ${(-ny * 5).toFixed(2)}px, 0) scale3d(1.03, 1.03, 1)`
+          : 'none';
       }
       if (sheenRef.current) {
         sheenRef.current.style.transform = `translate3d(${(-nx * 24).toFixed(2)}%, ${(-ny * 24).toFixed(2)}%, 0)`;
-        sheenRef.current.style.opacity = elevated ? (mag * 0.72).toFixed(3) : '0';
+        sheenRef.current.style.opacity = elevated ? (0.08 + mag * 0.6).toFixed(3) : '0';
       }
       if (ringRef.current) {
         ringRef.current.style.transform = elevated
-          ? `translate3d(0, 0, ${(6 + mag * 5).toFixed(2)}px)`
-          : 'translate3d(0, 0, 0px)';
+          ? `translate3d(0, 0, ${(2 + mag * 2).toFixed(2)}px)`
+          : 'none';
       }
       if (badgeLayerRef.current) {
         badgeLayerRef.current.style.transform = elevated
-          ? `translate3d(${(nx * 4).toFixed(2)}px, ${(ny * 4).toFixed(2)}px, ${(16 + mag * 6).toFixed(2)}px)`
-          : 'translate3d(0, 0, 0px)';
+          ? `translate3d(${(nx * 5).toFixed(2)}px, ${(ny * 5).toFixed(2)}px, ${(18 + mag * 8).toFixed(2)}px)`
+          : 'none';
       }
     },
-    [],
+    [badgeLayerRef, coverLayerRef, ringRef, sheenRef, tiltStageRef],
   );
 
   const stopLoop = useCallback(() => {
@@ -113,10 +112,10 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
   }, []);
 
   const startTiltLoop = useCallback(() => {
-    if (!canTilt || rafRef.current !== null) return;
+    if (rafRef.current !== null) return;
 
     const step = (now: number) => {
-      if (!canTilt) {
+      if (typeof document !== 'undefined' && document.hidden) {
         stopLoop();
         return;
       }
@@ -128,8 +127,20 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
       const stick = stickTargetRef.current;
       const pointer = pointerTargetRef.current;
       const hasStick = Math.abs(stick.x) > 0.001 || Math.abs(stick.y) > 0.001;
-      const targetX = hasStick ? stick.x : pointer.active ? pointer.x : 0;
-      const targetY = hasStick ? stick.y : pointer.active ? pointer.y : 0;
+
+      let targetX = 0;
+      let targetY = 0;
+      if (hasStick) {
+        targetX = stick.x;
+        targetY = stick.y;
+      } else if (pointer.active) {
+        targetX = pointer.x;
+        targetY = pointer.y;
+      } else if (allowAmbientFloat) {
+        const t = now * 0.0011;
+        targetX = Math.sin(t) * 0.16;
+        targetY = Math.cos(t * 0.82) * 0.11;
+      }
 
       const alpha = 1 - Math.exp(-15 * dt);
       const curr = currentTiltRef.current;
@@ -137,6 +148,7 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
       curr.y += (targetY - curr.y) * alpha;
 
       const settled =
+        !allowAmbientFloat &&
         Math.abs(targetX) < 0.001 &&
         Math.abs(targetY) < 0.001 &&
         Math.abs(curr.x) < 0.0015 &&
@@ -155,22 +167,18 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
     };
 
     rafRef.current = requestAnimationFrame(step);
-  }, [applyTiltDom, canTilt, stopLoop]);
+  }, [allowAmbientFloat, applyTiltDom, pointerTargetRef, stopLoop]);
 
   useEffect(() => {
-    if (!canTilt) {
-      stopLoop();
-      stickTargetRef.current = { x: 0, y: 0 };
-      pointerTargetRef.current = { x: 0, y: 0, active: false };
-      currentTiltRef.current = { x: 0, y: 0 };
-      applyTiltDom(0, 0, false);
-      return;
-    }
-
-    const initialStick = rightStickRef.current;
+    startLoopRef.current = startTiltLoop;
+    const initialStick = carouselStickActive
+      ? rightStickRef.current
+      : { x: 0, y: 0 };
     stickTargetRef.current = { x: initialStick.x, y: initialStick.y };
     applyTiltDom(currentTiltRef.current.x, currentTiltRef.current.y, true);
+
     if (
+      allowAmbientFloat ||
       Math.abs(initialStick.x) > 0.001 ||
       Math.abs(initialStick.y) > 0.001 ||
       pointerTargetRef.current.active
@@ -179,36 +187,117 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
     }
 
     const unsubscribe = subscribeRightStick((sx, sy) => {
-      stickTargetRef.current = { x: sx, y: sy };
+      stickTargetRef.current = carouselStickActive
+        ? { x: sx, y: sy }
+        : { x: 0, y: 0 };
       startTiltLoop();
     });
 
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        startTiltLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
     return () => {
+      startLoopRef.current = null;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       unsubscribe();
       stopLoop();
+      stickTargetRef.current = { x: 0, y: 0 };
+      pointerTargetRef.current = { x: 0, y: 0, active: false };
+      currentTiltRef.current = { x: 0, y: 0 };
+      applyTiltDom(0, 0, false);
     };
-  }, [applyTiltDom, canTilt, rightStickRef, startTiltLoop, stopLoop, subscribeRightStick]);
+  }, [
+    allowAmbientFloat,
+    applyTiltDom,
+    carouselStickActive,
+    pointerTargetRef,
+    rightStickRef,
+    startLoopRef,
+    startTiltLoop,
+    stopLoop,
+    subscribeRightStick,
+  ]);
+
+  return null;
+};
+
+const GameCard2DInner: React.FC<GameCard2DProps> = ({
+  game,
+  index,
+  themeId,
+  isSelected,
+  navDirection = 1,
+  visualOffset = 0,
+  eagerImage = true,
+  gameRunning = false,
+  onSelectIndex,
+  onLaunch,
+}) => {
+  const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
+  const coverSrc = game.coverUrl || game.cover || game.boxArt || '';
+  const [imgFailed, setImgFailed] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [switchPulse, setSwitchPulse] = useState<{ key: number; dir: 1 | -1 } | null>(
+    null,
+  );
+
+  const prevSelectedRef = useRef(isSelected);
+  const tiltStageRef = useRef<HTMLDivElement | null>(null);
+  const ringRef = useRef<HTMLDivElement | null>(null);
+  const sheenRef = useRef<HTMLDivElement | null>(null);
+  const badgeLayerRef = useRef<HTMLDivElement | null>(null);
+  const coverLayerRef = useRef<HTMLDivElement | null>(null);
+  const pointerTargetRef = useRef<{ x: number; y: number; active: boolean }>({
+    x: 0,
+    y: 0,
+    active: false,
+  });
+  const startLoopRef = useRef<(() => void) | null>(null);
+
+  const canTilt = isSelected && !gameRunning;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [coverSrc]);
+
+  useEffect(() => {
+    if (isSelected && !prevSelectedRef.current && !gameRunning) {
+      setSwitchPulse((prev) => ({
+        key: (prev?.key ?? 0) + 1,
+        dir: navDirection,
+      }));
+    } else if (!isSelected && switchPulse !== null) {
+      setSwitchPulse(null);
+    }
+    prevSelectedRef.current = isSelected;
+  }, [gameRunning, isSelected, navDirection, switchPulse]);
 
   const activeHighlight = isSelected || hovered;
   const sourceLabel =
     game.source === 'steam' ? 'Steam' : game.source === 'epic' ? 'Epic' : 'PC';
 
-  const cardTransform = isSelected
-    ? 'scale3d(1.12, 1.12, 1) translate3d(0, -8px, 0)'
-    : hovered
-      ? 'scale3d(0.98, 0.98, 1) translate3d(0, -2px, 0)'
-      : 'scale3d(0.92, 0.92, 1) translate3d(0, 0, 0)';
+  const clampedOffset = Math.max(-2, Math.min(2, visualOffset));
+  const absOffset = Math.abs(clampedOffset);
 
-  const cardOpacity = isSelected ? 1 : hovered ? 0.92 : 0.72;
-  const cardZIndex = isSelected ? 20 : hovered ? 10 : 1;
+  // Keep the 3rd+ cards on both sides (|offset| >= 2) strictly upright and vertically centered
+  // so they never skew, drop off-axis, or detach from their frame edges.
+  let cardTransform = 'scale3d(0.88, 0.88, 1) translate3d(0, 0, 0)';
+  if (isSelected) {
+    cardTransform = 'scale3d(1.09, 1.09, 1) translate3d(0, -6px, 0)';
+  } else if (absOffset === 1) {
+    const gentleYaw = -clampedOffset * (hovered ? 2.5 : 5);
+    const neighborScale = hovered ? 0.98 : 0.93;
+    cardTransform = `perspective(1200px) rotateY(${gentleYaw.toFixed(1)}deg) scale3d(${neighborScale}, ${neighborScale}, 1) translate3d(0, 0, 0)`;
+  } else {
+    const outerScale = hovered ? 0.95 : 0.88;
+    cardTransform = `scale3d(${outerScale}, ${outerScale}, 1) translate3d(0, 0, 0)`;
+  }
 
-  const clampedOffset = Math.max(-2, Math.min(2, offsetFromCenter));
-  const coverParallaxX = isSelected ? 0 : -clampedOffset * 7;
-  const coverTransform = isSelected
-    ? hovered
-      ? 'scale3d(1.04, 1.04, 1) translate3d(0, 0, 0)'
-      : 'scale3d(1.01, 1.01, 1) translate3d(0, 0, 0)'
-    : `scale3d(1.07, 1.07, 1) translate3d(${coverParallaxX}px, 0, 0)`;
+  const cardZIndex = isSelected ? 20 : hovered ? 12 : Math.max(1, 5 - absOffset);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!canTilt) return;
@@ -221,14 +310,14 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
       y: ny * POINTER_TILT_SCALE,
       active: true,
     };
-    startTiltLoop();
+    startLoopRef.current?.();
   };
 
   const handleMouseLeave = () => {
     setHovered(false);
     if (pointerTargetRef.current.active) {
       pointerTargetRef.current = { x: 0, y: 0, active: false };
-      startTiltLoop();
+      startLoopRef.current?.();
     }
   };
 
@@ -236,6 +325,7 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
     <div
       data-focusable="true"
       data-controller-focusable="true"
+      data-selected-card={isSelected ? 'true' : 'false'}
       role="button"
       tabIndex={0}
       aria-label={`${game.title} (${sourceLabel})`}
@@ -247,7 +337,7 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
         if (isSelected) {
           onLaunch();
         } else {
-          onSelect();
+          onSelectIndex(index);
         }
       }}
       onKeyDown={(e) => {
@@ -256,98 +346,156 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
           if (isSelected) {
             onLaunch();
           } else {
-            onSelect();
+            onSelectIndex(index);
           }
         }
       }}
       style={{
         transform: cardTransform,
-        opacity: cardOpacity,
         zIndex: cardZIndex,
       }}
-      className="group relative shrink-0 w-[205px] sm:w-[235px] lg:w-[258px] aspect-[2/3] cursor-pointer select-none aether-spring-transition focus:outline-none"
+      className="group relative shrink-0 w-[205px] sm:w-[235px] lg:w-[258px] aspect-[2/3] cursor-pointer select-none aether-card-transition focus:outline-none"
     >
+      {canTilt && (
+        <SelectedCardTiltRig
+          tiltStageRef={tiltStageRef}
+          ringRef={ringRef}
+          sheenRef={sheenRef}
+          badgeLayerRef={badgeLayerRef}
+          coverLayerRef={coverLayerRef}
+          pointerTargetRef={pointerTargetRef}
+          startLoopRef={startLoopRef}
+        />
+      )}
+
       <div
         ref={tiltStageRef}
         className="relative w-full h-full"
         style={{
-          transformStyle: 'preserve-3d',
-          transform: 'perspective(1050px) rotateX(0deg) rotateY(0deg)',
+          transformStyle: canTilt ? 'preserve-3d' : undefined,
           willChange: canTilt ? 'transform' : undefined,
         }}
       >
-        {!gameRunning && (
+        <div
+          key={switchPulse ? `switch-3d-${switchPulse.key}` : 'switch-3d-idle'}
+          onAnimationEnd={() => setSwitchPulse(null)}
+          className={`relative w-full h-full ${
+            switchPulse && canTilt
+              ? switchPulse.dir >= 0
+                ? 'aether-card-3d-switch-next'
+                : 'aether-card-3d-switch-prev'
+              : ''
+          }`}
+          style={{
+            transformStyle: canTilt ? 'preserve-3d' : undefined,
+          }}
+        >
+        {isSelected && !gameRunning && (
           <div
             aria-hidden="true"
-            className={`aether-card-ambient-glow pointer-events-none absolute -inset-4 rounded-[34px] blur-2xl aether-opacity-transition ${
-              activeHighlight ? 'opacity-90' : 'opacity-0'
-            }`}
+            className="aether-card-ambient-glow pointer-events-none absolute -inset-7 rounded-[42px] opacity-90 aether-opacity-transition"
             style={{
-              transform: 'translate3d(0, 0, -24px)',
-              background: `radial-gradient(circle at 50% 45%, ${theme.accentHex}58, ${theme.secondaryHex}28 55%, transparent 78%)`,
+              transform: 'translate3d(0, 0, -20px)',
+              background: `radial-gradient(circle at 50% 48%, ${theme.accentHex}4a 0%, ${theme.secondaryHex}20 42%, transparent 72%)`,
             }}
           />
         )}
 
         <div
-          className="relative w-full h-full rounded-[24px] p-[2px] bg-white/10"
-          style={{ transformStyle: 'preserve-3d' }}
+          className="relative w-full h-full rounded-[24px] p-[2px] bg-[#0B101B]"
+          style={{
+            transformStyle: canTilt ? 'preserve-3d' : undefined,
+            boxShadow:
+              activeHighlight && !gameRunning
+                ? `0 22px 46px -14px rgba(0, 0, 0, 0.88), 0 0 24px ${theme.accentHex}44`
+                : '0 14px 32px -12px rgba(0, 0, 0, 0.72)',
+          }}
         >
           <div
             ref={ringRef}
             aria-hidden="true"
             className={`pointer-events-none absolute inset-0 rounded-[24px] aether-opacity-transition ${
-              activeHighlight ? 'opacity-100' : 'opacity-0'
+              activeHighlight ? 'opacity-100' : 'opacity-25'
             }`}
             style={{
-              transform: canTilt ? 'translate3d(0, 0, 8px)' : 'translate3d(0, 0, 0px)',
-              ...(gameRunning
-                ? { backgroundColor: theme.accentHex }
-                : {
-                    backgroundImage: `linear-gradient(125deg, ${theme.accentHex}, #ffffff, ${theme.secondaryHex}, ${theme.accentHex})`,
-                    boxShadow: `0 22px 46px -14px rgba(0, 0, 0, 0.88), 0 0 26px ${theme.accentHex}48`,
-                  }),
+              padding: '2px',
+              WebkitMask:
+                'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+              WebkitMaskComposite: 'xor',
+              mask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
+              maskComposite: 'exclude',
+              ...(activeHighlight
+                ? gameRunning
+                  ? { backgroundColor: theme.accentHex }
+                  : {
+                      backgroundImage: `linear-gradient(125deg, ${theme.accentHex}, #ffffff, ${theme.secondaryHex}, ${theme.accentHex})`,
+                    }
+                : { backgroundColor: 'rgba(255, 255, 255, 0.45)' }),
             }}
           />
 
-          <div className="relative z-10 w-full h-full rounded-[22px] overflow-hidden bg-[#0B101B]">
+          <div
+            className="relative z-10 w-full h-full rounded-[22px] overflow-hidden bg-[#0B101B]"
+            style={{
+              transform: canTilt ? 'translate3d(0, 0, 6px)' : undefined,
+              transformStyle: canTilt ? 'preserve-3d' : undefined,
+            }}
+          >
             <div ref={coverLayerRef} className="w-full h-full">
               {coverSrc && !imgFailed ? (
                 <img
                   src={coverSrc}
                   alt={game.title}
                   draggable={false}
+                  loading={eagerImage ? 'eager' : 'lazy'}
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   onError={() => setImgFailed(true)}
-                  style={{ transform: coverTransform }}
-                  className="w-full h-full object-cover aether-spring-transition"
-                />
-              ) : (
-              <div
-                className="w-full h-full flex flex-col items-center justify-center p-5 text-center relative overflow-hidden"
-                style={{
-                  background: `linear-gradient(155deg, ${theme.bgBaseHex} 0%, #141C2E 52%, #070A12 100%)`,
-                }}
-              >
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 opacity-35"
+                  className="w-full h-full object-cover object-center transition-transform duration-300 ease-out"
                   style={{
-                    background: `radial-gradient(circle at 50% 35%, ${theme.accentHex}40, transparent 68%)`,
+                    transform: isSelected
+                      ? hovered
+                        ? 'scale3d(1.03, 1.03, 1)'
+                        : 'scale3d(1.01, 1.01, 1)'
+                      : 'scale3d(1, 1, 1)',
                   }}
                 />
-                <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mb-4">
-                  <Gamepad2 className="w-7 h-7 text-slate-100" />
+              ) : (
+                <div
+                  className="w-full h-full flex flex-col items-center justify-center p-5 text-center relative overflow-hidden"
+                  style={{
+                    background: `linear-gradient(155deg, ${theme.bgBaseHex} 0%, #141C2E 52%, #070A12 100%)`,
+                  }}
+                >
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 opacity-35"
+                    style={{
+                      background: `radial-gradient(circle at 50% 35%, ${theme.accentHex}40, transparent 68%)`,
+                    }}
+                  />
+                  <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mb-4">
+                    <Gamepad2 className="w-7 h-7 text-slate-100" />
+                  </div>
+                  <p className="relative z-10 font-display text-base font-semibold text-white line-clamp-3 leading-snug">
+                    {game.title}
+                  </p>
+                  <span className="relative z-10 mt-2 text-[10px] font-mono uppercase tracking-widest text-slate-400">
+                    {sourceLabel}
+                  </span>
                 </div>
-                <p className="relative z-10 font-display text-base font-semibold text-white line-clamp-3 leading-snug">
-                  {game.title}
-                </p>
-                <span className="relative z-10 mt-2 text-[10px] font-mono uppercase tracking-widest text-slate-400">
-                  {sourceLabel}
-                </span>
-              </div>
               )}
             </div>
+
+            {/* Internal opaque-card dimming overlay: keeps unselected cards solid without letting background bleed through */}
+            {!isSelected && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 bg-[#06080D] aether-opacity-transition ${
+                  hovered ? 'opacity-10' : 'opacity-28'
+                }`}
+              />
+            )}
 
             {canTilt && (
               <div
@@ -391,13 +539,15 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
             ref={badgeLayerRef}
             className="pointer-events-none absolute inset-x-[2px] bottom-[2px] z-20 p-3.5 flex items-end justify-between gap-2"
             style={{
-              transform: canTilt ? 'translate3d(0, 0, 22px)' : 'translate3d(0, 0, 0px)',
+              transform: canTilt ? 'translate3d(0, 0, 18px)' : undefined,
             }}
           >
             <div className="min-w-0">
               <span
                 className={`inline-block px-2 py-0.5 rounded-md border border-white/15 text-[10px] font-semibold uppercase tracking-wider text-slate-100 ${
-                  gameRunning ? 'bg-[#090D16]/95' : 'bg-black/60 backdrop-blur-md'
+                  isSelected && !gameRunning
+                    ? 'bg-black/60 backdrop-blur-md'
+                    : 'bg-[#090D16]/90'
                 }`}
               >
                 {sourceLabel}
@@ -426,6 +576,7 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
               </button>
             )}
           </div>
+        </div>
         </div>
       </div>
     </div>
