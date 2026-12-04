@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Delete, Space, X } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import { ControllerGlyph, GamepadLayout } from './ControllerGlyph';
 
 interface ControllerKeyboardModalProps {
@@ -37,6 +38,7 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
   onConfirm,
   onCancel,
 }) => {
+  const { t, tr } = useLanguage();
   const [value, setValue] = useState(initialValue);
   const [shifted, setShifted] = useState(false);
 
@@ -98,12 +100,12 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
               id="controller-vk-title"
               className="font-display text-base font-semibold text-white"
             >
-              {label || 'Text Input'}
+              {label || tr('Text Input', 'Saisie de texte')}
             </h2>
             <button
               type="button"
               onClick={onCancel}
-              aria-label="Close virtual keyboard"
+              aria-label={tr('Close virtual keyboard', 'Fermer le clavier virtuel')}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
             >
               <X className="w-4 h-4" />
@@ -113,7 +115,12 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
           <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-[#06080D] border border-white/15 min-h-[48px]">
             <span className="font-mono text-base text-white break-all">
               {displayPreview || (
-                <span className="text-slate-500">Use controller or click keys to type...</span>
+                <span className="text-slate-500">
+                  {tr(
+                    'Use controller or click keys to type...',
+                    'Utilisez la manette ou cliquez sur les touches pour écrire...',
+                  )}
+                </span>
               )}
               <span className="inline-block w-0.5 h-4 bg-blue-400 align-middle ml-1" />
             </span>
@@ -160,7 +167,7 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
               className="col-span-4 h-11 rounded-lg bg-[#121826] hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-1.5 transition-colors"
             >
               <Space className="w-3.5 h-3.5" />
-              <span>Space</span>
+              <span>{t('Space')}</span>
             </button>
 
             <button
@@ -169,7 +176,7 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
               className="col-span-2 h-11 rounded-lg bg-[#121826] hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 inline-flex items-center justify-center gap-1 transition-colors"
             >
               <Delete className="w-3.5 h-3.5" />
-              <span>Del</span>
+              <span>{tr('Del', 'Suppr.')}</span>
             </button>
 
             <button
@@ -177,7 +184,7 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
               onClick={() => setValue('')}
               className="col-span-2 h-11 rounded-lg bg-[#121826] hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-300 transition-colors"
             >
-              Clear
+              {tr('Clear', 'Vider')}
             </button>
 
             <button
@@ -186,7 +193,7 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
               className="col-span-2 h-11 rounded-lg bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] inline-flex items-center justify-center gap-1 transition-colors"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>Done</span>
+              <span>{t('Done')}</span>
             </button>
           </div>
         </div>
@@ -195,29 +202,29 @@ export const ControllerKeyboardModal: React.FC<ControllerKeyboardModalProps> = (
           <div className="flex flex-wrap items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
-              <span>Type</span>
+              <span>{t('Type')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="x" layout={layout} />
-              <span>Backspace</span>
+              <span>{t('Backspace')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="y" layout={layout} />
-              <span>Space</span>
+              <span>{t('Space')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="lb" layout={layout} />
-              <span>Shift</span>
+              <span>{tr('Shift', 'Maj')}</span>
             </span>
           </div>
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="start" layout={layout} />
-              <span>Done</span>
+              <span>{t('Done')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="back" layout={layout} />
-              <span>Cancel</span>
+              <span>{t('Cancel')}</span>
             </span>
           </div>
         </div>

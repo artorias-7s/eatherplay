@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Ban, CheckCircle, Search, ShieldCheck, Users } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import {
   adminSearchUsers,
   adminSetUserBan,
@@ -16,6 +17,7 @@ interface AdminUserRow {
 }
 
 export const AdminPanel: React.FC = () => {
+  const { t, tr } = useLanguage();
   const [stats, setStats] = useState({ totalUsers: 0, onlineUsers: 0 });
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<AdminUserRow[]>([]);
@@ -40,13 +42,19 @@ export const AdminPanel: React.FC = () => {
     try {
       await adminSetUserBan(user.id, !user.is_banned);
       setStatusMsg(
-        `${user.username} ${user.tag_code} ${!user.is_banned ? 'banned' : 'unbanned'}.`,
+        `${user.username} ${user.tag_code} ${
+          !user.is_banned ? tr('banned', 'banni(e)') : tr('unbanned', 'débanni(e)')
+        }.`,
       );
       const list = await adminSearchUsers(query);
       setResults(list);
       loadStats();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Moderation update failed.');
+      setStatusMsg(
+        err instanceof Error
+          ? err.message
+          : tr('Moderation update failed.', 'Échec de la mise à jour de modération.'),
+      );
     }
   };
 
@@ -56,25 +64,28 @@ export const AdminPanel: React.FC = () => {
         <ShieldCheck className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <p className="text-xs font-semibold text-white">
-            Privacy-First Dev & Safety Console
+            {tr('Privacy-First Dev & Safety Console', 'Console développeur et sécurité axée confidentialité')}
           </p>
           <p className="text-xs text-slate-300">
-            Displays only aggregate account totals and moderation actions. IP addresses,
-            hardware IDs, browsing history, local files, and private messages are never
-            collected or shown.
+            {tr(
+              'Displays only aggregate account totals and moderation actions. IP addresses, hardware IDs, browsing history, local files, and private messages are never collected or shown.',
+              'Affiche uniquement les totaux agrégés et les actions de modération. Les adresses IP, identifiants matériels, historiques, fichiers locaux et messages privés ne sont jamais collectés ni affichés.',
+            )}
           </p>
         </div>
       </div>
 
       <div className="grid grid-cols-2 gap-4">
         <div className="p-4 rounded-xl bg-[#06080D] border border-white/10 space-y-1">
-          <p className="text-xs text-slate-400">Total Registered Accounts</p>
+          <p className="text-xs text-slate-400">
+            {tr('Total Registered Accounts', 'Comptes enregistrés au total')}
+          </p>
           <p className="font-display text-2xl font-semibold text-white tabular-nums">
             {stats.totalUsers}
           </p>
         </div>
         <div className="p-4 rounded-xl bg-[#06080D] border border-white/10 space-y-1">
-          <p className="text-xs text-slate-400">Currently Online</p>
+          <p className="text-xs text-slate-400">{tr('Currently Online', 'Actuellement en ligne')}</p>
           <p className="font-display text-2xl font-semibold text-emerald-400 tabular-nums">
             {stats.onlineUsers}
           </p>
@@ -92,7 +103,10 @@ export const AdminPanel: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search user by Gamertag or #00001..."
+            placeholder={tr(
+              'Search user by Gamertag or #00001...',
+              'Rechercher par Gamertag ou #00001...',
+            )}
             className="w-full bg-[#06080D] border border-white/10 rounded-xl pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500"
           />
         </div>
@@ -100,7 +114,7 @@ export const AdminPanel: React.FC = () => {
           type="submit"
           className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-medium text-white"
         >
-          Search
+          {t('Search')}
         </button>
       </form>
 
@@ -108,7 +122,12 @@ export const AdminPanel: React.FC = () => {
         {results.length === 0 ? (
           <div className="py-6 text-center text-xs text-slate-500 space-y-1">
             <Users className="w-5 h-5 mx-auto text-slate-600" />
-            <p>Search regular accounts to review moderation status</p>
+            <p>
+              {tr(
+                'Search regular accounts to review moderation status',
+                'Recherchez un compte pour consulter son statut de modération',
+              )}
+            </p>
           </div>
         ) : (
           results.map((u) => (
@@ -122,7 +141,9 @@ export const AdminPanel: React.FC = () => {
                   <span className="font-mono text-slate-400">{u.tag_code}</span>
                 </p>
                 <p className="text-[11px] text-slate-400">
-                  {u.is_banned ? `Banned (${u.ban_reason || 'Policy'})` : u.status}
+                  {u.is_banned
+                    ? `${tr('Banned', 'Banni')} (${u.ban_reason || tr('Policy', 'Règlement')})`
+                    : u.status}
                 </p>
               </div>
               <button
@@ -137,12 +158,12 @@ export const AdminPanel: React.FC = () => {
                 {u.is_banned ? (
                   <>
                     <CheckCircle className="w-3.5 h-3.5" />
-                    <span>Unban</span>
+                    <span>{tr('Unban', 'Débannir')}</span>
                   </>
                 ) : (
                   <>
                     <Ban className="w-3.5 h-3.5" />
-                    <span>Ban</span>
+                    <span>{tr('Ban', 'Bannir')}</span>
                   </>
                 )}
               </button>

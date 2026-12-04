@@ -1,7 +1,7 @@
 {
   "name": "aetherplay",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.1.2",
   "description": "AetherPlay Next-Gen Windows PC Game Launcher",
   "author": "AetherPlay",
   "type": "module",
@@ -20,6 +20,9 @@
     "appId": "com.aetherplay.launcher",
     "productName": "AetherPlay",
     "asar": true,
+    "asarUnpack": [
+      "node_modules/7zip-bin/**/*"
+    ],
     "npmRebuild": false,
     "directories": {
       "output": "dist"
@@ -61,6 +64,7 @@
     }
   },
   "dependencies": {
+    "7zip-bin": "^5.2.0",
     "@google/genai": "^2.4.0",
     "@react-three/fiber": "^9.8.2",
     "@supabase/supabase-js": "^2.119.2",

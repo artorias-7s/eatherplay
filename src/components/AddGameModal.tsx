@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FolderPlus, Play, ScanSearch, Search, X } from 'lucide-react';
+import { Cpu, Disc, FolderOpen, FolderPlus, FolderSearch, Play, ScanSearch, Search, X } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
-import { ExeGame } from '../types/launcher';
+import { useLanguage } from '../context/LanguageContext';
+import { EmulatorId, EmulatorStatusesMap, ExeGame } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import { ControllerGlyph } from './ControllerGlyph';
 
@@ -9,22 +10,31 @@ interface AddGameModalProps {
   isOpen: boolean;
   scanningGames: boolean;
   games?: ExeGame[];
+  emulatorStatuses?: EmulatorStatusesMap;
   onClose: () => void;
   onPickExe: () => void;
   onScanInstalled: () => void;
   onSelectLibraryGame?: (gameId: string) => void;
+  onAddConsoleGame?: (emulatorId: EmulatorId, pickFolder?: boolean) => void;
+  onScanConsoleFolder?: (emulatorId: EmulatorId) => void;
+  onOpenEmulatorsSettings?: () => void;
 }
 
 export const AddGameModal: React.FC<AddGameModalProps> = ({
   isOpen,
   scanningGames,
   games = [],
+  emulatorStatuses,
   onClose,
   onPickExe,
   onScanInstalled,
   onSelectLibraryGame,
+  onAddConsoleGame,
+  onScanConsoleFolder,
+  onOpenEmulatorsSettings,
 }) => {
   const { layout } = useController();
+  const { t, tr } = useLanguage();
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -74,16 +84,16 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
               id="add-game-modal-title"
               className="font-display text-lg font-semibold text-white"
             >
-              Search Games &amp; .exe
+              {t('Search Games & .exe')}
             </h2>
             <p className="text-xs text-slate-400">
-              Search installed games by title or .exe path, or browse for a Windows executable
+              {t('Search installed games by title or .exe path, or browse for a Windows executable')}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close Search Games & .exe dialog"
+            aria-label={t('Close')}
             className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white transition-colors"
           >
             <X className="w-4 h-4" />
@@ -99,10 +109,10 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
                   type="text"
                   data-focusable="true"
                   data-controller-default="true"
-                  data-vk-label="Search Games & .exe"
+                  data-vk-label={t('Search Games & .exe')}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search games or .exe path..."
+                  placeholder={t('Search games or .exe path...')}
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#06080D] border border-white/15 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
                 />
               </div>
@@ -145,7 +155,10 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
                 </div>
               ) : (
                 <p className="text-xs text-slate-400 px-1 py-1">
-                  No library titles matching &ldquo;{query}&rdquo;.
+                  {tr(
+                    `No library titles matching "${query}".`,
+                    `Aucun jeu de la bibliothèque ne correspond à « ${query} ».`,
+                  )}
                 </p>
               )}
             </div>
@@ -167,9 +180,9 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
                 <FolderPlus className="w-5 h-5 text-[#06080D]" />
               </div>
               <div>
-                <p className="text-sm font-semibold text-[#06080D]">Add Game (.exe Picker)</p>
+                <p className="text-sm font-semibold text-[#06080D]">{t('Add Game (.exe Picker)')}</p>
                 <p className="text-xs text-slate-700">
-                  Browse for any Windows .exe and fetch 2D cover art
+                  {t('Browse for any Windows .exe and fetch 2D cover art')}
                 </p>
               </div>
             </button>
@@ -190,27 +203,138 @@ export const AddGameModal: React.FC<AddGameModalProps> = ({
               </div>
               <div>
                 <p className="text-sm font-semibold text-white">
-                  {scanningGames ? 'Scanning Installed Games...' : 'Scan Installed Games'}
+                  {scanningGames ? t('Scanning Installed Games...') : t('Scan Installed Games')}
                 </p>
                 <p className="text-xs text-slate-300">
-                  Auto-detect Steam &amp; Epic Games installed on Windows 11
+                  {t('Auto-detect Steam & Epic Games installed on Windows 11')}
                 </p>
               </div>
             </button>
           </div>
+
+          {(onAddConsoleGame || onOpenEmulatorsSettings) && (
+            <div className="space-y-2.5 pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-300">
+                  {tr('Console Emulators (Owned Backups Only)', 'Émulateurs console (copies légales uniquement)')}
+                </p>
+                {onOpenEmulatorsSettings && (
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      onClose();
+                      onOpenEmulatorsSettings();
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
+                  >
+                    <Cpu className="w-3 h-3" />
+                    <span>{tr('Setup Emulators', 'Configurer les émulateurs')}</span>
+                  </button>
+                )}
+              </div>
+
+              {onAddConsoleGame && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      onClose();
+                      onAddConsoleGame('rpcs3', false);
+                    }}
+                    className="p-3 rounded-xl bg-sky-500/10 hover:bg-sky-500/20 border border-sky-400/30 text-left space-y-1 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                        <Disc className="w-3.5 h-3.5 text-sky-300" />
+                        <span>{tr('Add PS3 Game', 'Ajouter jeu PS3')}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-sky-200">
+                        {emulatorStatuses?.rpcs3.installed ? 'RPCS3' : tr('Auto-DL', 'Auto')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate">EBOOT.BIN / .iso</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      onClose();
+                      onAddConsoleGame('pcsx2', false);
+                    }}
+                    className="p-3 rounded-xl bg-violet-500/10 hover:bg-violet-500/20 border border-violet-400/30 text-left space-y-1 transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white">
+                        <Disc className="w-3.5 h-3.5 text-violet-300" />
+                        <span>{tr('Add PS2 Game', 'Ajouter jeu PS2')}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-violet-200">
+                        {emulatorStatuses?.pcsx2.installed ? 'PCSX2' : tr('Auto-DL', 'Auto')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate">.iso / .chd / .cso</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-focusable="true"
+                    onClick={() => {
+                      audioEngine.playConfirm();
+                      onClose();
+                      onAddConsoleGame('rpcs3', true);
+                    }}
+                    className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-left flex items-center gap-2 text-xs text-slate-200 transition-colors"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+                    <span className="truncate">{tr('PS3 Folder (PS3_GAME)', 'Dossier PS3 (PS3_GAME)')}</span>
+                  </button>
+
+                  {onScanConsoleFolder && (
+                    <button
+                      type="button"
+                      data-focusable="true"
+                      onClick={() => {
+                        audioEngine.playConfirm();
+                        onClose();
+                        onScanConsoleFolder('pcsx2');
+                      }}
+                      className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-left flex items-center gap-2 text-xs text-slate-200 transition-colors"
+                    >
+                      <FolderSearch className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+                      <span className="truncate">{tr('Scan PS2 Backups Folder', 'Analyser dossier PS2')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <p className="text-[10px] text-slate-400 leading-relaxed">
+                {tr(
+                  'Anti-piracy notice: Add only backups dumped from discs you own. AetherPlay automatically installs official RPCS3 & PCSX2 software only.',
+                  'Politique anti-piratage : ajoutez uniquement vos propres sauvegardes. AetherPlay télécharge uniquement les émulateurs officiels RPCS3 et PCSX2.',
+                )}
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="px-6 py-3 border-t border-white/10 bg-[#080B12] flex items-center justify-between text-xs text-slate-400">
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="confirm" layout={layout} />
-            <span>Select / Jump</span>
+            <span>{t('Select / Jump')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="back" layout={layout} />
-            <span>Cancel</span>
+            <span>{t('Cancel')}</span>
           </span>
         </div>
       </div>
     </div>
   );
 };
+

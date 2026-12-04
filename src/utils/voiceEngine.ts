@@ -28,8 +28,8 @@ export interface RemoteScreenShare {
   stream: MediaStream;
 }
 
-export type ScreenShareResolutionId = '480p' | '720p' | '1080p' | '1440p';
-export type ScreenShareFps = 30 | 60;
+export type ScreenShareResolutionId = '480p' | '720p' | '1080p' | '1440p' | '2160p';
+export type ScreenShareFps = 30 | 60 | 120 | 144;
 
 export interface ScreenSharePreset {
   id: ScreenShareResolutionId;
@@ -44,6 +44,7 @@ export const SCREEN_SHARE_RESOLUTIONS: readonly ScreenSharePreset[] = [
   { id: '720p', label: '720p HD', width: 1280, height: 720, maxBitrate: 4_500_000 },
   { id: '1080p', label: '1080p FHD', width: 1920, height: 1080, maxBitrate: 8_500_000 },
   { id: '1440p', label: '1440p QHD', width: 2560, height: 1440, maxBitrate: 14_000_000 },
+  { id: '2160p', label: '2160p 4K UHD', width: 3840, height: 2160, maxBitrate: 22_000_000 },
 ] as const;
 
 export function getScreenSharePreset(
@@ -984,7 +985,13 @@ class VoiceEngine {
     }
 
     const resolution: ScreenShareResolutionId = options?.resolution || '1080p';
-    const fps: ScreenShareFps = options?.fps === 30 ? 30 : 60;
+    const fps: ScreenShareFps =
+      options?.fps === 30 ||
+      options?.fps === 60 ||
+      options?.fps === 120 ||
+      options?.fps === 144
+        ? options.fps
+        : 60;
 
     this.error = null;
     const stream = await this.captureDesktopMediaStream(

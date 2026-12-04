@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { useController } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { ControllerButtonName, ControllerGlyph } from './ControllerGlyph';
 
 export interface PromptHint {
@@ -29,6 +30,7 @@ export const ControllerPromptBar: React.FC<ControllerPromptBarProps> = ({
     activeScopeId,
     focusedControlKind,
   } = useController();
+  const { t } = useLanguage();
 
   const resolvedHints = useMemo<PromptHint[]>(() => {
     if (hints && hints.length > 0 && activeScope === 'launcher' && launcherZone === 'carousel') {
@@ -165,19 +167,19 @@ export const ControllerPromptBar: React.FC<ControllerPromptBarProps> = ({
         <span className="truncate">
           {leftText ||
             (gamepadConnected
-              ? gamepadName || 'Wireless Controller Active'
-              : 'Keyboard & Controller Ready')}
+              ? gamepadName || t('Wireless Controller Active')
+              : t('Keyboard & Controller Ready'))}
         </span>
       </div>
 
-      <div className="pointer-events-auto flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-4 py-2 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-[clamp(11px,0.78vw,12px)] text-slate-200 shadow-2xl">
+      <div className="pointer-events-auto flex flex-wrap items-center gap-x-3.5 gap-y-1.5 px-4 py-2 rounded-full bg-[#0B101B]/90 border border-white/15 text-[clamp(11px,0.78vw,12px)] text-slate-200 shadow-2xl">
         {resolvedHints.map((h) => (
           <span
             key={`${h.button}-${h.label}`}
             className="inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <ControllerGlyph button={h.button} layout={layout} />
-            <span>{h.label}</span>
+            <span>{t(h.label)}</span>
           </span>
         ))}
       </div>

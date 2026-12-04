@@ -4,14 +4,25 @@ import { normalizeProfileEffect } from '../components/ProfileEffectFrame';
 import { readLocalMediaBytes, type EmailConfirmedSignalPayload } from './platformBridge';
 import {
   ChatMessage,
+  DisplayNameFontId,
   ExeGame,
   FriendRecord,
   PartyGroup,
   PartyMessage,
+  ProfileBannerPresetId,
   ProfileEffectId,
+  ProfileNameplateId,
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
+import {
+  normalizeDisplayNameFont,
+  normalizeProfileBannerPreset,
+  normalizeProfileNameplate,
+  readLocalProfileCosmeticsCache,
+  saveLocalProfileCosmeticsCache,
+  type StoredProfileCosmetics,
+} from './profileCosmetics';
 import {
   evaluateTextSafety,
   isAllowedSafeGifUrl,
@@ -200,11 +211,22 @@ export async function initAutoSupabaseConnection(options: {
       if (!profRow || profRow.is_banned || disposed) return;
       activeUserId = user.id;
       await markOnline(user.id);
+      const metaCosmetics = (
+        user.user_metadata as { aether_cosmetics?: StoredProfileCosmetics } | undefined
+      )?.aether_cosmetics;
       if (!disposed) {
-        options.onSessionRestored?.(
-          mapProfileRow({ ...profRow, status: 'online' }, user.email || undefined),
-          nextRefresh,
+        const mapped = mapProfileRow(
+          { ...profRow, status: 'online' },
+          user.email || undefined,
+          metaCosmetics,
         );
+        saveLocalProfileCosmeticsCache(mapped.id, {
+          profileEffect: mapped.profileEffect,
+          bannerPreset: mapped.bannerPreset,
+          displayNameFont: mapped.displayNameFont,
+          nameplate: mapped.nameplate,
+        });
+        options.onSessionRestored?.(mapped, nextRefresh);
       }
     } catch (err) {
       logSupabaseError('attemptRestore', err);
@@ -269,7 +291,65 @@ export async function initAutoSupabaseConnection(options: {
   };
 }
 
-function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfile {
+const OPTIONAL_PROFILE_COLUMNS = [
+  'profile_effect',
+  'banner_preset',
+  'display_name_font',
+  'nameplate',
+  'username_changed_at',
+] as const;
+
+const unsupportedProfileColumns = new Set<string>();
+
+function recordObservedProfileRowColumns(row: Record<string, unknown> | null | undefined) {
+  if (!row || typeof row !== 'object') return;
+  if (!('id' in row) || !('username' in row) || !('status' in row)) return;
+  for (const col of OPTIONAL_PROFILE_COLUMNS) {
+    if (Object.prototype.hasOwnProperty.call(row, col)) {
+      unsupportedProfileColumns.delete(col);
+    } else {
+      unsupportedProfileColumns.add(col);
+    }
+  }
+}
+
+export function extractMissingProfileColumn(error: {
+  code?: string | null;
+  message?: string | null;
+} | null | undefined): string | null {
+  if (!error) return null;
+  const msg = String(error.message || '');
+  const quoted = msg.match(/Could not find the '([^']+)' column/i);
+  if (quoted?.[1]) return quoted[1].trim();
+  if (error.code === 'PGRST204' || /schema cache|does not exist/i.test(msg)) {
+    for (const col of OPTIONAL_PROFILE_COLUMNS) {
+      if (new RegExp(`\\b${col}\\b`, 'i').test(msg)) {
+        return col;
+      }
+    }
+  }
+  return null;
+}
+
+export function buildSupportedProfilePatch(
+  rawPatch: Record<string, unknown>,
+  unsupportedCols: ReadonlySet<string> = unsupportedProfileColumns,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawPatch)) {
+    if (value === undefined) continue;
+    if (unsupportedCols.has(key)) continue;
+    next[key] = value;
+  }
+  return next;
+}
+
+function mapProfileRow(
+  row: Record<string, unknown>,
+  email?: string,
+  metadataCosmetics?: StoredProfileCosmetics,
+): UserProfile {
+  recordObservedProfileRowColumns(row);
   const steamPersona = String(row.steam_persona || '');
   const bronze = Number(row.steam_trophy_bronze || 0);
   const silver = Number(row.steam_trophy_silver || 0);
@@ -314,8 +394,23 @@ function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfil
     Boolean(row.avatar_is_video) ||
     /\.(mp4|webm|mov|m4v)(\?|#|$)/i.test(cleanAvatarUrl);
 
+  const id = String(row.id || '');
+  const localCache = readLocalProfileCosmeticsCache(id);
+  const resolvedProfileEffect = normalizeProfileEffect(
+    row.profile_effect ?? metadataCosmetics?.profileEffect ?? localCache?.profileEffect,
+  );
+  const resolvedBannerPreset = normalizeProfileBannerPreset(
+    row.banner_preset ?? metadataCosmetics?.bannerPreset ?? localCache?.bannerPreset,
+  );
+  const resolvedDisplayNameFont = normalizeDisplayNameFont(
+    row.display_name_font ?? metadataCosmetics?.displayNameFont ?? localCache?.displayNameFont,
+  );
+  const resolvedNameplate = normalizeProfileNameplate(
+    row.nameplate ?? metadataCosmetics?.nameplate ?? localCache?.nameplate,
+  );
+
   return {
-    id: String(row.id || ''),
+    id,
     username: String(row.username || 'Player'),
     usernameChangedAt: row.username_changed_at
       ? String(row.username_changed_at)
@@ -326,7 +421,10 @@ function mapProfileRow(row: Record<string, unknown>, email?: string): UserProfil
     avatarIsVideo: inferredAvatarVideo,
     bannerUrl: cleanBannerUrl,
     accentColor: String(row.accent_color || '#3B82F6'),
-    profileEffect: normalizeProfileEffect(row.profile_effect),
+    profileEffect: resolvedProfileEffect,
+    bannerPreset: resolvedBannerPreset,
+    displayNameFont: resolvedDisplayNameFont,
+    nameplate: resolvedNameplate,
     bio: String(row.bio || ''),
     discordUsername: String(row.discord_username || ''),
     steamId64: String(row.steam_id64 || ''),
@@ -665,11 +763,23 @@ export async function signInCloudAccount(
     logSupabaseError('profiles.update (online)', statusErr);
   }
 
+  const metaCosmetics = (
+    authData.user.user_metadata as { aether_cosmetics?: StoredProfileCosmetics } | undefined
+  )?.aether_cosmetics;
+  const mappedProfile = mapProfileRow(
+    { ...profRow, status: 'online' },
+    authData.user.email || email.trim().toLowerCase(),
+    metaCosmetics,
+  );
+  saveLocalProfileCosmeticsCache(mappedProfile.id, {
+    profileEffect: mappedProfile.profileEffect,
+    bannerPreset: mappedProfile.bannerPreset,
+    displayNameFont: mappedProfile.displayNameFont,
+    nameplate: mappedProfile.nameplate,
+  });
+
   return {
-    profile: mapProfileRow(
-      { ...profRow, status: 'online' },
-      authData.user.email || email.trim().toLowerCase(),
-    ),
+    profile: mappedProfile,
     refreshToken: authData.session?.refresh_token,
     session: authData.session,
   };
@@ -807,8 +917,23 @@ export async function completeEmailConfirmationFromSignal(
     .update({ status: 'online', last_seen_at: new Date().toISOString() })
     .eq('id', user.id);
 
+  const metaCosmetics = (
+    user.user_metadata as { aether_cosmetics?: StoredProfileCosmetics } | undefined
+  )?.aether_cosmetics;
+  const mappedProfile = mapProfileRow(
+    { ...profRow, status: 'online' },
+    user.email || undefined,
+    metaCosmetics,
+  );
+  saveLocalProfileCosmeticsCache(mappedProfile.id, {
+    profileEffect: mappedProfile.profileEffect,
+    bannerPreset: mappedProfile.bannerPreset,
+    displayNameFont: mappedProfile.displayNameFont,
+    nameplate: mappedProfile.nameplate,
+  });
+
   return {
-    profile: mapProfileRow({ ...profRow, status: 'online' }, user.email || undefined),
+    profile: mappedProfile,
     refreshToken: session.refresh_token,
     session,
   };
@@ -825,6 +950,7 @@ export async function restoreCloudSession(
     userId: string,
     email?: string,
     nextRefreshToken?: string,
+    metadataCosmetics?: StoredProfileCosmetics,
   ): Promise<{ profile: UserProfile; refreshToken?: string } | null> => {
     const { data: profRow, error: profErr } = await sb
       .from('profiles')
@@ -840,8 +966,19 @@ export async function restoreCloudSession(
       .from('profiles')
       .update({ status: 'online', last_seen_at: new Date().toISOString() })
       .eq('id', userId);
+    const mapped = mapProfileRow(
+      { ...profRow, status: 'online' },
+      email || undefined,
+      metadataCosmetics,
+    );
+    saveLocalProfileCosmeticsCache(mapped.id, {
+      profileEffect: mapped.profileEffect,
+      bannerPreset: mapped.bannerPreset,
+      displayNameFont: mapped.displayNameFont,
+      nameplate: mapped.nameplate,
+    });
     return {
-      profile: mapProfileRow({ ...profRow, status: 'online' }, email || undefined),
+      profile: mapped,
       refreshToken: nextRefreshToken,
     };
   };
@@ -852,10 +989,16 @@ export async function restoreCloudSession(
     activeSession?.user &&
     (!expectedUserId || activeSession.user.id === expectedUserId)
   ) {
+    const metaCosmetics = (
+      activeSession.user.user_metadata as
+        | { aether_cosmetics?: StoredProfileCosmetics }
+        | undefined
+    )?.aether_cosmetics;
     const hydrated = await hydrateUser(
       activeSession.user.id,
       activeSession.user.email,
       activeSession.refresh_token,
+      metaCosmetics,
     );
     if (hydrated) return hydrated;
   }
@@ -876,10 +1019,16 @@ export async function restoreCloudSession(
     if (expectedUserId && data.user.id !== expectedUserId) {
       continue;
     }
+    const metaCosmetics = (
+      data.user.user_metadata as
+        | { aether_cosmetics?: StoredProfileCosmetics }
+        | undefined
+    )?.aether_cosmetics;
     const hydrated = await hydrateUser(
       data.user.id,
       data.user.email,
       data.session?.refresh_token,
+      metaCosmetics,
     );
     if (hydrated) return hydrated;
   }
@@ -897,6 +1046,9 @@ export async function updateCloudProfile(
     banner_url: string;
     accent_color: string;
     profile_effect: ProfileEffectId;
+    banner_preset: ProfileBannerPresetId;
+    display_name_font: DisplayNameFontId;
+    nameplate: ProfileNameplateId;
     bio: string;
     discord_username: string;
     steam_id64: string;
@@ -914,6 +1066,28 @@ export async function updateCloudProfile(
   const sb = getSupabase();
   if (!sb) throw new Error('Supabase not configured');
 
+  if (
+    patch.profile_effect !== undefined ||
+    patch.banner_preset !== undefined ||
+    patch.display_name_font !== undefined ||
+    patch.nameplate !== undefined
+  ) {
+    saveLocalProfileCosmeticsCache(userId, {
+      profileEffect: patch.profile_effect,
+      bannerPreset: patch.banner_preset,
+      displayNameFont: patch.display_name_font,
+      nameplate: patch.nameplate,
+    });
+    const mergedCosmetics = readLocalProfileCosmeticsCache(userId) || {};
+    sb.auth
+      .updateUser({
+        data: {
+          aether_cosmetics: mergedCosmetics,
+        },
+      })
+      .catch(() => undefined);
+  }
+
   let usernameActuallyChanged = false;
   let nextUsernameChangedAt: string | undefined;
 
@@ -926,11 +1100,36 @@ export async function updateCloudProfile(
     if (!check.allowed) throw new Error(check.reason);
     const sanitizedUsername = check.sanitizedText.trim();
 
-    const { data: currentRow } = await sb
-      .from('profiles')
-      .select('username, username_changed_at')
-      .eq('id', userId)
-      .maybeSingle();
+    let currentRow: { username?: string; username_changed_at?: string | null } | null = null;
+    if (unsupportedProfileColumns.has('username_changed_at')) {
+      const { data: baseRow } = await sb
+        .from('profiles')
+        .select('username')
+        .eq('id', userId)
+        .maybeSingle();
+      currentRow = baseRow as { username?: string } | null;
+    } else {
+      const { data: fullRow, error: fullRowErr } = await sb
+        .from('profiles')
+        .select('username, username_changed_at')
+        .eq('id', userId)
+        .maybeSingle();
+      if (
+        fullRowErr &&
+        (fullRowErr.code === 'PGRST204' ||
+          /username_changed_at/i.test(fullRowErr.message || ''))
+      ) {
+        unsupportedProfileColumns.add('username_changed_at');
+        const { data: fallbackRow } = await sb
+          .from('profiles')
+          .select('username')
+          .eq('id', userId)
+          .maybeSingle();
+        currentRow = fallbackRow as { username?: string } | null;
+      } else {
+        currentRow = fullRow as { username?: string; username_changed_at?: string | null } | null;
+      }
+    }
 
     const existingUsername = String(
       (currentRow as { username?: string } | null)?.username || '',
@@ -965,32 +1164,64 @@ export async function updateCloudProfile(
     patch.bio = check.sanitizedText;
   }
 
+  let activePatch = buildSupportedProfilePatch({
+    ...patch,
+    last_seen_at: new Date().toISOString(),
+  });
+
   let { data, error } = await sb
     .from('profiles')
-    .update({ ...patch, last_seen_at: new Date().toISOString() })
+    .update(activePatch)
     .eq('id', userId)
     .select('*')
     .single();
 
-  if (
-    error &&
-    (error.code === 'PGRST204' ||
-      /profile_effect|username_changed_at/i.test(error.message || ''))
-  ) {
-    const fallbackPatch = { ...patch };
-    if (/profile_effect/i.test(error.message || '')) {
-      delete fallbackPatch.profile_effect;
+  const maxSchemaRetries = OPTIONAL_PROFILE_COLUMNS.length + 3;
+  for (let attempt = 0; attempt < maxSchemaRetries; attempt++) {
+    if (!error) break;
+    const missingCol = extractMissingProfileColumn(error);
+    const isSchemaCacheError =
+      error.code === 'PGRST204' ||
+      Boolean(missingCol) ||
+      /profile_effect|banner_preset|display_name_font|nameplate|username_changed_at|schema cache/i.test(
+        error.message || '',
+      );
+    if (!isSchemaCacheError) break;
+
+    const nextPatch = { ...activePatch };
+    let strippedAny = false;
+
+    if (missingCol) {
+      unsupportedProfileColumns.add(missingCol);
+      if (missingCol in nextPatch) {
+        delete nextPatch[missingCol];
+        strippedAny = true;
+      }
     }
-    if (/username_changed_at/i.test(error.message || '')) {
-      delete fallbackPatch.username_changed_at;
+
+    for (const col of OPTIONAL_PROFILE_COLUMNS) {
+      if (col in nextPatch && new RegExp(col, 'i').test(error.message || '')) {
+        unsupportedProfileColumns.add(col);
+        delete nextPatch[col];
+        strippedAny = true;
+      }
     }
-    if (error.code === 'PGRST204' && Object.keys(fallbackPatch).length === Object.keys(patch).length) {
-      delete fallbackPatch.profile_effect;
-      delete fallbackPatch.username_changed_at;
+
+    if (!strippedAny) {
+      for (const col of OPTIONAL_PROFILE_COLUMNS) {
+        if (col in nextPatch) {
+          unsupportedProfileColumns.add(col);
+          delete nextPatch[col];
+          strippedAny = true;
+        }
+      }
     }
+
+    if (!strippedAny) break;
+    activePatch = nextPatch;
     const retry = await sb
       .from('profiles')
-      .update({ ...fallbackPatch, last_seen_at: new Date().toISOString() })
+      .update(activePatch)
       .eq('id', userId)
       .select('*')
       .single();
@@ -1009,13 +1240,216 @@ export async function updateCloudProfile(
     recordGamertagChangeTimestamp(userId, nextUsernameChangedAt);
   }
   const mapped = mapProfileRow(data);
-  if (patch.profile_effect !== undefined && !('profile_effect' in data)) {
-    mapped.profileEffect = patch.profile_effect;
+  if (patch.profile_effect !== undefined) {
+    mapped.profileEffect = normalizeProfileEffect(patch.profile_effect);
+  }
+  if (patch.banner_preset !== undefined) {
+    mapped.bannerPreset = normalizeProfileBannerPreset(patch.banner_preset);
+  }
+  if (patch.display_name_font !== undefined) {
+    mapped.displayNameFont = normalizeDisplayNameFont(patch.display_name_font);
+  }
+  if (patch.nameplate !== undefined) {
+    mapped.nameplate = normalizeProfileNameplate(patch.nameplate);
   }
   if (nextUsernameChangedAt && !mapped.usernameChangedAt) {
     mapped.usernameChangedAt = nextUsernameChangedAt;
   }
   return mapped;
+}
+
+const resolvedStorageMediaUrlCache = new Map<string, Promise<string | null>>();
+
+export function parseSupabaseStoragePublicUrl(
+  rawUrl: string,
+): { bucket: string; objectPath: string } | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  const match = trimmed.match(
+    /^https?:\/\/[^/]+\/storage\/v1\/object\/(?:public|authenticated|sign)\/([^/]+)\/(.+?)(?:[?#].*)?$/i,
+  );
+  if (!match) return null;
+  try {
+    const bucket = decodeURIComponent(match[1]);
+    const objectPath = decodeURIComponent(match[2]);
+    if (!bucket || !objectPath) return null;
+    return { bucket, objectPath };
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSupabaseStorageMediaUrl(
+  rawUrl: string,
+): Promise<string | null> {
+  const parsed = parseSupabaseStoragePublicUrl(rawUrl);
+  if (!parsed) return Promise.resolve(null);
+  const cacheKey = `${parsed.bucket}/${parsed.objectPath}`;
+  const existing = resolvedStorageMediaUrlCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    const sb = getSupabase();
+    if (!sb || isBrowserOffline()) return null;
+
+    try {
+      const { data: signedData } = await sb.storage
+        .from(parsed.bucket)
+        .createSignedUrl(parsed.objectPath, 60 * 60 * 24 * 7);
+      if (signedData?.signedUrl) {
+        try {
+          const check = await fetch(signedData.signedUrl, { method: 'HEAD' });
+          if (check.ok) return signedData.signedUrl;
+          if (check.status === 405) {
+            const rangeCheck = await fetch(signedData.signedUrl, {
+              headers: { Range: 'bytes=0-0' },
+            });
+            if (rangeCheck.ok) return signedData.signedUrl;
+          }
+        } catch {
+          return signedData.signedUrl;
+        }
+      }
+    } catch {
+    }
+
+    try {
+      const { data: downloadedBlob, error } = await sb.storage
+        .from(parsed.bucket)
+        .download(parsed.objectPath);
+      if (!error && downloadedBlob && downloadedBlob.size > 0 && typeof URL !== 'undefined') {
+        return URL.createObjectURL(downloadedBlob);
+      }
+    } catch {
+    }
+
+    return null;
+  })().then((resolved) => {
+    if (!resolved) {
+      resolvedStorageMediaUrlCache.delete(cacheKey);
+    }
+    return resolved;
+  });
+
+  resolvedStorageMediaUrlCache.set(cacheKey, task);
+  return task;
+}
+
+function toUint8Array(raw: unknown): Uint8Array | null {
+  if (!raw) return null;
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (ArrayBuffer.isView(raw)) {
+    return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+  }
+  if (Array.isArray(raw)) {
+    return new Uint8Array(raw);
+  }
+  if (
+    typeof raw === 'object' &&
+    'data' in raw &&
+    Array.isArray((raw as { data: unknown }).data)
+  ) {
+    return new Uint8Array((raw as { data: number[] }).data);
+  }
+  return null;
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string' && reader.result.startsWith('data:')) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to encode media as Data URL.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected media bytes.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function blobToCompactImageDataUrl(
+  blob: Blob,
+  bucket: 'avatars' | 'banners',
+): Promise<string> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') {
+    return blobToDataUrl(blob);
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Unable to decode selected image.'));
+      el.src = objectUrl;
+    });
+
+    const maxW = bucket === 'avatars' ? 320 : 1280;
+    const maxH = bucket === 'avatars' ? 320 : 420;
+    const srcW = Math.max(1, img.naturalWidth || img.width || maxW);
+    const srcH = Math.max(1, img.naturalHeight || img.height || maxH);
+    const scale = Math.min(1, maxW / srcW, maxH / srcH);
+    const outW = Math.max(1, Math.round(srcW * scale));
+    const outH = Math.max(1, Math.round(srcH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return await blobToDataUrl(blob);
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, outW, outH);
+
+    const webpQuality = bucket === 'avatars' ? 0.85 : 0.82;
+    const webpUrl = canvas.toDataURL('image/webp', webpQuality);
+    if (webpUrl.startsWith('data:image/webp') && webpUrl.length <= 280_000) {
+      return webpUrl;
+    }
+
+    const jpegUrl = canvas.toDataURL('image/jpeg', 0.82);
+    if (jpegUrl.length <= 280_000) {
+      return jpegUrl;
+    }
+
+    return canvas.toDataURL('image/jpeg', 0.68);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function isPublicStorageUrlAccessible(publicUrl: string): Promise<boolean> {
+  try {
+    const controller =
+      typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 5000)
+        : null;
+    try {
+      const headRes = await fetch(publicUrl, {
+        method: 'HEAD',
+        signal: controller?.signal,
+      });
+      if (headRes.ok) return true;
+      if (headRes.status === 405) {
+        const rangeRes = await fetch(publicUrl, {
+          headers: { Range: 'bytes=0-0' },
+          signal: controller?.signal,
+        });
+        return rangeRes.ok;
+      }
+      return false;
+    } finally {
+      if (timer !== null) window.clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
 }
 
 export async function uploadProfileMediaToCloud(
@@ -1029,7 +1463,7 @@ export async function uploadProfileMediaToCloud(
   if (!userId || !localMediaUrl) {
     throw new Error('Missing user ID or media source.');
   }
-  if (/^https:\/\//i.test(localMediaUrl)) {
+  if (/^(https:\/\/|data:image\/|data:video\/)/i.test(localMediaUrl)) {
     return localMediaUrl;
   }
   const lowerInput = localMediaUrl.toLowerCase();
@@ -1049,13 +1483,14 @@ export async function uploadProfileMediaToCloud(
   const lowerUrl = localMediaUrl.toLowerCase();
   if (localMediaUrl.startsWith('media://')) {
     const ipcFile = await readLocalMediaBytes(localMediaUrl);
-    if (ipcFile && ipcFile.bytes && ipcFile.bytes.byteLength > 0) {
-      if (ipcFile.bytes.byteLength > maxBytes) {
+    const rawBytes = toUint8Array(ipcFile?.bytes);
+    if (rawBytes && rawBytes.byteLength > 0) {
+      if (rawBytes.byteLength > maxBytes) {
         throw new Error('Selected media exceeds the 15 MB cloud profile upload limit.');
       }
-      detectedType = ipcFile.mimeType || '';
-      const copied = new Uint8Array(ipcFile.bytes.byteLength);
-      copied.set(ipcFile.bytes);
+      detectedType = ipcFile?.mimeType || '';
+      const copied = new Uint8Array(rawBytes.byteLength);
+      copied.set(rawBytes);
       uploadPayload = new Blob([copied.buffer], {
         type: detectedType || 'application/octet-stream',
       });
@@ -1109,15 +1544,42 @@ export async function uploadProfileMediaToCloud(
     ext = 'png';
   }
 
+  const isVideoMedia = hintIsVideo || contentType.startsWith('video/');
+  const isGifMedia = contentType === 'image/gif';
   const objectPath = `${userId}/${bucket}-${Date.now()}.${ext}`;
+
+  const tryStaticOrSmallGifFallback = async (): Promise<string | null> => {
+    if (!isVideoMedia && !isGifMedia) {
+      try {
+        return await blobToCompactImageDataUrl(uploadPayload, bucket);
+      } catch {
+        return null;
+      }
+    }
+    if (isGifMedia && uploadPayload.size <= 750 * 1024) {
+      try {
+        return await blobToDataUrl(uploadPayload);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+
   const { error: uploadErr } = await sb.storage
     .from(bucket)
     .upload(objectPath, uploadPayload, { contentType, upsert: true });
+
   if (uploadErr) {
+    const inlineFallback = await tryStaticOrSmallGifFallback();
+    if (inlineFallback) {
+      return inlineFallback;
+    }
+
     const rawMsg = logSupabaseError(`storage.upload(${bucket})`, uploadErr);
     if (/bucket not found/i.test(rawMsg)) {
       throw new Error(
-        `Supabase Storage bucket "${bucket}" does not exist. Run supabase/schema.sql to create it.`,
+        `Supabase Storage bucket "${bucket}" does not exist for video uploads. Static images sync automatically, or run supabase/schema.sql to enable Storage.`,
       );
     }
     if (/row-level security|policy|unauthorized|jwt/i.test(rawMsg)) {
@@ -1129,6 +1591,36 @@ export async function uploadProfileMediaToCloud(
   }
 
   const { data } = sb.storage.from(bucket).getPublicUrl(objectPath);
+  if (data?.publicUrl) {
+    const publicWorks = await isPublicStorageUrlAccessible(data.publicUrl);
+    if (publicWorks) {
+      return `${data.publicUrl}?v=${Date.now()}`;
+    }
+  }
+
+  // Bucket uploaded successfully, but is private or its public endpoint is unavailable.
+  if (!isVideoMedia && !isGifMedia) {
+    const compactDataUrl = await tryStaticOrSmallGifFallback();
+    if (compactDataUrl) {
+      return compactDataUrl;
+    }
+  }
+
+  try {
+    const { data: signedData } = await sb.storage
+      .from(bucket)
+      .createSignedUrl(objectPath, 60 * 60 * 24 * 365);
+    if (signedData?.signedUrl) {
+      return signedData.signedUrl;
+    }
+  } catch {
+  }
+
+  const inlineFallback = await tryStaticOrSmallGifFallback();
+  if (inlineFallback) {
+    return inlineFallback;
+  }
+
   if (!data?.publicUrl) {
     throw new Error('Uploaded file URL could not be resolved.');
   }
@@ -1217,9 +1709,17 @@ export function subscribeToProfilesUpdates(
   };
 }
 
+export interface LivePresenceCosmetics {
+  profileEffect?: ProfileEffectId;
+  bannerPreset?: ProfileBannerPresetId;
+  displayNameFont?: DisplayNameFontId;
+  nameplate?: ProfileNameplateId;
+}
+
 export interface LivePresenceEntry {
   status: 'online' | 'in_game' | 'offline';
   currentGame?: string;
+  cosmetics?: LivePresenceCosmetics;
 }
 
 export interface LivePresenceSnapshot {
@@ -1240,6 +1740,7 @@ interface AetherPresenceHubState {
   listeners: Set<PresenceListenerRecord>;
   desiredStatus: 'online' | 'in-game';
   desiredGame: string | null;
+  desiredCosmetics?: LivePresenceCosmetics;
   lastSnapshot: LivePresenceSnapshot;
 }
 
@@ -1268,11 +1769,26 @@ function parsePresenceSnapshot(
             ? 'offline'
             : 'online';
 
+      const cosmetics: LivePresenceCosmetics = {};
+      if (meta.profile_effect) {
+        cosmetics.profileEffect = normalizeProfileEffect(meta.profile_effect);
+      }
+      if (meta.banner_preset) {
+        cosmetics.bannerPreset = normalizeProfileBannerPreset(meta.banner_preset);
+      }
+      if (meta.display_name_font) {
+        cosmetics.displayNameFont = normalizeDisplayNameFont(meta.display_name_font);
+      }
+      if (meta.nameplate) {
+        cosmetics.nameplate = normalizeProfileNameplate(meta.nameplate);
+      }
+
       const prev = map[uid];
       if (!prev || (normalizedStatus === 'in_game' && prev.status !== 'in_game')) {
         map[uid] = {
           status: normalizedStatus,
           currentGame: normalizedStatus === 'in_game' && rawGame ? rawGame : undefined,
+          cosmetics: Object.keys(cosmetics).length > 0 ? cosmetics : prev?.cosmetics,
         };
       }
     }
@@ -1311,6 +1827,22 @@ export function applyLivePresenceToProfile(
     ...profile,
     status: live.status,
     currentGame: live.status === 'in_game' ? live.currentGame : undefined,
+    profileEffect: live.cosmetics?.profileEffect ?? profile.profileEffect,
+    bannerPreset: live.cosmetics?.bannerPreset ?? profile.bannerPreset,
+    displayNameFont: live.cosmetics?.displayNameFont ?? profile.displayNameFont,
+    nameplate: live.cosmetics?.nameplate ?? profile.nameplate,
+  };
+}
+
+function buildPresenceTrackPayload(hub: AetherPresenceHubState) {
+  return {
+    user_id: hub.userId,
+    status: hub.desiredStatus,
+    current_game: hub.desiredStatus === 'in-game' ? hub.desiredGame : null,
+    profile_effect: hub.desiredCosmetics?.profileEffect,
+    banner_preset: hub.desiredCosmetics?.bannerPreset,
+    display_name_font: hub.desiredCosmetics?.displayNameFont,
+    nameplate: hub.desiredCosmetics?.nameplate,
   };
 }
 
@@ -1372,12 +1904,7 @@ export function subscribeToAetherPresence(
             hub.subscribed = true;
             if (shouldTrackSelfInPresence(hub)) {
               channel
-                .track({
-                  user_id: hub.userId,
-                  status: hub.desiredStatus,
-                  current_game:
-                    hub.desiredStatus === 'in-game' ? hub.desiredGame : null,
-                })
+                .track(buildPresenceTrackPayload(hub))
                 .catch((trackErr) =>
                   logSupabaseError('aether-presence:track', trackErr),
                 );
@@ -1410,11 +1937,7 @@ export function subscribeToAetherPresence(
   }
   if (trackSelf && hub.subscribed && hub.channel) {
     hub.channel
-      .track({
-        user_id: hub.userId,
-        status: hub.desiredStatus,
-        current_game: hub.desiredStatus === 'in-game' ? hub.desiredGame : null,
-      })
+      .track(buildPresenceTrackPayload(hub))
       .catch(() => undefined);
   }
 
@@ -1438,19 +1961,22 @@ export function subscribeToAetherPresence(
 export async function updateAetherPresence(
   status: 'online' | 'in-game',
   currentGame?: string | null,
+  cosmetics?: LivePresenceCosmetics,
 ): Promise<void> {
   const hub = aetherPresenceHub;
   if (!hub || hub.disposed) return;
   hub.desiredStatus = status;
   hub.desiredGame = status === 'in-game' ? currentGame || null : null;
+  if (cosmetics) {
+    hub.desiredCosmetics = {
+      ...hub.desiredCosmetics,
+      ...cosmetics,
+    };
+  }
 
   if (hub.subscribed && hub.channel && shouldTrackSelfInPresence(hub)) {
     try {
-      await hub.channel.track({
-        user_id: hub.userId,
-        status: hub.desiredStatus,
-        current_game: hub.desiredGame,
-      });
+      await hub.channel.track(buildPresenceTrackPayload(hub));
     } catch (err) {
       logSupabaseError('updateAetherPresence', err);
     }
@@ -2780,12 +3306,18 @@ function normalizePartyMessagePayload(raw: unknown): PartyMessage | null {
   };
 }
 
+export interface PartyMembersChangedEvent {
+  groupId: string;
+  action?: 'added' | 'kicked' | 'left' | 'disbanded';
+  targetUserId?: string;
+}
+
 export interface PartyRoomCallbacks {
   onInsert?: (message: PartyMessage) => void;
   onUpdate?: (message: PartyMessage) => void;
   onDelete?: (messageId: string) => void;
   onReaction?: (messageId: string, reactions: Record<string, string[]>) => void;
-  onMembersChanged?: () => void;
+  onMembersChanged?: (info?: PartyMembersChangedEvent) => void;
   onActivity?: (activity: ChatActivityEvent) => void;
 }
 
@@ -2874,10 +3406,10 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
     }
   };
 
-  const dispatchMembersChanged = () => {
+  const dispatchMembersChanged = (info?: PartyMembersChangedEvent) => {
     if (entry.disposed) return;
     for (const listener of entry.listeners) {
-      listener.onMembersChanged?.();
+      listener.onMembersChanged?.(info);
     }
   };
 
@@ -3002,6 +3534,25 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
             }
           },
         )
+        .on('broadcast', { event: 'party-members-changed' }, (envelope) => {
+          const record = envelope as Record<string, unknown> | null | undefined;
+          const raw = (record && 'payload' in record ? record.payload : envelope) as
+            | Record<string, unknown>
+            | null
+            | undefined;
+          const msgGroupId = String(raw?.groupId ?? raw?.group_id ?? entry.groupId);
+          if (msgGroupId !== entry.groupId) return;
+          const rawAction = String(raw?.action || '');
+          const action =
+            rawAction === 'added' ||
+            rawAction === 'kicked' ||
+            rawAction === 'left' ||
+            rawAction === 'disbanded'
+              ? rawAction
+              : undefined;
+          const targetUserId = raw?.targetUserId ? String(raw.targetUserId) : undefined;
+          dispatchMembersChanged({ groupId: entry.groupId, action, targetUserId });
+        })
         .on(
           'postgres_changes',
           {
@@ -3010,8 +3561,32 @@ function acquirePartyHubEntry(sb: SupabaseClient, groupId: string): PartyRoomHub
             table: 'party_group_members',
             filter: `group_id=eq.${groupId}`,
           },
+          (payload) => {
+            const row = ((payload.old || payload.new || {}) as Record<string, unknown>);
+            const uid = row.user_id ? String(row.user_id) : undefined;
+            const evAction =
+              payload.eventType === 'INSERT'
+                ? 'added'
+                : payload.eventType === 'DELETE'
+                  ? 'left'
+                  : undefined;
+            dispatchMembersChanged({
+              groupId: entry.groupId,
+              action: evAction,
+              targetUserId: uid,
+            });
+          },
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: 'DELETE',
+            schema: 'public',
+            table: 'party_groups',
+            filter: `id=eq.${groupId}`,
+          },
           () => {
-            dispatchMembersChanged();
+            dispatchMembersChanged({ groupId: entry.groupId, action: 'disbanded' });
           },
         )
         .subscribe((status, err) => {
@@ -3095,6 +3670,39 @@ export async function broadcastPartyMessageDelete(
         type: 'broadcast',
         event: 'party-message-deleted',
         payload: { groupId, messageId },
+      });
+    }
+  } catch {
+  } finally {
+    entry.activeBroadcasts = Math.max(0, entry.activeBroadcasts - 1);
+    cleanupPartyHubEntryIfUnused(entry, sb);
+  }
+}
+
+export async function broadcastPartyMembersChanged(
+  groupId: string,
+  info?: Omit<PartyMembersChangedEvent, 'groupId'>,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !groupId) return;
+
+  const entry = acquirePartyHubEntry(sb, groupId);
+  entry.activeBroadcasts += 1;
+  try {
+    if (!entry.isSubscribed) {
+      await Promise.race([
+        entry.readyPromise,
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    }
+    if (entry.channel) {
+      await entry.channel.send({
+        type: 'broadcast',
+        event: 'party-members-changed',
+        payload: {
+          groupId,
+          ...(info || {}),
+        },
       });
     }
   } catch {
@@ -3297,18 +3905,97 @@ export async function addPartyGroupMembers(
     .select('*')
     .in('id', uniqueIds);
 
+  void broadcastPartyMembersChanged(groupId, { action: 'added' });
   return (profRows || []).map((p) => mapProfileRow(p as Record<string, unknown>));
+}
+
+export async function kickPartyGroupMember(
+  groupId: string,
+  creatorId: string,
+  targetUserId: string,
+): Promise<void> {
+  const sb = getSupabase();
+  if (!sb) throw new Error('Supabase not configured');
+  if (!groupId || !creatorId || !targetUserId) {
+    throw new Error('Missing party group or member information.');
+  }
+  if (creatorId === targetUserId) {
+    throw new Error('Use Quit Group or Disband Group to leave your own party.');
+  }
+
+  const { data: deletedRows, error } = await sb
+    .from('party_group_members')
+    .delete()
+    .eq('group_id', groupId)
+    .eq('user_id', targetUserId)
+    .select('user_id');
+
+  if (error) {
+    const msg = logSupabaseError('kickPartyGroupMember', error);
+    throw new Error(msg);
+  }
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new Error('Only the group creator can kick members from this party.');
+  }
+
+  void broadcastPartyMembersChanged(groupId, {
+    action: 'kicked',
+    targetUserId,
+  });
 }
 
 export async function leavePartyGroup(groupId: string, userId: string): Promise<void> {
   const sb = getSupabase();
-  if (!sb) return;
+  if (!sb || !groupId || !userId) return;
+
   const { error } = await sb
     .from('party_group_members')
     .delete()
     .eq('group_id', groupId)
     .eq('user_id', userId);
-  if (error) logSupabaseError('leavePartyGroup', error);
+  if (error) {
+    const msg = logSupabaseError('leavePartyGroup', error);
+    throw new Error(msg);
+  }
+
+  try {
+    const { data: remaining } = await sb
+      .from('party_group_members')
+      .select('user_id, joined_at')
+      .eq('group_id', groupId)
+      .order('joined_at', { ascending: true });
+
+    if (!remaining || remaining.length === 0) {
+      await sb.from('party_groups').delete().eq('id', groupId).eq('creator_id', userId);
+    } else {
+      const nextCreatorId = String(remaining[0].user_id || '');
+      if (nextCreatorId) {
+        await sb
+          .from('party_groups')
+          .update({ creator_id: nextCreatorId })
+          .eq('id', groupId)
+          .eq('creator_id', userId);
+      }
+    }
+  } catch {
+  }
+
+  void broadcastPartyMembersChanged(groupId, {
+    action: 'left',
+    targetUserId: userId,
+  });
+}
+
+export async function deletePartyGroup(groupId: string): Promise<void> {
+  const sb = getSupabase();
+  if (!sb || !groupId) return;
+
+  await broadcastPartyMembersChanged(groupId, { action: 'disbanded' });
+  const { error } = await sb.from('party_groups').delete().eq('id', groupId);
+  if (error) {
+    const msg = logSupabaseError('deletePartyGroup', error);
+    throw new Error(msg);
+  }
 }
 
 export async function fetchPartyMessages(groupId: string): Promise<PartyMessage[]> {
@@ -3600,7 +4287,6 @@ export function subscribeToUserPartiesRealtime(
           event: '*',
           schema: 'public',
           table: 'party_group_members',
-          filter: `user_id=eq.${currentUserId}`,
         },
         () => {
           if (!disposed) onChanged();

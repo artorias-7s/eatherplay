@@ -118,7 +118,11 @@ class DiscordRpcClient {
           ? 'Steam'
           : p.gameSource === 'epic'
             ? 'Epic Games'
-            : 'PC Game';
+            : p.gameSource === 'ps3'
+              ? 'PS3 · RPCS3'
+              : p.gameSource === 'ps2'
+                ? 'PS2 · PCSX2'
+                : 'PC Game';
       const activity = {
         details: clampPresenceText(`Playing ${p.gameTitle}`),
         state: clampPresenceText(`${sourceLabel} · AetherPlay`),

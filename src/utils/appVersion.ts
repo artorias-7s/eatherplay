@@ -6,7 +6,7 @@ const rawEnvVersion =
     : undefined;
 
 export const APP_VERSION: string =
-  (rawEnvVersion && String(rawEnvVersion).trim()) || '1.0.6';
+  (rawEnvVersion && String(rawEnvVersion).trim()) || '1.1.2';
 
 export const GITHUB_REPO_SLUG = 'artorias-7s/AetherPlay';
 export const GITHUB_RELEASES_LIST_API_URL =

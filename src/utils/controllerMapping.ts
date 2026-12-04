@@ -168,6 +168,87 @@ export function getControllerActionMeta(id: ControllerActionId): ControllerActio
   return ACTION_META_BY_ID[id];
 }
 
+const FR_CONTROLLER_ACTION_LABELS: Record<
+  ControllerActionId,
+  { label: string; description: string }
+> = {
+  navUp: {
+    label: 'Naviguer vers le haut',
+    description: 'Déplacer la sélection vers le haut ou accéder à l’en-tête',
+  },
+  navDown: {
+    label: 'Naviguer vers le bas',
+    description: 'Déplacer la sélection vers le bas ou accéder aux actions',
+  },
+  navLeft: {
+    label: 'Naviguer à gauche / Jeu précédent',
+    description: 'Se déplacer à gauche dans les jeux, onglets et curseurs',
+  },
+  navRight: {
+    label: 'Naviguer à droite / Jeu suivant',
+    description: 'Se déplacer à droite dans les jeux, onglets et curseurs',
+  },
+  confirm: {
+    label: 'Confirmer / Jouer',
+    description: 'Lancer le jeu sélectionné ou activer l’élément ciblé',
+  },
+  back: {
+    label: 'Retour / Annuler',
+    description: 'Revenir au menu précédent ou fermer le panneau actif',
+  },
+  start: {
+    label: 'Ouvrir Paramètres (Start)',
+    description: 'Ouvrir ou fermer les paramètres depuis n’importe où',
+  },
+  select: {
+    label: 'Ouvrir Liste d’amis (Share)',
+    description: 'Ouvrir ou fermer le panneau Amis et groupes de discussion',
+  },
+  addGame: {
+    label: 'Ajouter un jeu (.exe) / Action rapide',
+    description: 'Ouvrir la recherche rapide et l’ajout de jeu (.exe)',
+  },
+  quickFriends: {
+    label: 'Rechercher un jeu (.exe) / Voir profil',
+    description: 'Rechercher dans la bibliothèque ou consulter le profil d’un ami',
+  },
+  lb: {
+    label: 'Jeu précédent / Onglet précédent',
+    description: 'Passer au jeu précédent ou à l’onglet de catégorie précédent',
+  },
+  rb: {
+    label: 'Jeu suivant / Onglet suivant',
+    description: 'Passer au jeu suivant ou à l’onglet de catégorie suivant',
+  },
+  lt: {
+    label: 'Accès rapide Paramètres',
+    description: 'Raccourci instantané pour ouvrir ou fermer les paramètres',
+  },
+  rt: {
+    label: 'Raccourci Mon profil',
+    description: 'Ouvrir ou fermer votre page de profil AetherPlay',
+  },
+  guide: {
+    label: 'Centre de contrôle en jeu',
+    description: 'Ouvrir ou fermer l’overlay pendant une partie',
+  },
+};
+
+export function getLocalizedControllerActionMeta(
+  id: ControllerActionId,
+  language: 'en' | 'fr',
+): ControllerActionMeta {
+  const base = ACTION_META_BY_ID[id];
+  if (language !== 'fr') return base;
+  const fr = FR_CONTROLLER_ACTION_LABELS[id];
+  if (!fr) return base;
+  return {
+    ...base,
+    label: fr.label,
+    description: fr.description,
+  };
+}
+
 const STANDARD_DEFAULT_BINDINGS: ControllerBindingMap = {
   navUp: 12,
   navDown: 13,

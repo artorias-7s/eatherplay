@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Cpu,
   ImagePlus,
   Loader2,
   Pin,
@@ -11,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { ExeGame } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import { ControllerGlyph } from './ControllerGlyph';
@@ -22,11 +24,13 @@ interface GameOptionsModalProps {
   gameRunning: boolean;
   onClose: () => void;
   onPlay: () => void;
+  onRenameGame: (nextTitle: string) => void;
   onChangeCover: () => void;
   onChangeHero: () => void;
   onRefreshArt: () => void;
   onTogglePin: () => void;
   onSaveSteamAppId: (steamAppId: string) => void;
+  onOpenEmulatorApp?: () => void;
   onRemoveGame: () => void;
 }
 
@@ -37,23 +41,28 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
   gameRunning,
   onClose,
   onPlay,
+  onRenameGame,
   onChangeCover,
   onChangeHero,
   onRefreshArt,
   onTogglePin,
   onSaveSteamAppId,
+  onOpenEmulatorApp,
   onRemoveGame,
 }) => {
   const { layout } = useController();
+  const { t, tr } = useLanguage();
+  const [titleDraft, setTitleDraft] = useState('');
   const [steamAppIdDraft, setSteamAppIdDraft] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   useEffect(() => {
     if (isOpen && game) {
+      setTitleDraft(game.title || '');
       setSteamAppIdDraft(game.steamAppId ? String(game.steamAppId) : '');
       setConfirmRemove(false);
     }
-  }, [game, isOpen]);
+  }, [game?.id, game?.steamAppId, game?.title, isOpen]);
 
   useControllerScopeActions(
     'modal',
@@ -71,12 +80,28 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
 
   if (!isOpen || !game) return null;
 
+  const isConsoleGame = game.source === 'ps3' || game.source === 'ps2';
   const sourceLabel =
     game.source === 'steam'
-      ? 'Steam Title'
+      ? t('Steam Title')
       : game.source === 'epic'
-        ? 'Epic Games Title'
-        : 'PC Executable';
+        ? t('Epic Games Title')
+        : game.source === 'ps3'
+          ? tr('PS3 Backup · RPCS3', 'Jeu PS3 · RPCS3')
+          : game.source === 'ps2'
+            ? tr('PS2 Disc · PCSX2', 'Jeu PS2 · PCSX2')
+            : t('PC Executable');
+
+  const trimmedTitle = titleDraft.trim();
+  const canSaveTitle =
+    trimmedTitle.length > 0 && trimmedTitle !== game.title.trim();
+
+  const handleSaveTitle = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSaveTitle) return;
+    audioEngine.playConfirm();
+    onRenameGame(trimmedTitle.slice(0, 120));
+  };
 
   const handleSaveAppId = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,9 +125,9 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl bg-[#0B0F18]/98 border border-white/15 shadow-2xl overflow-hidden"
+        className="w-full max-w-md max-h-[88vh] flex flex-col rounded-2xl bg-[#0B0F18]/98 border border-white/15 shadow-2xl overflow-hidden"
       >
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-white/10">
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-white/10 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-12 rounded-lg bg-[#06080D] border border-white/10 overflow-hidden shrink-0 flex items-center justify-center">
               {game.coverUrl ? (
@@ -123,7 +148,7 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 {game.title}
               </h2>
               <p className="text-[11px] text-slate-400">
-                {sourceLabel} · {game.playtimeHours.toFixed(1)} hrs
+                {sourceLabel} · {game.playtimeHours.toFixed(1)} h
               </p>
             </div>
           </div>
@@ -135,14 +160,14 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
               audioEngine.playBack();
               onClose();
             }}
-            aria-label="Close Game Options"
+            aria-label={t('Close')}
             className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white transition-colors shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-3 overflow-y-auto launcher-scroll flex-1 min-h-0">
           <button
             type="button"
             data-focusable="true"
@@ -153,21 +178,52 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
               onClose();
               onPlay();
             }}
-            className="w-full h-11 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-45 text-xs font-semibold text-[#06080D] flex items-center justify-between transition-colors"
+            className="w-full min-h-11 py-2 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-45 text-xs font-semibold text-[#06080D] flex items-center justify-between gap-2 transition-colors"
           >
-            <span className="inline-flex items-center gap-2.5">
-              <Play className="w-4 h-4 fill-current" />
-              <span>{gameRunning ? 'Game Currently Running' : 'Launch Game'}</span>
+            <span className="inline-flex items-center gap-2.5 min-w-0">
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              <span className="truncate">{gameRunning ? t('Game Currently Running') : t('Launch Game')}</span>
             </span>
             <ControllerGlyph button="confirm" layout={layout} />
           </button>
+
+          <form onSubmit={handleSaveTitle} className="space-y-1.5 pt-1">
+            <label
+              htmlFor="game-options-title-input"
+              className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
+            >
+              {tr('Game Name', 'Nom du jeu')}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="game-options-title-input"
+                type="text"
+                maxLength={120}
+                data-focusable="true"
+                data-vk-label={tr('Game Name', 'Nom du jeu')}
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder={tr('Enter custom game title...', 'Saisir le nom du jeu...')}
+                className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#06080D] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
+              />
+              <button
+                type="submit"
+                disabled={!canSaveTitle}
+                data-focusable="true"
+                className="h-10 px-3.5 rounded-xl bg-white/12 hover:bg-white/20 disabled:opacity-40 border border-white/20 text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{t('Save')}</span>
+              </button>
+            </div>
+          </form>
 
           <form onSubmit={handleSaveAppId} className="space-y-1.5 pt-1">
             <label
               htmlFor="game-options-steam-appid"
               className="block text-[11px] font-medium uppercase tracking-wider text-slate-400"
             >
-              Steam App ID (Optional)
+              {t('Steam App ID (Optional)')}
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -177,16 +233,16 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 data-vk-label="Steam App ID"
                 value={steamAppIdDraft}
                 onChange={(e) => setSteamAppIdDraft(e.target.value)}
-                placeholder="e.g. 1091500"
-                className="flex-1 h-10 px-3.5 rounded-xl bg-[#06080D] border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
+                placeholder={tr('e.g. 1091500', 'ex. 1091500')}
+                className="flex-1 min-w-0 h-10 px-3.5 rounded-xl bg-[#06080D] border border-white/15 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400/60"
               />
               <button
                 type="submit"
                 data-focusable="true"
-                className="h-10 px-3.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-semibold text-sky-100 inline-flex items-center gap-1.5 transition-colors"
+                className="h-10 px-3.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-semibold text-sky-100 inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap transition-colors"
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>Save ID</span>
+                <span>{t('Save ID')}</span>
               </button>
             </div>
           </form>
@@ -199,10 +255,10 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 audioEngine.playConfirm();
                 onChangeCover();
               }}
-              className="w-full h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 transition-colors"
+              className="w-full min-h-10 py-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
             >
-              <ImagePlus className="w-4 h-4 text-sky-300" />
-              <span>Change Cover Image</span>
+              <ImagePlus className="w-4 h-4 text-sky-300 shrink-0" />
+              <span>{t('Change Cover Image')}</span>
             </button>
 
             <button
@@ -212,10 +268,10 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 audioEngine.playConfirm();
                 onChangeHero();
               }}
-              className="w-full h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 transition-colors"
+              className="w-full min-h-10 py-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
             >
-              <ImagePlus className="w-4 h-4 text-emerald-300" />
-              <span>Change Background Art</span>
+              <ImagePlus className="w-4 h-4 text-emerald-300 shrink-0" />
+              <span>{t('Change Background Art')}</span>
             </button>
 
             <button
@@ -226,17 +282,17 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 audioEngine.playConfirm();
                 onRefreshArt();
               }}
-              className="w-full h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-45 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 transition-colors"
+              className="w-full min-h-10 py-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-45 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
             >
               {refreshingArt ? (
-                <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+                <Loader2 className="w-4 h-4 text-sky-300 animate-spin shrink-0" />
               ) : (
-                <RefreshCw className="w-4 h-4 text-sky-300" />
+                <RefreshCw className="w-4 h-4 text-sky-300 shrink-0" />
               )}
               <span>
                 {refreshingArt
-                  ? 'Fetching SteamGridDB Artwork...'
-                  : 'Refresh Artwork (SteamGridDB)'}
+                  ? t('Fetching SteamGridDB Artwork...')
+                  : t('Refresh Artwork (SteamGridDB)')}
               </span>
             </button>
 
@@ -247,15 +303,35 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                 audioEngine.playConfirm();
                 onTogglePin();
               }}
-              className="w-full h-10 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 transition-colors"
+              className="w-full min-h-10 py-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white flex items-center gap-2.5 text-left transition-colors"
             >
               {game.pinned ? (
-                <PinOff className="w-4 h-4 text-amber-300" />
+                <PinOff className="w-4 h-4 text-amber-300 shrink-0" />
               ) : (
-                <Pin className="w-4 h-4 text-amber-300" />
+                <Pin className="w-4 h-4 text-amber-300 shrink-0" />
               )}
-              <span>{game.pinned ? 'Unpin from Top' : 'Pin to Top'}</span>
+              <span>{game.pinned ? t('Unpin from Top') : t('Pin to Top')}</span>
             </button>
+
+            {isConsoleGame && onOpenEmulatorApp && (
+              <button
+                type="button"
+                data-focusable="true"
+                onClick={() => {
+                  audioEngine.playConfirm();
+                  onClose();
+                  onOpenEmulatorApp();
+                }}
+                className="w-full min-h-10 py-2 px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-medium text-amber-100 flex items-center gap-2.5 text-left transition-colors"
+              >
+                <Cpu className="w-4 h-4 text-amber-300 shrink-0" />
+                <span>
+                  {game.source === 'ps3'
+                    ? tr('Open RPCS3 Emulator Settings', 'Ouvrir les paramètres RPCS3')
+                    : tr('Open PCSX2 Emulator Settings', 'Ouvrir les paramètres PCSX2')}
+                </span>
+              </button>
+            )}
 
             {!confirmRemove ? (
               <button
@@ -265,16 +341,20 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                   audioEngine.playNavigate();
                   setConfirmRemove(true);
                 }}
-                className="w-full h-10 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-semibold text-rose-200 flex items-center gap-2.5 transition-colors"
+                className="w-full min-h-10 py-2 px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-semibold text-rose-200 flex items-center gap-2.5 text-left transition-colors"
               >
-                <Trash2 className="w-4 h-4" />
-                <span>Remove Game from Library</span>
+                <Trash2 className="w-4 h-4 shrink-0" />
+                <span>{t('Remove Game from Library')}</span>
               </button>
             ) : (
               <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/45 space-y-2.5">
                 <p className="text-xs text-rose-100">
-                  Remove <span className="font-semibold">{game.title}</span> from your
-                  AetherPlay showcase? Local game files are untouched.
+                  {tr('Remove ', 'Retirer ')}
+                  <span className="font-semibold">{game.title}</span>
+                  {tr(
+                    ' from your AetherPlay showcase? Local game files are untouched.',
+                    ' de votre vitrine AetherPlay ? Les fichiers locaux du jeu ne seront pas supprimés.',
+                  )}
                 </p>
                 <div className="flex items-center gap-2">
                   <button
@@ -286,7 +366,7 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                     }}
                     className="flex-1 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors"
                   >
-                    Cancel
+                    {t('Cancel')}
                   </button>
                   <button
                     type="button"
@@ -297,7 +377,7 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
                     }}
                     className="flex-1 h-9 rounded-lg bg-rose-500 hover:bg-rose-400 text-xs font-semibold text-white transition-colors"
                   >
-                    Confirm Remove
+                    {t('Confirm Remove')}
                   </button>
                 </div>
               </div>
@@ -305,14 +385,14 @@ export const GameOptionsModal: React.FC<GameOptionsModalProps> = ({
           </div>
         </div>
 
-        <div className="px-6 py-3 border-t border-white/10 bg-[#080B12] flex items-center justify-between text-xs text-slate-400">
+        <div className="px-6 py-3 border-t border-white/10 bg-[#080B12] flex items-center justify-between text-xs text-slate-400 shrink-0">
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="confirm" layout={layout} />
-            <span>Confirm</span>
+            <span>{t('Confirm')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="back" layout={layout} />
-            <span>Back</span>
+            <span>{t('Back')}</span>
           </span>
         </div>
       </div>

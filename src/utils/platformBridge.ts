@@ -3,23 +3,31 @@ import {
 } from './controllerMapping';
 import {
   ArtworkFetchResult,
+  DealsAndFreeGamesResponse,
   DEFAULT_LAUNCHER_SETTINGS,
   DiscordRpcStatus,
   DownloadItem,
+  EmulatorId,
+  EmulatorInstallProgress,
+  EmulatorStatus,
+  EmulatorStatusesMap,
   ExeGame,
   GameSource,
   LauncherSettings,
   NewsFeedResponse,
+  PerformanceMetricsSnapshot,
   ScreenShareSource,
   SteamSyncData,
   SteamTrophyReport,
   SystemUpdaterState,
   ThemeId,
+  TrophyUnlockToastEvent,
   UserProfile,
   WishlistItem,
 } from '../types/launcher';
 
 export interface PersistedLauncherState {
+  deviceId?: string;
   games: ExeGame[];
   savedAccounts: UserProfile[];
   activeProfileId: string | null;
@@ -28,6 +36,10 @@ export interface PersistedLauncherState {
   pinnedGameIds: string[];
   initialScanDone?: boolean;
   steamSync?: SteamSyncData | null;
+  hasAnyAccountData?: boolean;
+  welcomeThemeId?: ThemeId;
+  welcomeAudioUrl?: string;
+  welcomeAudioName?: string;
 }
 
 export interface EmailConfirmedSignalPayload {
@@ -42,10 +54,18 @@ export interface EmailConfirmedSignalPayload {
 
 interface ElectronBridge {
   isElectron?: boolean;
-  storeGet: () => Promise<Partial<PersistedLauncherState>>;
-  storeSet: (partial: Partial<PersistedLauncherState>) => Promise<PersistedLauncherState>;
-  secretGetAll: () => Promise<Record<string, string>>;
-  secretSet: (key: string, value: string) => Promise<boolean>;
+  storeGet: (accountId?: string | null) => Promise<Partial<PersistedLauncherState>>;
+  storeSet: (
+    partial: Partial<PersistedLauncherState>,
+    accountId?: string | null,
+  ) => Promise<PersistedLauncherState>;
+  storeWipeAccount?: (accountId: string) => Promise<boolean>;
+  secretGetAll: (accountId?: string | null) => Promise<Record<string, string>>;
+  secretSet: (
+    key: string,
+    value: string,
+    accountId?: string | null,
+  ) => Promise<boolean>;
   wipeAllData: () => Promise<boolean>;
   focusWindow: () => Promise<boolean>;
   startEmailCallbackServer?: () => Promise<{
@@ -72,6 +92,8 @@ interface ElectronBridge {
   launchExeGame: (game: ExeGame) => Promise<{
     launched: boolean;
     blocked?: boolean;
+    needsEmulatorInstall?: boolean;
+    emulatorId?: EmulatorId;
     activeGame?: { id: string; title: string; startedAt?: number } | null;
   }>;
   forceQuitActiveGame: () => Promise<boolean>;
@@ -99,6 +121,13 @@ interface ElectronBridge {
     personaName: string | null;
     detectedSource: 'registry' | 'loginusers' | null;
   }>;
+  fetchDealsAndFreeGames?: (payload?: {
+    wishlistItems?: Array<{ id: string; title: string; steamAppId?: string }>;
+    forceRefresh?: boolean;
+  }) => Promise<DealsAndFreeGamesResponse>;
+  getPerformanceMetrics?: () => Promise<PerformanceMetricsSnapshot>;
+  setOverlayHudMode?: (payload: { hudActive: boolean }) => Promise<boolean>;
+  notifyTrophyUnlock?: (payload: TrophyUnlockToastEvent) => Promise<boolean>;
   applyDisplaySettings: (display: LauncherSettings['display']) => Promise<boolean>;
   getAutoStart?: () => Promise<{ enabled: boolean; supported: boolean }>;
   setAutoStart?: (enabled: boolean) => Promise<{ enabled: boolean; supported: boolean }>;
@@ -155,6 +184,30 @@ interface ElectronBridge {
     username?: string;
     startedAtMs?: number;
   }) => Promise<DiscordRpcStatus>;
+  getEmulatorStatuses?: () => Promise<EmulatorStatusesMap>;
+  installEmulator?: (
+    emulatorId: EmulatorId,
+  ) => Promise<{ ok: boolean; exePath: string; status: EmulatorStatus }>;
+  cancelEmulatorInstall?: (emulatorId: EmulatorId) => Promise<boolean>;
+  uninstallEmulator?: (emulatorId: EmulatorId) => Promise<EmulatorStatus>;
+  openEmulatorApp?: (emulatorId: EmulatorId) => Promise<boolean>;
+  openEmulatorFolder?: (emulatorId: EmulatorId, kind?: 'install' | 'bios') => Promise<boolean>;
+  pickCustomEmulatorExecutable?: (emulatorId: EmulatorId) => Promise<EmulatorStatus | null>;
+  pickEmulatorGame?: (
+    emulatorId: EmulatorId,
+    pickFolder?: boolean,
+  ) => Promise<{
+    romPath: string;
+    directory: string;
+    title: string;
+    source: 'ps3' | 'ps2';
+    emulatorId: EmulatorId;
+  } | null>;
+  scanEmulatorFolder?: (emulatorId: EmulatorId) => Promise<{
+    canceled: boolean;
+    folder: string;
+    games: ExeGame[];
+  }>;
   openExternal?: (url: string) => Promise<boolean>;
   onGameStateChange: (
     cb: (data: {
@@ -178,11 +231,17 @@ interface ElectronBridge {
   onDownloadsUpdate: (cb: (list: DownloadItem[]) => void) => () => void;
   onDownloadBlocked: (cb: (info: { filename: string; reason: string }) => void) => () => void;
   onOverlayToggled: (cb: (open: boolean) => void) => () => void;
+  onOverlayModeChanged?: (
+    cb: (mode: { interactive: boolean; hudActive?: boolean }) => void,
+  ) => () => void;
+  onTrophyUnlocked?: (cb: (event: TrophyUnlockToastEvent) => void) => () => void;
   onUpdaterState: (cb: (state: SystemUpdaterState) => void) => () => void;
   onAuthConfirmedSignal?: (
     cb: (payload: EmailConfirmedSignalPayload) => void,
   ) => () => void;
   onDiscordRpcStatus?: (cb: (status: DiscordRpcStatus) => void) => () => void;
+  onEmulatorProgress?: (cb: (progress: EmulatorInstallProgress) => void) => () => void;
+  onEmulatorStatusesChanged?: (cb: (statuses: EmulatorStatusesMap) => void) => () => void;
 }
 
 declare global {
@@ -192,7 +251,58 @@ declare global {
 }
 
 const BROWSER_STATE_KEY = 'aetherplay_state_v2';
+const BROWSER_DEVICE_ID_KEY = 'aetherplay_device_id_v1';
+const SCOPED_SECRET_KEYS = new Set([
+  'steamGridDbApiKey',
+  'steamWebApiKey',
+  'giphyApiKey',
+  'tenorApiKey',
+  'supabaseRefreshToken',
+  'activeSessionId',
+]);
+
 const inFlightIpcCalls = new Map<string, Promise<unknown>>();
+const browserSessionSecrets: Record<string, string> = {};
+
+interface BrowserAccountBucket {
+  games: ExeGame[];
+  wishlist: WishlistItem[];
+  pinnedGameIds: string[];
+  settings: Partial<LauncherSettings> | null;
+  steamSync: SteamSyncData | null;
+  initialScanDone: boolean;
+}
+
+interface BrowserRawStoreV2 {
+  version: 2;
+  deviceId: string;
+  activeProfileId: string | null;
+  savedAccounts: UserProfile[];
+  welcomeThemeId: ThemeId;
+  welcomeAudioUrl: string;
+  welcomeAudioName: string;
+  accountData: Record<string, BrowserAccountBucket>;
+}
+
+function generateRandomId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function getOrCreateLocalDeviceId(): string {
+  if (typeof localStorage === 'undefined') return generateRandomId();
+  try {
+    const existing = localStorage.getItem(BROWSER_DEVICE_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const created = generateRandomId();
+    localStorage.setItem(BROWSER_DEVICE_ID_KEY, created);
+    return created;
+  } catch {
+    return generateRandomId();
+  }
+}
 
 export function runDeduplicatedIpc<T>(key: string, task: () => Promise<T>): Promise<T> {
   const existing = inFlightIpcCalls.get(key);
@@ -232,6 +342,134 @@ export function normalizeThemeId(raw: unknown): ThemeId {
   if (value.endsWith('cosmic-red')) return 'aether-cosmic-red';
   if (value.endsWith('galactic-purple')) return 'aether-galactic-purple';
   return 'aether-white-gold';
+}
+
+function buildNormalizedSettings(
+  rawSettings: Partial<LauncherSettings> | null | undefined,
+  fallbackWelcome?: { themeId?: ThemeId; audioUrl?: string; audioName?: string },
+): LauncherSettings {
+  return {
+    ...DEFAULT_LAUNCHER_SETTINGS,
+    ...(rawSettings || {}),
+    themeId: normalizeThemeId(rawSettings?.themeId ?? fallbackWelcome?.themeId),
+    customAudioUrl:
+      rawSettings?.customAudioUrl || rawSettings?.customBgmUrl || '',
+    customBgmUrl:
+      rawSettings?.customBgmUrl || rawSettings?.customAudioUrl || '',
+    welcomeAudioUrl:
+      rawSettings?.welcomeAudioUrl ?? fallbackWelcome?.audioUrl ?? '',
+    welcomeAudioName:
+      rawSettings?.welcomeAudioName ?? fallbackWelcome?.audioName ?? '',
+    display: {
+      ...DEFAULT_LAUNCHER_SETTINGS.display,
+      ...(rawSettings?.display || {}),
+    },
+    overlay: {
+      ...DEFAULT_LAUNCHER_SETTINGS.overlay,
+      ...(rawSettings?.overlay || {}),
+    },
+    controllerMappings: sanitizePersistedControllerMappings(
+      rawSettings?.controllerMappings,
+    ),
+  };
+}
+
+function readBrowserRawStore(): BrowserRawStoreV2 {
+  const deviceId = getOrCreateLocalDeviceId();
+  const empty: BrowserRawStoreV2 = {
+    version: 2,
+    deviceId,
+    activeProfileId: null,
+    savedAccounts: [],
+    welcomeThemeId: 'aether-white-gold',
+    welcomeAudioUrl: '',
+    welcomeAudioName: '',
+    accountData: {},
+  };
+
+  try {
+    const rawStr = localStorage.getItem(BROWSER_STATE_KEY);
+    if (!rawStr) return empty;
+    const parsed = JSON.parse(rawStr) as Partial<BrowserRawStoreV2> &
+      Partial<PersistedLauncherState> & {
+        localProfiles?: UserProfile[];
+      };
+
+    const rawAccounts = Array.isArray(parsed?.savedAccounts)
+      ? parsed.savedAccounts
+      : Array.isArray(parsed?.localProfiles)
+        ? parsed.localProfiles
+        : [];
+    const savedAccounts = rawAccounts.filter((p) => p && p.isCloudAccount && p.id);
+    const activeProfileId =
+      typeof parsed?.activeProfileId === 'string' && parsed.activeProfileId.trim()
+        ? parsed.activeProfileId.trim()
+        : null;
+
+    const accountData: Record<string, BrowserAccountBucket> = {};
+    if (parsed?.accountData && typeof parsed.accountData === 'object') {
+      for (const [uid, bucket] of Object.entries(parsed.accountData)) {
+        if (!uid) continue;
+        accountData[uid] = {
+          games: Array.isArray(bucket?.games) ? bucket.games : [],
+          wishlist: Array.isArray(bucket?.wishlist) ? bucket.wishlist : [],
+          pinnedGameIds: Array.isArray(bucket?.pinnedGameIds) ? bucket.pinnedGameIds : [],
+          settings: bucket?.settings || null,
+          steamSync: bucket?.steamSync ?? null,
+          initialScanDone: Boolean(bucket?.initialScanDone),
+        };
+      }
+    }
+
+    const hasLegacy =
+      (Array.isArray(parsed?.games) && parsed.games.length > 0) ||
+      (Array.isArray(parsed?.wishlist) && parsed.wishlist.length > 0) ||
+      Boolean(parsed?.settings) ||
+      Boolean(parsed?.steamSync);
+
+    if (hasLegacy && Object.keys(accountData).length === 0) {
+      const ownerId = activeProfileId || savedAccounts[0]?.id || null;
+      if (ownerId) {
+        accountData[ownerId] = {
+          games: Array.isArray(parsed?.games) ? parsed.games : [],
+          wishlist: Array.isArray(parsed?.wishlist) ? parsed.wishlist : [],
+          pinnedGameIds: Array.isArray(parsed?.pinnedGameIds) ? parsed.pinnedGameIds : [],
+          settings: parsed?.settings || null,
+          steamSync: parsed?.steamSync ?? null,
+          initialScanDone: Boolean(parsed?.initialScanDone),
+        };
+      }
+    }
+
+    const next: BrowserRawStoreV2 = {
+      version: 2,
+      deviceId: parsed?.deviceId || deviceId,
+      activeProfileId,
+      savedAccounts,
+      welcomeThemeId: normalizeThemeId(
+        parsed?.welcomeThemeId ?? parsed?.settings?.themeId,
+      ),
+      welcomeAudioUrl:
+        typeof parsed?.welcomeAudioUrl === 'string'
+          ? parsed.welcomeAudioUrl
+          : parsed?.settings?.welcomeAudioUrl || '',
+      welcomeAudioName:
+        typeof parsed?.welcomeAudioName === 'string'
+          ? parsed.welcomeAudioName
+          : parsed?.settings?.welcomeAudioName || '',
+      accountData,
+    };
+    return next;
+  } catch {
+    return empty;
+  }
+}
+
+function writeBrowserRawStore(store: BrowserRawStoreV2): void {
+  try {
+    localStorage.setItem(BROWSER_STATE_KEY, JSON.stringify(store));
+  } catch {
+  }
 }
 
 export async function getAutoStartEnabled(): Promise<{
@@ -287,21 +525,34 @@ export function subscribeToAuthConfirmedSignal(
   return () => {};
 }
 
-export async function loadPersistedState(): Promise<PersistedLauncherState> {
+export async function loadPersistedState(
+  accountIdOverride?: string | null,
+): Promise<PersistedLauncherState> {
   const emptyDefault: PersistedLauncherState = {
+    deviceId: getOrCreateLocalDeviceId(),
     games: [],
     savedAccounts: [],
     activeProfileId: null,
     settings: DEFAULT_LAUNCHER_SETTINGS,
     wishlist: [],
     pinnedGameIds: [],
+    initialScanDone: false,
+    steamSync: null,
+    hasAnyAccountData: false,
+    welcomeThemeId: 'aether-white-gold',
+    welcomeAudioUrl: '',
+    welcomeAudioName: '',
   };
 
   if (window.electronAPI) {
     try {
       const api = window.electronAPI;
-      const raw = (await runDeduplicatedIpc('store:get', () =>
-        api.storeGet(),
+      const dedupeKey =
+        accountIdOverride !== undefined
+          ? `store:get:${accountIdOverride || 'none'}`
+          : 'store:get';
+      const raw = (await runDeduplicatedIpc(dedupeKey, () =>
+        api.storeGet(accountIdOverride),
       )) as Partial<PersistedLauncherState> & {
         localProfiles?: UserProfile[];
       };
@@ -311,98 +562,168 @@ export async function loadPersistedState(): Promise<PersistedLauncherState> {
           ? raw.localProfiles
           : [];
       return {
+        deviceId: raw?.deviceId || getOrCreateLocalDeviceId(),
         games: Array.isArray(raw?.games) ? raw.games : [],
         savedAccounts: rawAccounts.filter((p) => p && p.isCloudAccount),
         activeProfileId: raw?.activeProfileId ?? null,
-        settings: {
-          ...DEFAULT_LAUNCHER_SETTINGS,
-          ...(raw?.settings || {}),
-          themeId: normalizeThemeId(raw?.settings?.themeId),
-          customAudioUrl:
-            raw?.settings?.customAudioUrl || raw?.settings?.customBgmUrl || '',
-          customBgmUrl:
-            raw?.settings?.customBgmUrl || raw?.settings?.customAudioUrl || '',
-          display: {
-            ...DEFAULT_LAUNCHER_SETTINGS.display,
-            ...(raw?.settings?.display || {}),
-          },
-          overlay: {
-            ...DEFAULT_LAUNCHER_SETTINGS.overlay,
-            ...(raw?.settings?.overlay || {}),
-          },
-          controllerMappings: sanitizePersistedControllerMappings(
-            raw?.settings?.controllerMappings,
-          ),
-        },
+        settings: buildNormalizedSettings(raw?.settings, {
+          themeId: raw?.welcomeThemeId,
+          audioUrl: raw?.welcomeAudioUrl,
+          audioName: raw?.welcomeAudioName,
+        }),
         wishlist: Array.isArray(raw?.wishlist) ? raw.wishlist : [],
         pinnedGameIds: Array.isArray(raw?.pinnedGameIds) ? raw.pinnedGameIds : [],
         initialScanDone: Boolean(raw?.initialScanDone),
         steamSync: raw?.steamSync ?? null,
+        hasAnyAccountData: Boolean(raw?.hasAnyAccountData),
+        welcomeThemeId: normalizeThemeId(raw?.welcomeThemeId),
+        welcomeAudioUrl: raw?.welcomeAudioUrl || '',
+        welcomeAudioName: raw?.welcomeAudioName || '',
       };
     } catch {
       return emptyDefault;
     }
   }
 
-  try {
-    const raw = localStorage.getItem(BROWSER_STATE_KEY);
-    if (!raw) return emptyDefault;
-    const parsed = JSON.parse(raw) as Partial<PersistedLauncherState> & {
-      localProfiles?: UserProfile[];
-    };
-    const rawAccounts = Array.isArray(parsed?.savedAccounts)
-      ? parsed.savedAccounts
-      : Array.isArray(parsed?.localProfiles)
-        ? parsed.localProfiles
-        : [];
-    return {
-      games: Array.isArray(parsed?.games) ? parsed.games : [],
-      savedAccounts: rawAccounts.filter((p) => p && p.isCloudAccount),
-      activeProfileId: parsed?.activeProfileId ?? null,
-      settings: {
-        ...DEFAULT_LAUNCHER_SETTINGS,
-        ...(parsed?.settings || {}),
-        themeId: normalizeThemeId(parsed?.settings?.themeId),
-        customAudioUrl:
-          parsed?.settings?.customAudioUrl || parsed?.settings?.customBgmUrl || '',
-        customBgmUrl:
-          parsed?.settings?.customBgmUrl || parsed?.settings?.customAudioUrl || '',
-        display: {
-          ...DEFAULT_LAUNCHER_SETTINGS.display,
-          ...(parsed?.settings?.display || {}),
-        },
-        overlay: {
-          ...DEFAULT_LAUNCHER_SETTINGS.overlay,
-          ...(parsed?.settings?.overlay || {}),
-        },
-        controllerMappings: sanitizePersistedControllerMappings(
-          parsed?.settings?.controllerMappings,
-        ),
-      },
-      wishlist: Array.isArray(parsed?.wishlist) ? parsed.wishlist : [],
-      pinnedGameIds: Array.isArray(parsed?.pinnedGameIds) ? parsed.pinnedGameIds : [],
-      initialScanDone: Boolean(parsed?.initialScanDone),
-      steamSync: parsed?.steamSync ?? null,
-    };
-  } catch {
-    return emptyDefault;
-  }
+  const rawStore = readBrowserRawStore();
+  const targetId =
+    accountIdOverride !== undefined ? accountIdOverride : rawStore.activeProfileId;
+  const bucket = targetId ? rawStore.accountData[targetId] : undefined;
+  const hasOtherAccounts = Object.keys(rawStore.accountData).some(
+    (uid) => uid !== targetId,
+  );
+
+  return {
+    deviceId: rawStore.deviceId,
+    games: bucket?.games || [],
+    savedAccounts: rawStore.savedAccounts,
+    activeProfileId: rawStore.activeProfileId,
+    settings: buildNormalizedSettings(bucket?.settings, {
+      themeId: rawStore.welcomeThemeId,
+      audioUrl: rawStore.welcomeAudioUrl,
+      audioName: rawStore.welcomeAudioName,
+    }),
+    wishlist: bucket?.wishlist || [],
+    pinnedGameIds: bucket?.pinnedGameIds || [],
+    initialScanDone: targetId
+      ? Boolean(bucket?.initialScanDone || (hasOtherAccounts && !bucket))
+      : true,
+    steamSync: bucket?.steamSync ?? null,
+    hasAnyAccountData: Object.keys(rawStore.accountData).length > 0,
+    welcomeThemeId: rawStore.welcomeThemeId,
+    welcomeAudioUrl: rawStore.welcomeAudioUrl,
+    welcomeAudioName: rawStore.welcomeAudioName,
+  };
 }
 
 export async function savePersistedState(
   partial: Partial<PersistedLauncherState>,
+  accountIdOverride?: string | null,
 ): Promise<void> {
   if (window.electronAPI) {
-    await window.electronAPI.storeSet(partial);
+    await window.electronAPI.storeSet(partial, accountIdOverride);
     return;
   }
 
   try {
-    const current = await loadPersistedState();
-    const merged = { ...current, ...partial };
-    localStorage.setItem(BROWSER_STATE_KEY, JSON.stringify(merged));
+    const rawStore = readBrowserRawStore();
+    if (Array.isArray(partial.savedAccounts)) {
+      rawStore.savedAccounts = partial.savedAccounts.filter(
+        (p) => p && p.isCloudAccount && p.id,
+      );
+    }
+    if (partial.activeProfileId !== undefined) {
+      rawStore.activeProfileId = partial.activeProfileId || null;
+    }
+    if (partial.welcomeThemeId) {
+      rawStore.welcomeThemeId = normalizeThemeId(partial.welcomeThemeId);
+    }
+    if (typeof partial.welcomeAudioUrl === 'string') {
+      rawStore.welcomeAudioUrl = partial.welcomeAudioUrl;
+    }
+    if (typeof partial.welcomeAudioName === 'string') {
+      rawStore.welcomeAudioName = partial.welcomeAudioName;
+    }
+
+    const targetId =
+      accountIdOverride !== undefined ? accountIdOverride : rawStore.activeProfileId;
+    const hasAccountFields =
+      partial.games !== undefined ||
+      partial.wishlist !== undefined ||
+      partial.pinnedGameIds !== undefined ||
+      partial.settings !== undefined ||
+      partial.steamSync !== undefined ||
+      partial.initialScanDone !== undefined;
+
+    if (hasAccountFields && targetId) {
+      const existing: BrowserAccountBucket = rawStore.accountData[targetId] || {
+        games: [],
+        wishlist: [],
+        pinnedGameIds: [],
+        settings: null,
+        steamSync: null,
+        initialScanDone: false,
+      };
+      const updated: BrowserAccountBucket = { ...existing };
+      if (Array.isArray(partial.games)) updated.games = partial.games;
+      if (Array.isArray(partial.wishlist)) updated.wishlist = partial.wishlist;
+      if (Array.isArray(partial.pinnedGameIds)) {
+        updated.pinnedGameIds = partial.pinnedGameIds;
+      }
+      if (partial.settings !== undefined) {
+        updated.settings = partial.settings;
+        if (partial.settings?.themeId) {
+          rawStore.welcomeThemeId = normalizeThemeId(partial.settings.themeId);
+        }
+        if (typeof partial.settings?.welcomeAudioUrl === 'string') {
+          rawStore.welcomeAudioUrl = partial.settings.welcomeAudioUrl;
+        }
+        if (typeof partial.settings?.welcomeAudioName === 'string') {
+          rawStore.welcomeAudioName = partial.settings.welcomeAudioName;
+        }
+      }
+      if (partial.steamSync !== undefined) {
+        updated.steamSync = partial.steamSync;
+      }
+      if (partial.initialScanDone !== undefined) {
+        updated.initialScanDone = Boolean(partial.initialScanDone);
+      }
+      rawStore.accountData[targetId] = updated;
+    } else if (partial.settings && !targetId) {
+      if (partial.settings.themeId) {
+        rawStore.welcomeThemeId = normalizeThemeId(partial.settings.themeId);
+      }
+      if (typeof partial.settings.welcomeAudioUrl === 'string') {
+        rawStore.welcomeAudioUrl = partial.settings.welcomeAudioUrl;
+      }
+      if (typeof partial.settings.welcomeAudioName === 'string') {
+        rawStore.welcomeAudioName = partial.settings.welcomeAudioName;
+      }
+    }
+
+    writeBrowserRawStore(rawStore);
   } catch {
   }
+}
+
+export async function wipeAccountLocalStorage(accountId: string): Promise<void> {
+  if (!accountId) return;
+  for (const key of Object.keys(browserSessionSecrets)) {
+    if (key.endsWith(`:${accountId}`)) {
+      delete browserSessionSecrets[key];
+    }
+  }
+  if (window.electronAPI?.storeWipeAccount) {
+    await window.electronAPI.storeWipeAccount(accountId);
+    return;
+  }
+  const rawStore = readBrowserRawStore();
+  delete rawStore.accountData[accountId];
+  rawStore.savedAccounts = rawStore.savedAccounts.filter((p) => p.id !== accountId);
+  if (rawStore.activeProfileId === accountId) {
+    rawStore.activeProfileId = null;
+  }
+  writeBrowserRawStore(rawStore);
 }
 
 export async function wipeAllLocalStorage(): Promise<void> {
@@ -416,26 +737,59 @@ export async function wipeAllLocalStorage(): Promise<void> {
   localStorage.removeItem(BROWSER_STATE_KEY);
 }
 
-export async function saveEncryptedSecret(key: string, value: string): Promise<void> {
+export async function saveEncryptedSecret(
+  key: string,
+  value: string,
+  accountIdOverride?: string | null,
+): Promise<void> {
   if (window.electronAPI) {
-    await window.electronAPI.secretSet(key, value);
+    await window.electronAPI.secretSet(key, value, accountIdOverride);
     return;
   }
+  const rawStore = readBrowserRawStore();
+  const activeId =
+    accountIdOverride !== undefined ? accountIdOverride : rawStore.activeProfileId;
+  let storageKey = key;
+  if (!key.includes(':') && SCOPED_SECRET_KEYS.has(key)) {
+    if (!activeId) return;
+    storageKey = `${key}:${activeId}`;
+  }
   if (!value) {
-    delete browserSessionSecrets[key];
+    delete browserSessionSecrets[storageKey];
   } else {
-    browserSessionSecrets[key] = value;
+    browserSessionSecrets[storageKey] = value;
   }
 }
 
-const browserSessionSecrets: Record<string, string> = {};
-
-export async function getEncryptedSecrets(): Promise<Record<string, string>> {
+export async function getEncryptedSecrets(
+  accountIdOverride?: string | null,
+): Promise<Record<string, string>> {
   if (window.electronAPI) {
     const api = window.electronAPI;
-    return runDeduplicatedIpc('secrets:getAll', () => api.secretGetAll());
+    const dedupeKey =
+      accountIdOverride !== undefined
+        ? `secrets:getAll:${accountIdOverride || 'none'}`
+        : 'secrets:getAll';
+    return runDeduplicatedIpc(dedupeKey, () => api.secretGetAll(accountIdOverride));
   }
-  return { ...browserSessionSecrets };
+  const rawStore = readBrowserRawStore();
+  const activeId =
+    accountIdOverride !== undefined ? accountIdOverride : rawStore.activeProfileId;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(browserSessionSecrets)) {
+    const colonIdx = k.indexOf(':');
+    if (colonIdx > 0) {
+      const base = k.slice(0, colonIdx);
+      const owner = k.slice(colonIdx + 1);
+      out[k] = v;
+      if (SCOPED_SECRET_KEYS.has(base) && activeId && owner === activeId) {
+        out[base] = v;
+      }
+    } else if (!SCOPED_SECRET_KEYS.has(k)) {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 export function cleanExeDisplayName(fileName: string): string {
@@ -443,7 +797,7 @@ export function cleanExeDisplayName(fileName: string): string {
   return (
     base
       .replace(/[_.-]+/g, ' ')
-      .replace(/\b(win64|x64|shipping|dx12|dx11|launcher)\b/gi, '')
+      .replace(/\b(win64|win32|x64|x86|amd64|shipping|dx12|dx11|vulkan|retail|launcher)\b/gi, '')
       .replace(/\s+/g, ' ')
       .trim() || base
   );
@@ -599,3 +953,143 @@ export async function fetchGamingNewsFeed(
     error: 'Unable to load gaming news feeds right now.',
   };
 }
+
+export async function fetchDealsAndFreeGamesFeed(options?: {
+  wishlistItems?: Array<{ id: string; title: string; steamAppId?: string }>;
+  forceRefresh?: boolean;
+}): Promise<DealsAndFreeGamesResponse> {
+  const payload = {
+    wishlistItems: options?.wishlistItems || [],
+    forceRefresh: Boolean(options?.forceRefresh),
+  };
+
+  if (window.electronAPI?.fetchDealsAndFreeGames) {
+    try {
+      return await window.electronAPI.fetchDealsAndFreeGames(payload);
+    } catch {
+    }
+  }
+
+  try {
+    const res = await fetch('/api/deals-feed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = (await res.json()) as DealsAndFreeGamesResponse;
+      if (data && Array.isArray(data.freeGames)) {
+        return data;
+      }
+    }
+  } catch {
+  }
+
+  return {
+    ok: false,
+    freeGames: [],
+    wishlistPrices: {},
+    fetchedAt: new Date().toISOString(),
+    error: 'Unable to reach storefront deals right now.',
+  };
+}
+
+export async function samplePerformanceMetrics(
+  sessionStartedAtMs?: number | null,
+): Promise<PerformanceMetricsSnapshot> {
+  if (window.electronAPI?.getPerformanceMetrics) {
+    try {
+      return await window.electronAPI.getPerformanceMetrics();
+    } catch {
+    }
+  }
+
+  const nav = typeof navigator !== 'undefined'
+    ? (navigator as Navigator & {
+        deviceMemory?: number;
+        getBattery?: () => Promise<{ charging: boolean; level: number }>;
+      })
+    : undefined;
+  let onBattery: boolean | null = null;
+  let batteryPercent: number | null = null;
+  if (nav?.getBattery) {
+    try {
+      const bat = await nav.getBattery();
+      onBattery = !bat.charging;
+      batteryPercent = Math.round(bat.level * 100);
+    } catch {
+    }
+  }
+
+  const perfMem =
+    typeof performance !== 'undefined'
+      ? (performance as Performance & {
+          memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+        }).memory
+      : undefined;
+  const totalGb = nav?.deviceMemory || 16;
+  const launcherRamMb = perfMem
+    ? Math.round(perfMem.usedJSHeapSize / (1024 * 1024))
+    : 0;
+  const sessionSeconds = sessionStartedAtMs
+    ? Math.max(0, Math.floor((Date.now() - sessionStartedAtMs) / 1000))
+    : 0;
+
+  return {
+    cpuPercent: 0,
+    ramUsedGb: Number((launcherRamMb / 1024).toFixed(2)),
+    ramTotalGb: totalGb,
+    ramPercent: Math.min(100, Math.round(((launcherRamMb / 1024) / totalGb) * 100)),
+    launcherRamMb,
+    onBattery,
+    batteryPercent,
+    sessionSeconds,
+    sampledAt: Date.now(),
+  };
+}
+
+export const DEFAULT_EMULATOR_STATUSES: EmulatorStatusesMap = {
+  rpcs3: {
+    id: 'rpcs3',
+    name: 'RPCS3',
+    consoleName: 'PlayStation 3 (PS3)',
+    source: 'ps3',
+    installed: false,
+    exePath: '',
+    installDir: '',
+    biosDir: '',
+    version: '',
+    customPath: false,
+    updatedAt: null,
+    downloading: false,
+    progress: null,
+    legalNotice:
+      'Requires your own legally dumped PS3 game backups and official Sony PS3 firmware (PS3UPDAT.PUP). No games or firmware are bundled or downloaded.',
+    setupHint:
+      'Open RPCS3 -> File -> Install Firmware to install your official PS3UPDAT.PUP file before launching PS3 games.',
+    quickstartUrl: 'https://rpcs3.net/quickstart',
+    releasesPageUrl: 'https://github.com/RPCS3/rpcs3-binaries-win/releases',
+  },
+  pcsx2: {
+    id: 'pcsx2',
+    name: 'PCSX2',
+    consoleName: 'PlayStation 2 (PS2)',
+    source: 'ps2',
+    installed: false,
+    exePath: '',
+    installDir: '',
+    biosDir: '',
+    version: '',
+    customPath: false,
+    updatedAt: null,
+    downloading: false,
+    progress: null,
+    legalNotice:
+      'Requires your own legally dumped PS2 BIOS and disc backups from hardware you own. No BIOS images or ROMs/ISOs are included or downloaded.',
+    setupHint:
+      'Place your own dumped PS2 BIOS file in the PCSX2 bios folder or select it in Open PCSX2 -> Settings -> BIOS.',
+    quickstartUrl: 'https://pcsx2.net/docs/setup/wizard/',
+    releasesPageUrl: 'https://github.com/PCSX2/pcsx2/releases',
+  },
+};

@@ -14,7 +14,11 @@ export type DisplayMode = 'borderless' | 'fullscreen' | 'windowed';
 
 export type OverlayPosition = 'bottom' | 'top' | 'side';
 
-export type GameSource = 'steam' | 'epic' | 'pc';
+export type AppLanguage = 'en' | 'fr';
+
+export type GameSource = 'steam' | 'epic' | 'pc' | 'ps3' | 'ps2';
+
+export type EmulatorId = 'rpcs3' | 'pcsx2';
 
 export interface ExeGame {
   id: string;
@@ -26,6 +30,8 @@ export interface ExeGame {
   boxArt?: string;
   heroUrl: string;
   source?: GameSource;
+  emulatorId?: EmulatorId;
+  romPath?: string;
   steamAppId?: string;
   epicAppName?: string;
   launchUri?: string;
@@ -52,6 +58,68 @@ export interface WishlistItem {
   steamAppId?: string;
   source: 'manual' | 'steam';
   createdAt: string;
+  priceFormatted?: string;
+  originalPriceFormatted?: string;
+  discountPercent?: number;
+  isFree?: boolean;
+  storeUrl?: string;
+  priceCheckedAt?: string;
+}
+
+export interface WishlistPriceSnapshot {
+  steamAppId: string;
+  title: string;
+  priceFormatted: string;
+  originalPriceFormatted?: string;
+  discountPercent: number;
+  isFree: boolean;
+  storeUrl: string;
+}
+
+export interface FreeGameOffer {
+  id: string;
+  title: string;
+  description: string;
+  platform: 'epic' | 'steam';
+  imageUrl: string;
+  storeUrl: string;
+  originalPriceFormatted?: string;
+  endsAt?: string;
+  isLimitedGiveaway?: boolean;
+}
+
+export interface DealsAndFreeGamesResponse {
+  ok: boolean;
+  freeGames: FreeGameOffer[];
+  wishlistPrices: Record<string, WishlistPriceSnapshot>;
+  fetchedAt: string;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface PerformanceMetricsSnapshot {
+  cpuPercent: number;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPercent: number;
+  launcherRamMb: number;
+  onBattery: boolean | null;
+  batteryPercent: number | null;
+  sessionSeconds: number;
+  cpuModel?: string;
+  sampledAt: number;
+}
+
+export interface TrophyUnlockToastEvent {
+  id: string;
+  appId: string;
+  gameName: string;
+  apiName: string;
+  title: string;
+  description: string;
+  iconUrl: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'platinum';
+  unlockedAt: number;
 }
 
 export interface PublicSteamSummary {
@@ -71,7 +139,62 @@ export type ProfileEffectId =
   | 'crimson-ember'
   | 'holo-prism'
   | 'cyber-grid'
-  | 'golden-halo';
+  | 'golden-halo'
+  | 'celestial-crown'
+  | 'sakura-blossom'
+  | 'obsidian-wing'
+  | 'void-eclipse'
+  | 'frost-crystal'
+  | 'dragon-flame'
+  | 'synthwave-pulse'
+  | 'astral-wing'
+  | 'arcane-runes'
+  | 'quantum-orbit'
+  | 'lightning-storm';
+
+export type ProfileBannerPresetId =
+  | 'none'
+  | 'celestial-horizon'
+  | 'gilded-sanctum'
+  | 'cyber-tokyo'
+  | 'crimson-eclipse'
+  | 'emerald-aurora'
+  | 'sakura-shrine'
+  | 'arctic-prism'
+  | 'cyber-matrix'
+  | 'astral-astrolabe'
+  | 'inferno-forge'
+  | 'oceanic-abyss'
+  | 'synthwave-sunset'
+  | 'obsidian-lightning';
+
+export type DisplayNameFontId =
+  | 'default'
+  | 'cinematic'
+  | 'cyber'
+  | 'mecha'
+  | 'arcade'
+  | 'tactical'
+  | 'editorial'
+  | 'avant'
+  | 'mythic'
+  | 'terminal';
+
+export type ProfileNameplateId =
+  | 'none'
+  | 'gilded-onyx'
+  | 'aurora-silk'
+  | 'cyber-hud'
+  | 'crimson-katana'
+  | 'astral-constellation'
+  | 'sakura-velvet'
+  | 'prismatic-titanium'
+  | 'neon-pulse-rail'
+  | 'dragon-ember-plate'
+  | 'arcane-glyph-plate'
+  | 'holo-wave-plate'
+  | 'volt-arc-plate'
+  | 'frost-aurora-plate';
 
 export interface UserProfile {
   id: string;
@@ -84,6 +207,9 @@ export interface UserProfile {
   bannerUrl: string;
   accentColor: string;
   profileEffect?: ProfileEffectId;
+  bannerPreset?: ProfileBannerPresetId;
+  displayNameFont?: DisplayNameFontId;
+  nameplate?: ProfileNameplateId;
   bio: string;
   discordUsername: string;
   steamId64: string;
@@ -248,10 +374,20 @@ export interface LauncherNotification {
 
 export interface DisplaySettings {
   displayMode: DisplayMode;
-  resolution: '1280x720' | '1920x1080' | '2560x1440' | '3840x2160';
+  resolution:
+    | '1280x720'
+    | '1920x1080'
+    | '2560x1080'
+    | '2560x1440'
+    | '3440x1440'
+    | '3840x2160'
+    | '5120x1440'
+    | '5120x2880';
   vsync: boolean;
   hardwareAcceleration: boolean;
 }
+
+export type HudCornerPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface OverlaySettings {
   blurPx: number;
@@ -259,6 +395,10 @@ export interface OverlaySettings {
   accentColor: string;
   position: OverlayPosition;
   shortcut: string;
+  showPerformanceHud?: boolean;
+  pinPerformanceHud?: boolean;
+  hudPosition?: HudCornerPosition;
+  liveTrophyToasts?: boolean;
 }
 
 export interface LauncherSettings {
@@ -293,6 +433,7 @@ export interface LauncherSettings {
   discordRpcShowBrowsing?: boolean;
   discordRpcShowElapsed?: boolean;
   discordClientId?: string;
+  language?: AppLanguage;
 }
 
 export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
@@ -328,6 +469,10 @@ export const DEFAULT_LAUNCHER_SETTINGS: LauncherSettings = {
     accentColor: '#3B82F6',
     position: 'bottom',
     shortcut: 'Shift+Tab',
+    showPerformanceHud: true,
+    pinPerformanceHud: false,
+    hudPosition: 'top-left',
+    liveTrophyToasts: true,
   },
   hasSteamGridKey: false,
   hasSteamWebKey: false,
@@ -395,3 +540,35 @@ export interface DiscordRpcStatus {
   currentDetails: string;
   currentState: string;
 }
+
+export interface EmulatorInstallProgress {
+  id: EmulatorId;
+  stage: 'checking' | 'downloading' | 'extracting' | 'ready' | 'error' | 'cancelled';
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  version: string;
+  message: string;
+}
+
+export interface EmulatorStatus {
+  id: EmulatorId;
+  name: string;
+  consoleName: string;
+  source: 'ps3' | 'ps2';
+  installed: boolean;
+  exePath: string;
+  installDir: string;
+  biosDir: string;
+  version: string;
+  customPath: boolean;
+  updatedAt: string | null;
+  downloading: boolean;
+  progress: EmulatorInstallProgress | null;
+  legalNotice: string;
+  setupHint: string;
+  quickstartUrl: string;
+  releasesPageUrl: string;
+}
+
+export type EmulatorStatusesMap = Record<EmulatorId, EmulatorStatus>;

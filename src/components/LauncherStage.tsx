@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLanguage } from '../context/LanguageContext';
 import { ExeGame, ThemeId } from '../types/launcher';
 import { GameCard2D } from './GameCard2D';
 
@@ -27,6 +28,7 @@ const LauncherStageInner: React.FC<LauncherStageProps> = ({
   onSelectIndex,
   onLaunchSelected,
 }) => {
+  const { t } = useLanguage();
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<(HTMLDivElement | null)[]>([]);
   const wheelStampRef = useRef(0);
@@ -122,7 +124,7 @@ const LauncherStageInner: React.FC<LauncherStageProps> = ({
       onWheel={handleWheel}
       className="w-full h-full flex items-center relative pb-14 pt-6 overflow-hidden"
       role="listbox"
-      aria-label="Game Library Showcase"
+      aria-label={t('Game Library Showcase')}
     >
       <div
         className={`flex items-center gap-7 sm:gap-9 py-14 ${

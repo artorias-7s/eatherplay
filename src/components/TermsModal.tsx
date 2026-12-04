@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Check, ShieldAlert, X } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { ControllerGlyph } from './ControllerGlyph';
 
 interface TermsModalProps {
@@ -16,6 +17,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
 }) => {
   const [agreed, setAgreed] = useState(false);
   const { layout } = useController();
+  const { t, tr } = useLanguage();
 
   useControllerScopeActions(
     'modal',
@@ -43,13 +45,13 @@ export const TermsModal: React.FC<TermsModalProps> = ({
               id="terms-modal-title"
               className="font-display text-lg font-semibold text-white"
             >
-              Terms of Use & Community Safety Policy
+              {t('Terms of Use & Community Safety Policy')}
             </h2>
           </div>
           <button
             type="button"
             onClick={onCancel}
-            aria-label="Close terms dialog"
+            aria-label={tr('Close terms dialog', 'Fermer les conditions')}
             className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -63,38 +65,37 @@ export const TermsModal: React.FC<TermsModalProps> = ({
         >
           <section className="space-y-1.5">
             <h3 className="font-semibold text-white">
-              1. Zero-Tolerance Child Safety & Anti-Grooming Policy
+              {t('1. Zero-Tolerance Child Safety & Anti-Grooming Policy')}
             </h3>
             <p>
-              AetherPlay enforces strict zero-tolerance protections against Child Sexual Abuse
-              Material (CSAM), grooming behaviors, and any sexualized content targeting minors.
-              All usernames, bios, search queries, and messages are screened on both the client
-              and database levels. Violations trigger immediate blocking and permanent account
-              suspension.
+              {tr(
+                'AetherPlay enforces strict zero-tolerance protections against Child Sexual Abuse Material (CSAM), grooming behaviors, and any sexualized content targeting minors. All usernames, bios, search queries, and messages are screened on both the client and database levels. Violations trigger immediate blocking and permanent account suspension.',
+                'AetherPlay applique une politique de tolérance zéro contre tout contenu pédopornographique (CSAM), la sollicitation malveillante de mineurs et tout contenu sexualisé visant des mineurs. Les pseudonymes, biographies, recherches et messages sont filtrés côté client et base de données. Toute infraction entraîne un blocage immédiat et une suspension définitive du compte.',
+              )}
             </p>
           </section>
 
           <section className="space-y-1.5">
             <h3 className="font-semibold text-white">
-              2. Harassment, Illegal Content & Media Lockdown
+              {t('2. Harassment, Illegal Content & Media Lockdown')}
             </h3>
             <p>
-              Sexually explicit material, self-harm encouragement, illegal weapons/drugs,
-              phishing links, and malicious executable downloads are prohibited. Arbitrary file
-              uploads and external URLs are blocked in chat—only G/PG-rated filtered GIFs and
-              in-game overlay screenshots are permitted.
+              {tr(
+                'Sexually explicit material, self-harm encouragement, illegal weapons/drugs, phishing links, and malicious executable downloads are prohibited. Arbitrary file uploads and external URLs are blocked in chat—only G/PG-rated filtered GIFs and in-game overlay screenshots are permitted.',
+                'Les contenus sexuellement explicites, l’incitation à l’automutilation, les armes ou drogues illégales, les liens d’hameçonnage et les téléchargements d’exécutables malveillants sont strictement interdits. Les envois de fichiers arbitraires et liens externes sont bloqués dans le chat : seuls les GIF filtrés tout public (G/PG) et les captures d’écran de l’overlay en jeu sont autorisés.',
+              )}
             </p>
           </section>
 
           <section className="space-y-1.5">
             <h3 className="font-semibold text-white">
-              3. 24-Hour Ephemeral Messaging & Privacy
+              {t('3. 24-Hour Ephemeral Messaging & Privacy')}
             </h3>
             <p>
-              All chat messages and uploaded overlay screenshots automatically expire and are
-              permanently purged after 24 hours. We never collect or display IP addresses,
-              hardware IDs, browsing history, or local file lists. You may permanently delete
-              your account and all associated data anytime inside Account Settings.
+              {tr(
+                'All chat messages and uploaded overlay screenshots automatically expire and are permanently purged after 24 hours. We never collect or display IP addresses, hardware IDs, browsing history, or local file lists. You may permanently delete your account and all associated data anytime inside Account Settings.',
+                'Tous les messages et captures d’écran envoyés expirent automatiquement et sont définitivement supprimés après 24 heures. Nous ne collectons ni n’affichons jamais les adresses IP, identifiants matériels, historiques de navigation ou listes de fichiers locaux. Vous pouvez supprimer définitivement votre compte et vos données à tout moment dans les paramètres du compte.',
+              )}
             </p>
           </section>
         </div>
@@ -109,7 +110,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
               className="w-4 h-4 rounded border-white/25 bg-[#06080D] accent-blue-500"
             />
             <span className="text-xs md:text-sm text-slate-200">
-              I have read and agree to the Terms of Use & Safety Rules
+              {t('I have read and agree to the Terms of Use & Safety Rules')}
             </span>
           </label>
 
@@ -117,11 +118,11 @@ export const TermsModal: React.FC<TermsModalProps> = ({
             <div className="flex items-center gap-4 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <ControllerGlyph button="confirm" layout={layout} />
-                <span>Toggle / Confirm</span>
+                <span>{t('Toggle / Confirm')}</span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <ControllerGlyph button="back" layout={layout} />
-                <span>Cancel</span>
+                <span>{t('Cancel')}</span>
               </span>
             </div>
 
@@ -131,7 +132,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
                 onClick={onCancel}
                 className="px-4 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-white/5 transition-colors"
               >
-                Cancel
+                {t('Cancel')}
               </button>
               <button
                 type="button"
@@ -140,7 +141,7 @@ export const TermsModal: React.FC<TermsModalProps> = ({
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none text-xs font-semibold text-[#06080D] transition-colors"
               >
                 <Check className="w-4 h-4" />
-                <span>Accept & Create Account</span>
+                <span>{t('Accept & Create Account')}</span>
               </button>
             </div>
           </div>

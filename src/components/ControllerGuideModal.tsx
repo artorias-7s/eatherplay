@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, Gamepad2, Keyboard, X } from 'lucide-react';
 import { useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { audioEngine } from '../utils/audioEngine';
 import { ControllerGlyph, GamepadLayout } from './ControllerGlyph';
 import { ControllerTester } from './ControllerTester';
@@ -24,6 +25,7 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
   onToggleLayout,
   onClose,
 }) => {
+  const { t, tr } = useLanguage();
   const [activeTab, setActiveTab] = useState<'tester' | 'shortcuts'>(initialTab);
 
   useEffect(() => {
@@ -82,12 +84,16 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                 id="controller-guide-title"
                 className="font-display text-lg font-semibold text-white truncate"
               >
-                Controller Tester &amp; Guide
+                {t('Controller Tester & Guide')}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5 truncate">
                 {connected
-                  ? gamepadName || 'Wireless / Pro Controller Connected'
-                  : 'Connect any controller and press a button to test live inputs'}
+                  ? gamepadName ||
+                    tr('Wireless / Pro Controller Connected', 'Manette sans fil / Pro connectée')
+                  : tr(
+                      'Connect any controller and press a button to test live inputs',
+                      'Connectez une manette et appuyez sur un bouton pour tester les entrées en direct',
+                    )}
               </p>
             </div>
           </div>
@@ -107,7 +113,7 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                 }`}
               >
                 <Activity className="w-3.5 h-3.5" />
-                <span>Live Tester</span>
+                <span>{t('Live Tester')}</span>
               </button>
               <button
                 type="button"
@@ -122,7 +128,7 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                 }`}
               >
                 <Keyboard className="w-3.5 h-3.5" />
-                <span>Shortcuts</span>
+                <span>{t('Shortcuts')}</span>
               </button>
             </div>
 
@@ -132,7 +138,10 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                 audioEngine.playBack();
                 onClose();
               }}
-              aria-label="Close controller tester and guide"
+              aria-label={tr(
+                'Close controller tester and guide',
+                'Fermer le testeur de manette et le guide',
+              )}
               className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors"
             >
               <X className="w-5 h-5" />
@@ -151,9 +160,12 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
             <>
               <div className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#06080D] border border-white/10">
                 <div className="space-y-0.5">
-                  <p className="text-xs font-medium text-white">Button Prompt Style</p>
+                  <p className="text-xs font-medium text-white">{t('Button Prompt Style')}</p>
                   <p className="text-xs text-slate-400">
-                    Auto-detected from hardware, or switch manually
+                    {tr(
+                      'Auto-detected from hardware, or switch manually',
+                      'Détecté automatiquement selon la manette, ou modifiable manuellement',
+                    )}
                   </p>
                 </div>
                 <button
@@ -166,36 +178,42 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                   className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white transition-colors shrink-0"
                 >
                   {layout === 'symbols'
-                    ? 'Geometric Symbols (✕ ○ □ △)'
+                    ? tr('Geometric Symbols (✕ ○ □ △)', 'Symboles géométriques (✕ ○ □ △)')
                     : 'Xbox (A B X Y)'}
                 </button>
               </div>
 
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Library Carousel &amp; Inspection
+                  {tr('Library Carousel & Inspection', 'Carrousel de bibliothèque et inspection')}
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Browse Games / Sliders</span>
+                    <span className="text-slate-300">
+                      {tr('Browse Games / Sliders', 'Parcourir les jeux / curseurs')}
+                    </span>
                     <span className="inline-flex items-center gap-1.5 text-slate-200">
                       <ControllerGlyph button="dpad" layout={layout} />
-                      <span>/ Left Stick</span>
+                      <span>{tr('/ Left Stick', '/ Stick gauche')}</span>
                     </span>
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">3D Card Tilt &amp; Sheen</span>
+                    <span className="text-slate-300">
+                      {tr('3D Card Tilt & Sheen', 'Inclinaison 3D et reflet de la carte')}
+                    </span>
                     <span className="inline-flex items-center gap-1.5 text-slate-200">
                       <ControllerGlyph button="rs" layout={layout} />
-                      <span>Right Stick</span>
+                      <span>{tr('Right Stick', 'Stick droit')}</span>
                     </span>
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Play / Confirm</span>
+                    <span className="text-slate-300">{tr('Play / Confirm', 'Jouer / Confirmer')}</span>
                     <ControllerGlyph button="confirm" layout={layout} />
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Back / Close Screen</span>
+                    <span className="text-slate-300">
+                      {tr('Back / Close Screen', 'Retour / Fermer l’écran')}
+                    </span>
                     <ControllerGlyph button="back" layout={layout} />
                   </div>
                 </div>
@@ -203,27 +221,33 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
 
               <div className="space-y-2.5">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Instant Global Console Shortcuts
+                  {tr('Instant Global Console Shortcuts', 'Raccourcis globaux instantanés')}
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Search Games &amp; .exe</span>
+                    <span className="text-slate-300">{t('Search Games & .exe')}</span>
                     <ControllerGlyph button="y" layout={layout} />
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Add Game (.exe Picker)</span>
+                    <span className="text-slate-300">{t('Add Game (.exe Picker)')}</span>
                     <ControllerGlyph button="x" layout={layout} />
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Open Friends Menu</span>
+                    <span className="text-slate-300">
+                      {tr('Open Friends Menu', 'Ouvrir le menu Amis')}
+                    </span>
                     <ControllerGlyph button="select" layout={layout} />
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Open Settings Menu</span>
+                    <span className="text-slate-300">
+                      {tr('Open Settings Menu', 'Ouvrir les paramètres')}
+                    </span>
                     <ControllerGlyph button="start" layout={layout} />
                   </div>
                   <div className="flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
-                    <span className="text-slate-300">Prev / Next Game &amp; Tabs</span>
+                    <span className="text-slate-300">
+                      {tr('Prev / Next Game & Tabs', 'Jeu et onglet préc. / suiv.')}
+                    </span>
                     <span className="inline-flex items-center gap-1">
                       <ControllerGlyph button="lb" layout={layout} />
                       <ControllerGlyph button="rb" layout={layout} />
@@ -231,11 +255,11 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
                   </div>
                   <div className="sm:col-span-2 flex items-center justify-between p-3 rounded-xl bg-[#06080D] border border-white/10">
                     <span className="text-slate-300">
-                      In-Game Overlay (While Game Running)
+                      {tr('In-Game Overlay (While Game Running)', 'Overlay en jeu (pendant une partie)')}
                     </span>
                     <span className="inline-flex items-center gap-1.5 text-slate-200">
                       <ControllerGlyph button="guide" layout={layout} />
-                      <span>or</span>
+                      <span>{tr('or', 'ou')}</span>
                       <ControllerGlyph button="select" layout={layout} />
                       <span>+</span>
                       <ControllerGlyph button="start" layout={layout} />
@@ -250,11 +274,16 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
         <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-3.5 border-t border-white/10 bg-[#080B12]">
           <span className="inline-flex items-center gap-2 text-xs text-slate-400">
             {activeTab === 'tester' ? (
-              <span>Press Esc or click Done to exit live tester</span>
+              <span>
+                {tr(
+                  'Press Esc or click Done to exit live tester',
+                  'Appuyez sur Échap ou cliquez sur Terminé pour quitter le testeur',
+                )}
+              </span>
             ) : (
               <>
                 <ControllerGlyph button="back" layout={layout} />
-                <span>Close</span>
+                <span>{t('Close')}</span>
               </>
             )}
           </span>
@@ -266,7 +295,7 @@ export const ControllerGuideModal: React.FC<ControllerGuideModalProps> = ({
             }}
             className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-medium text-white transition-colors"
           >
-            Done
+            {t('Done')}
           </button>
         </div>
       </div>

@@ -308,7 +308,7 @@ async function fetchSingleFeed(source) {
       signal: controller.signal,
       cache: 'no-store',
       headers: {
-        'User-Agent': 'AetherPlay/1.0.6 GamingNewsHub',
+        'User-Agent': 'AetherPlay/1.1.2 GamingNewsHub',
         Accept: 'application/rss+xml, application/xml, text/xml, application/atom+xml',
         'Cache-Control': 'no-cache, no-store, max-age=0',
         Pragma: 'no-cache',

@@ -1,5 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { isElectronRuntime } from '../utils/platformBridge';
+import {
+  parseSupabaseStoragePublicUrl,
+  resolveSupabaseStorageMediaUrl,
+} from '../utils/supabaseClient';
 
 export function sanitizeMediaUrl(
   raw: string | null | undefined,
@@ -79,14 +83,40 @@ export const AvatarMedia: React.FC<AvatarMediaProps> = ({
 }) => {
   const safeUrl = sanitizeMediaUrl(src);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [recoveredUrl, setRecoveredUrl] = useState<string | null>(null);
+  const recoveryAttemptedForRef = useRef<string | null>(null);
 
   useEffect(() => {
     setFailedUrl(null);
+    setRecoveredUrl(null);
+    recoveryAttemptedForRef.current = null;
   }, [safeUrl]);
 
+  const effectiveUrl = recoveredUrl || safeUrl;
   const initial = (fallbackText || alt || 'A').trim().slice(0, 1).toUpperCase() || 'A';
 
-  if (!safeUrl || failedUrl === safeUrl) {
+  const handleMediaError = () => {
+    if (
+      !recoveredUrl &&
+      safeUrl &&
+      recoveryAttemptedForRef.current !== safeUrl &&
+      parseSupabaseStoragePublicUrl(safeUrl)
+    ) {
+      recoveryAttemptedForRef.current = safeUrl;
+      void resolveSupabaseStorageMediaUrl(safeUrl).then((resolved) => {
+        if (resolved) {
+          setRecoveredUrl(resolved);
+          setFailedUrl(null);
+        } else {
+          setFailedUrl(safeUrl);
+        }
+      });
+      return;
+    }
+    setFailedUrl(effectiveUrl);
+  };
+
+  if (!effectiveUrl || failedUrl === effectiveUrl) {
     if (fallbackNode) {
       return <>{fallbackNode}</>;
     }
@@ -101,17 +131,17 @@ export const AvatarMedia: React.FC<AvatarMediaProps> = ({
     );
   }
 
-  if (isVideoMediaUrl(safeUrl, isVideo)) {
+  if (isVideoMediaUrl(effectiveUrl, isVideo)) {
     return (
       <video
         ref={videoRef}
-        src={safeUrl}
+        src={effectiveUrl}
         autoPlay={!paused}
         loop
         muted
         playsInline
         controls={controls}
-        onError={() => setFailedUrl(safeUrl)}
+        onError={handleMediaError}
         className={className}
       />
     );
@@ -119,10 +149,10 @@ export const AvatarMedia: React.FC<AvatarMediaProps> = ({
 
   return (
     <img
-      src={safeUrl}
+      src={effectiveUrl}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setFailedUrl(safeUrl)}
+      onError={handleMediaError}
       className={className}
     />
   );

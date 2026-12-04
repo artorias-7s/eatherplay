@@ -13,6 +13,7 @@ const {
   ipcMain,
   net,
   protocol,
+  screen,
   session,
   shell,
 } = require('electron');
@@ -43,7 +44,12 @@ const {
   syncSteamProfile,
   autoDetectSteamId,
 } = require('./steamApi');
-const { scanInstalledGames, detectSourceFromExePath } = require('./gameScanner');
+const {
+  scanInstalledGames,
+  detectSourceFromExePath,
+  findMainExecutableInDir,
+  resolveGameTitleFromExePath,
+} = require('./gameScanner');
 const {
   decideLaunchStrategy,
   resolveMonitorDirectory,
@@ -54,6 +60,19 @@ const { searchGifs } = require('./gifSearch');
 const { fetchGamingNews } = require('./newsFetcher');
 const discordRpc = require('./discordRpc');
 const updater = require('./updater');
+const {
+  buildEmulatorLaunchArgs,
+  cancelEmulatorInstall,
+  getAllEmulatorStatuses,
+  getEmulatorInstallInfo,
+  installOrUpdateEmulator,
+  openStandaloneEmulator,
+  resolvePs2GameMetadata,
+  resolvePs3GameMetadata,
+  scanLocalConsoleGamesFolder,
+  setCustomEmulatorExecutable,
+  uninstallManagedEmulator,
+} = require('./emulatorManager');
 
 const APP_USER_MODEL_ID = 'com.aetherplay.launcher';
 const IS_DEV = !app.isPackaged;
@@ -371,6 +390,10 @@ function startAuthCallbackServer() {
 }
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('force_high_performance_gpu');
+}
 app.setAppUserModelId(APP_USER_MODEL_ID);
 
 protocol.registerSchemesAsPrivileged([
@@ -388,6 +411,8 @@ protocol.registerSchemesAsPrivileged([
 const bootState = storage.loadState();
 if (bootState?.settings?.display?.hardwareAcceleration === false) {
   app.disableHardwareAcceleration();
+} else if (bootState?.settings?.display?.vsync === false) {
+  app.commandLine.appendSwitch('disable-gpu-vsync');
 }
 
 function broadcast(channel, payload) {
@@ -405,8 +430,8 @@ function applyDisplayConfig(display) {
   const mode = display?.displayMode || 'borderless';
   const resolution = display?.resolution || '1920x1080';
   const [wStr, hStr] = resolution.split('x');
-  const width = Math.max(1024, Number(wStr) || 1920);
-  const height = Math.max(600, Number(hStr) || 1080);
+  const reqWidth = Math.max(1024, Number(wStr) || 1920);
+  const reqHeight = Math.max(600, Number(hStr) || 1080);
 
   if (mode === 'fullscreen') {
     mainWindow.setFullScreen(true);
@@ -417,6 +442,17 @@ function applyDisplayConfig(display) {
   } else {
     mainWindow.setFullScreen(false);
     mainWindow.unmaximize();
+    let width = reqWidth;
+    let height = reqHeight;
+    try {
+      const targetDisplay = screen.getDisplayMatching(mainWindow.getBounds());
+      const work = targetDisplay?.workAreaSize;
+      if (work?.width && work?.height) {
+        width = Math.min(reqWidth, work.width);
+        height = Math.min(reqHeight, work.height);
+      }
+    } catch {
+    }
     mainWindow.setSize(width, height);
     mainWindow.center();
   }
@@ -505,7 +541,7 @@ function startActiveGameDirectoryMonitor(sessionMeta, sessionToken) {
     } finally {
       pollBusy = false;
     }
-  }, 3000);
+  }, 5000);
 }
 
 function performOverlayToggle() {
@@ -603,23 +639,31 @@ function createMainWindow() {
 
   const triggerLightweightRepaint = () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      const shouldThrottle = isGameSessionActive() && !mainWindow.isFocused();
+      mainWindow.webContents.setBackgroundThrottling(shouldThrottle);
+    } catch {
+    }
     if (isGameSessionActive()) {
-      try {
-        mainWindow.webContents.setBackgroundThrottling(false);
-      } catch {
-      }
       mainWindow.webContents.invalidate();
+    }
+  };
+  const enableWindowThrottling = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      mainWindow.webContents.setBackgroundThrottling(true);
+    } catch {
     }
   };
   mainWindow.on('focus', triggerLightweightRepaint);
   mainWindow.on('restore', triggerLightweightRepaint);
+  mainWindow.on('show', triggerLightweightRepaint);
+  mainWindow.on('minimize', enableWindowThrottling);
+  mainWindow.on('hide', enableWindowThrottling);
   mainWindow.on('blur', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (isGameSessionActive()) {
-      try {
-        mainWindow.webContents.setBackgroundThrottling(true);
-      } catch {
-      }
+    if (isGameSessionActive() || mainWindow.isMinimized() || !mainWindow.isVisible()) {
+      enableWindowThrottling();
     }
   });
 
@@ -630,8 +674,6 @@ function createMainWindow() {
     mainWindow = null;
   });
 }
-
-app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 app.whenReady().then(() => {
   storage.ensureDirs();
@@ -800,24 +842,51 @@ ipcMain.handle('media:readForUpload', (_e, mediaUrl) => storage.readMediaForUplo
 
 ipcMain.handle('game:pickExe', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
-    title: 'Select Windows Game Executable (.exe)',
+    title: 'Select Windows Game Executable (.exe or .lnk)',
     properties: ['openFile'],
-    filters: [{ name: 'Windows Executable', extensions: ['exe'] }],
+    filters: [
+      { name: 'Windows Games (.exe, .lnk)', extensions: ['exe', 'lnk'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
   });
   if (result.canceled || !result.filePaths[0]) return null;
 
-  const exePath = result.filePaths[0];
-  const rawName = path.basename(exePath, path.extname(exePath));
-  const cleanTitle = rawName
-    .replace(/[_.-]+/g, ' ')
-    .replace(/\b(win64|x64|shipping|dx12|dx11|launcher)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const picked = result.filePaths[0];
+  let exePath = picked;
+  let preferredTitle = '';
+  let gameDir = path.dirname(picked);
+
+  if (picked.toLowerCase().endsWith('.lnk') && process.platform === 'win32') {
+    preferredTitle = path.basename(picked, path.extname(picked)).trim();
+    try {
+      const shortcut = shell.readShortcutLink(picked);
+      const target = String(shortcut?.target || '').trim();
+      const cwd = String(shortcut?.cwd || '').trim();
+      if (target && target.toLowerCase().endsWith('.exe') && fs.existsSync(target)) {
+        exePath = path.normalize(target);
+        gameDir = cwd && fs.existsSync(cwd) ? path.normalize(cwd) : path.dirname(exePath);
+      } else if (cwd && fs.existsSync(cwd)) {
+        const foundExe = findMainExecutableInDir(cwd, preferredTitle, 3);
+        if (foundExe) {
+          exePath = foundExe;
+          gameDir = path.normalize(cwd);
+        } else {
+          return null;
+        }
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  } else if (!exePath.toLowerCase().endsWith('.exe')) {
+    return null;
+  }
 
   return {
-    exePath,
-    title: cleanTitle || rawName,
-    directory: path.dirname(exePath),
+    exePath: path.normalize(exePath),
+    title: resolveGameTitleFromExePath(exePath, preferredTitle),
+    directory: path.normalize(gameDir || path.dirname(exePath)),
     source: detectSourceFromExePath(exePath),
   };
 });
@@ -847,7 +916,112 @@ ipcMain.handle('game:launch', async (_e, game) => {
   }
 
   const exeExists = Boolean(game?.exePath && fs.existsSync(game.exePath));
-  const strategy = decideLaunchStrategy(game, exeExists);
+  const isConsoleEmulator =
+    game?.source === 'ps3' ||
+    game?.source === 'ps2' ||
+    game?.emulatorId === 'rpcs3' ||
+    game?.emulatorId === 'pcsx2';
+  const targetEmulatorId =
+    isConsoleEmulator
+      ? game?.emulatorId === 'rpcs3' || game?.source === 'ps3'
+        ? 'rpcs3'
+        : 'pcsx2'
+      : null;
+  const emInfo = targetEmulatorId ? getEmulatorInstallInfo(targetEmulatorId) : null;
+  const romCandidate = isConsoleEmulator ? String(game?.romPath || game?.exePath || '').trim() : '';
+  const romExists = isConsoleEmulator ? Boolean(romCandidate && fs.existsSync(romCandidate)) : false;
+
+  const strategy = decideLaunchStrategy(
+    game,
+    exeExists,
+    emInfo ? { ...emInfo, romExists } : null,
+  );
+
+  if (strategy.mode === 'emulator') {
+    if (strategy.needsInstall) {
+      return {
+        launched: false,
+        blocked: false,
+        needsEmulatorInstall: true,
+        emulatorId: strategy.emulatorId,
+      };
+    }
+
+    const state = storage.loadState();
+    const displayMode = state?.settings?.display?.displayMode || 'borderless';
+    const args = buildEmulatorLaunchArgs(strategy.emulatorId, strategy.romPath, displayMode);
+    const cwd = path.dirname(strategy.emulatorExePath);
+    const child = spawn(strategy.emulatorExePath, args, {
+      cwd,
+      detached: false,
+      shell: false,
+      stdio: 'ignore',
+    });
+
+    activeGameToken += 1;
+    const myToken = activeGameToken;
+    const startedAt = Date.now();
+    activeGameChild = child;
+    activeGameMeta = {
+      id: game.id,
+      title: game.title,
+      source: strategy.source,
+      emulatorId: strategy.emulatorId,
+      directory: game.directory || path.dirname(strategy.romPath),
+      exePath: strategy.emulatorExePath,
+      isUriSession: false,
+      startedAt,
+    };
+
+    registerShortcut(currentShortcut);
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isFocused()) {
+      try {
+        mainWindow.webContents.setBackgroundThrottling(true);
+      } catch {
+      }
+    }
+    broadcast('game:stateChanged', { running: true, game: activeGameMeta });
+    discordRpc.setPresence({
+      mode: 'playing',
+      gameTitle: game.title,
+      gameSource: strategy.source,
+      startedAtMs: activeGameMeta.startedAt,
+    });
+
+    let exitHandled = false;
+    child.once('exit', async () => {
+      if (exitHandled || activeGameToken !== myToken) return;
+      exitHandled = true;
+
+      const quickExit = Date.now() - startedAt < 5000;
+      if (process.platform === 'win32' && quickExit && strategy.emulatorExePath) {
+        await new Promise((r) => setTimeout(r, 1000));
+        if (activeGameToken !== myToken || !activeGameMeta) return;
+        const handedOff = await findRunningGameProcesses(cwd, strategy.emulatorExePath);
+        if (activeGameToken !== myToken || !activeGameMeta) return;
+        if (handedOff.length > 0) {
+          activeGameChild = null;
+          startActiveGameDirectoryMonitor(
+            { ...activeGameMeta, directory: cwd, exePath: strategy.emulatorExePath },
+            myToken,
+          );
+          return;
+        }
+      }
+
+      if (activeGameToken === myToken) {
+        endActiveGameSession(true);
+      }
+    });
+
+    child.once('error', () => {
+      if (exitHandled || activeGameToken !== myToken) return;
+      exitHandled = true;
+      endActiveGameSession(false);
+    });
+
+    return { launched: true, blocked: false, activeGame: activeGameMeta };
+  }
 
   if (strategy.mode === 'exe') {
     const cwd = path.dirname(strategy.exePath);
@@ -1351,6 +1525,116 @@ ipcMain.handle('news:fetch', async (_e, payload) => {
 ipcMain.handle('discord:getStatus', () => discordRpc.getStatus());
 ipcMain.handle('discord:configure', (_e, payload) => discordRpc.configure(payload || {}));
 ipcMain.handle('discord:setPresence', (_e, payload) => discordRpc.setPresence(payload || {}));
+
+ipcMain.handle('emulator:getStatuses', () => getAllEmulatorStatuses());
+ipcMain.handle('emulator:installOrUpdate', (_e, emulatorId) =>
+  installOrUpdateEmulator(emulatorId, broadcast),
+);
+ipcMain.handle('emulator:cancelInstall', (_e, emulatorId) => cancelEmulatorInstall(emulatorId));
+ipcMain.handle('emulator:uninstall', (_e, emulatorId) =>
+  uninstallManagedEmulator(emulatorId, broadcast),
+);
+ipcMain.handle('emulator:openApp', (_e, emulatorId) => openStandaloneEmulator(emulatorId));
+
+ipcMain.handle('emulator:openFolder', async (_e, payload) => {
+  const emulatorId = typeof payload === 'string' ? payload : payload?.emulatorId;
+  const kind = typeof payload === 'object' ? payload?.kind : 'install';
+  const info = getEmulatorInstallInfo(emulatorId);
+  if (!info) return false;
+  const targetDir = kind === 'bios' ? info.biosDir : info.installDir;
+  fs.mkdirSync(targetDir, { recursive: true });
+  const errMsg = await shell.openPath(targetDir);
+  return !errMsg;
+});
+
+ipcMain.handle('emulator:pickCustomExecutable', async (_e, emulatorId) => {
+  const title =
+    emulatorId === 'rpcs3'
+      ? 'Select Existing RPCS3 Executable (rpcs3.exe)'
+      : 'Select Existing PCSX2 Executable (pcsx2-qt.exe)';
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title,
+    properties: ['openFile'],
+    filters: [{ name: 'Emulator Executable', extensions: ['exe'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  return setCustomEmulatorExecutable(emulatorId, result.filePaths[0], broadcast);
+});
+
+ipcMain.handle('emulator:pickGame', async (_e, payload) => {
+  const emulatorId = typeof payload === 'string' ? payload : payload?.emulatorId;
+  const pickFolder = Boolean(typeof payload === 'object' && payload?.pickFolder);
+
+  if (emulatorId === 'rpcs3' && pickFolder) {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Owned PS3 Game Folder (containing PS3_GAME)',
+      properties: ['openDirectory'],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const meta = resolvePs3GameMetadata(result.filePaths[0]);
+    if (!meta) {
+      throw new Error(
+        'Selected folder does not contain PS3_GAME/USRDIR/EBOOT.BIN. Select a decrypted PS3 backup folder or ISO.',
+      );
+    }
+    return {
+      ...meta,
+      source: 'ps3',
+      emulatorId: 'rpcs3',
+    };
+  }
+
+  const isPs3 = emulatorId === 'rpcs3';
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: isPs3
+      ? 'Select Owned PS3 Backup (.iso or EBOOT.BIN)'
+      : 'Select Owned PS2 Disc Backup (.iso, .chd, .cso, .bin, .gz)',
+    properties: ['openFile'],
+    filters: isPs3
+      ? [
+          { name: 'PS3 Game Backup', extensions: ['iso', 'bin'] },
+          { name: 'All Files', extensions: ['*'] },
+        ]
+      : [
+          {
+            name: 'PS2 Disc Image',
+            extensions: ['iso', 'chd', 'cso', 'bin', 'gz', 'mdf', 'nrg', 'pbp'],
+          },
+        ],
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+
+  const picked = result.filePaths[0];
+  const meta = isPs3 ? resolvePs3GameMetadata(picked) : resolvePs2GameMetadata(picked);
+  if (!meta) {
+    throw new Error(
+      isPs3
+        ? 'Select a valid PS3 .iso image or PS3_GAME/USRDIR/EBOOT.BIN file.'
+        : 'Select a valid PS2 disc backup (.iso, .chd, .cso, .bin, .gz, .mdf, .nrg, .pbp).',
+    );
+  }
+  return {
+    ...meta,
+    source: isPs3 ? 'ps3' : 'ps2',
+    emulatorId: isPs3 ? 'rpcs3' : 'pcsx2',
+  };
+});
+
+ipcMain.handle('emulator:scanFolder', async (_e, emulatorId) => {
+  const isPs3 = emulatorId === 'rpcs3';
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: isPs3
+      ? 'Select Folder Containing Owned PS3 Game Backups'
+      : 'Select Folder Containing Owned PS2 Disc Backups',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) {
+    return { canceled: true, folder: '', games: [] };
+  }
+  const folder = result.filePaths[0];
+  const games = scanLocalConsoleGamesFolder(emulatorId, folder);
+  return { canceled: false, folder, games };
+});
 
 ipcMain.handle('shell:openExternal', async (_e, rawUrl) => {
   try {

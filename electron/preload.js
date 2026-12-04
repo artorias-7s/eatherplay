@@ -65,6 +65,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getDiscordRpcStatus: () => ipcRenderer.invoke('discord:getStatus'),
   configureDiscordRpc: (payload) => ipcRenderer.invoke('discord:configure', payload),
   setDiscordRpcPresence: (payload) => ipcRenderer.invoke('discord:setPresence', payload),
+
+  getEmulatorStatuses: () => ipcRenderer.invoke('emulator:getStatuses'),
+  installEmulator: (emulatorId) => ipcRenderer.invoke('emulator:installOrUpdate', emulatorId),
+  cancelEmulatorInstall: (emulatorId) => ipcRenderer.invoke('emulator:cancelInstall', emulatorId),
+  uninstallEmulator: (emulatorId) => ipcRenderer.invoke('emulator:uninstall', emulatorId),
+  openEmulatorApp: (emulatorId) => ipcRenderer.invoke('emulator:openApp', emulatorId),
+  openEmulatorFolder: (emulatorId, kind) =>
+    ipcRenderer.invoke('emulator:openFolder', { emulatorId, kind }),
+  pickCustomEmulatorExecutable: (emulatorId) =>
+    ipcRenderer.invoke('emulator:pickCustomExecutable', emulatorId),
+  pickEmulatorGame: (emulatorId, pickFolder) =>
+    ipcRenderer.invoke('emulator:pickGame', { emulatorId, pickFolder }),
+  scanEmulatorFolder: (emulatorId) => ipcRenderer.invoke('emulator:scanFolder', emulatorId),
+
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
 
   onGameStateChange: (cb) => {
@@ -106,5 +120,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_e, status) => cb(status);
     ipcRenderer.on('discord:statusChanged', handler);
     return () => ipcRenderer.removeListener('discord:statusChanged', handler);
+  },
+  onEmulatorProgress: (cb) => {
+    const handler = (_e, progress) => cb(progress);
+    ipcRenderer.on('emulator:progress', handler);
+    return () => ipcRenderer.removeListener('emulator:progress', handler);
+  },
+  onEmulatorStatusesChanged: (cb) => {
+    const handler = (_e, statuses) => cb(statuses);
+    ipcRenderer.on('emulator:statusesChanged', handler);
+    return () => ipcRenderer.removeListener('emulator:statusesChanged', handler);
   },
 });

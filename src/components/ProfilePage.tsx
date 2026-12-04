@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { audioEngine } from '../utils/audioEngine';
 import {
   GAMERTAG_COOLDOWN_DAYS,
@@ -29,9 +30,12 @@ import {
 } from '../utils/gamertagCooldown';
 import { AvatarMedia, sanitizeMediaUrl } from './AvatarMedia';
 import {
+  DisplayNameFontId,
   ExeGame,
   LauncherSettings,
+  ProfileBannerPresetId,
   ProfileEffectId,
+  ProfileNameplateId,
   SteamGameTrophySummary,
   SteamSyncData,
   SteamTrophyReport,
@@ -52,7 +56,9 @@ import {
   fetchUserPinnedGames,
   fetchUserProfileById,
   fetchUserWishlist,
+  parseSupabaseStoragePublicUrl,
   removeFriendRelation,
+  resolveSupabaseStorageMediaUrl,
   subscribeToAetherPresence,
   subscribeToProfilesUpdates,
   updateCloudProfile,
@@ -60,10 +66,23 @@ import {
 } from '../utils/supabaseClient';
 import { ControllerGlyph } from './ControllerGlyph';
 import {
+  DisplayNameText,
+  NameplateBackdrop,
+  ProfileBannerArt,
+} from './ProfileCosmetics';
+import {
   PROFILE_EFFECT_OPTIONS,
   ProfileEffectFrame,
   normalizeProfileEffect,
 } from './ProfileEffectFrame';
+import {
+  DISPLAY_NAME_FONTS,
+  PROFILE_BANNER_PRESETS,
+  PROFILE_NAMEPLATES,
+  normalizeDisplayNameFont,
+  normalizeProfileBannerPreset,
+  normalizeProfileNameplate,
+} from '../utils/profileCosmetics';
 import { SteamStatusBadge } from './SteamStatusBadge';
 
 interface ProfilePageProps {
@@ -148,6 +167,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [editingEffect, setEditingEffect] = useState<ProfileEffectId>(() =>
     normalizeProfileEffect(profile.profileEffect),
   );
+  const [editingBannerPreset, setEditingBannerPreset] = useState<ProfileBannerPresetId>(
+    () => normalizeProfileBannerPreset(profile.bannerPreset),
+  );
+  const [editingDisplayNameFont, setEditingDisplayNameFont] = useState<DisplayNameFontId>(
+    () => normalizeDisplayNameFont(profile.displayNameFont),
+  );
+  const [editingNameplate, setEditingNameplate] = useState<ProfileNameplateId>(() =>
+    normalizeProfileNameplate(profile.nameplate),
+  );
+  const [cosmeticsStudioTab, setCosmeticsStudioTab] = useState<
+    'decorations' | 'banners' | 'fonts' | 'nameplates'
+  >('decorations');
   const [savingDetails, setSavingDetails] = useState(false);
   const [wishlistInput, setWishlistInput] = useState('');
   const [trophyAppId, setTrophyAppId] = useState('');
@@ -172,11 +203,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     ready: false,
     map: {},
   });
+  const [resolvedBannerUrl, setResolvedBannerUrl] = useState<string | null>(null);
+  const [bannerFailed, setBannerFailed] = useState(false);
+  const bannerRecoveryAttemptedRef = useRef<string | null>(null);
   const autoSyncedOnOpenRef = useRef(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const rightStickYRef = useRef(0);
 
-  const { layout, subscribeRightStick } = useController();
+  const { language, t, tr } = useLanguage();
+  const { layout } = useController();
   const syncing = syncingSteam || localSyncing;
   const gamertagCooldown = getGamertagCooldownStatus(profile);
   const gamertagUnlockLabel = formatGamertagUnlockDate(gamertagCooldown.nextAvailableAt);
@@ -203,31 +237,6 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [avatarLightboxOpen, isOpen]);
-
-  useEffect(() => {
-    if (!isOpen || avatarLightboxOpen) {
-      rightStickYRef.current = 0;
-      return;
-    }
-    const unsubscribe = subscribeRightStick((_x, y) => {
-      rightStickYRef.current = y;
-    });
-    let rafId = 0;
-    const step = () => {
-      const y = rightStickYRef.current;
-      const el = scrollContainerRef.current;
-      if (el && Math.abs(y) > 0.08) {
-        el.scrollTop += y * 15;
-      }
-      rafId = window.requestAnimationFrame(step);
-    };
-    rafId = window.requestAnimationFrame(step);
-    return () => {
-      unsubscribe();
-      window.cancelAnimationFrame(rafId);
-      rightStickYRef.current = 0;
-    };
-  }, [avatarLightboxOpen, isOpen, subscribeRightStick]);
 
   const profileTabs = ['overview', 'wishlist', 'trophies'] as const;
   const cycleProfileTab = (dir: -1 | 1) => {
@@ -292,22 +301,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
       const { apiKey, steamId, hasKey, validId } = await resolveCredentials();
       if (!isElectronRuntime()) {
-        const msg =
-          'Steam Web API syncing runs in the Windows 11 Electron app to bypass browser CORS.';
+        const msg = tr(
+          'Steam Web API syncing runs in the Windows 11 Electron app to bypass browser CORS.',
+          'La synchronisation de l’API Web Steam fonctionne dans l’application Electron Windows 11 pour contourner les restrictions CORS.',
+        );
         if (!silent) {
           setStatusError(msg);
-          onNotify('Electron Required', msg, 'trophy');
+          onNotify(tr('Electron Required', 'Electron requis'), msg, 'trophy');
         }
         return;
       }
 
       if (!hasKey || !validId) {
         const msg = !hasKey
-          ? 'Steam Web API Key is missing. Open Settings → API Vault to add it.'
-          : 'Enter a valid 17-digit SteamID64 to link and sync your Steam account.';
+          ? tr(
+              'Steam Web API Key is missing. Open Settings → API Vault to add it.',
+              'La clé API Web Steam est manquante. Ouvrez Paramètres → Coffre API pour l’ajouter.',
+            )
+          : tr(
+              'Enter a valid 17-digit SteamID64 to link and sync your Steam account.',
+              'Saisissez un SteamID64 valide à 17 chiffres pour lier et synchroniser votre compte Steam.',
+            );
         if (!silent) {
           setStatusError(msg);
-          onNotify('Steam Not Linked', msg, 'trophy');
+          onNotify(tr('Steam Not Linked', 'Steam non lié'), msg, 'trophy');
         }
         return;
       }
@@ -320,12 +337,18 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         });
         if (synced) {
           if (synced.isPrivate) {
-            const warn = `Steam Linked (${synced.personaName}), but your Steam Game Details are set to Private.`;
+            const warn = tr(
+              `Steam Linked (${synced.personaName}), but your Steam Game Details are set to Private.`,
+              `Compte Steam lié (${synced.personaName}), mais vos détails de jeux Steam sont définis sur Privé.`,
+            );
             setStatusError(warn);
-            onNotify('Steam Privacy Notice', warn, 'trophy');
+            onNotify(tr('Steam Privacy Notice', 'Confidentialité Steam'), warn, 'trophy');
           } else if (!silent) {
             setStatusNotice(
-              `Synced ${synced.personaName}: ${synced.ownedGames.length} games, ${synced.trophyTotals.unlockedCount} unlocked achievements.`,
+              tr(
+                `Synced ${synced.personaName}: ${synced.ownedGames.length} games, ${synced.trophyTotals.unlockedCount} unlocked achievements.`,
+                `Synchronisation réussie (${synced.personaName}) : ${synced.ownedGames.length} jeux, ${synced.trophyTotals.unlockedCount} succès débloqués.`,
+              ),
             );
           }
           if (synced.gameTrophies.length > 0 && !selectedSyncedGame) {
@@ -334,14 +357,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         }
       } catch (err) {
         const msg =
-          err instanceof Error ? err.message : 'Unable to sync Steam profile.';
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync Steam profile.', 'Impossible de synchroniser le profil Steam.');
         setStatusError(msg);
-        onNotify('Steam Sync Failed', msg, 'trophy');
+        onNotify(tr('Steam Sync Failed', 'Échec synchro Steam'), msg, 'trophy');
       } finally {
         setLocalSyncing(false);
       }
     },
-    [onNotify, onSyncSteamProfile, resolveCredentials, selectedSyncedGame, syncing],
+    [onNotify, onSyncSteamProfile, resolveCredentials, selectedSyncedGame, syncing, tr],
   );
 
   useEffect(() => {
@@ -473,6 +498,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setEditingDiscord(profile.discordUsername);
     setEditingSteamId(profile.steamId64 || settings.steamId64 || '');
     setEditingEffect(normalizeProfileEffect(profile.profileEffect));
+    setEditingBannerPreset(normalizeProfileBannerPreset(profile.bannerPreset));
+    setEditingDisplayNameFont(normalizeDisplayNameFont(profile.displayNameFont));
+    setEditingNameplate(normalizeProfileNameplate(profile.nameplate));
     setStatusError(null);
     setStatusNotice(null);
 
@@ -495,8 +523,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   }, [
     isOpen,
     isViewingFriend,
+    profile.bannerPreset,
     profile.bio,
     profile.discordUsername,
+    profile.displayNameFont,
+    profile.nameplate,
     profile.profileEffect,
     profile.steamId64,
     profile.username,
@@ -509,14 +540,23 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     steamSync?.steamId64,
   ]);
 
-  if (!isOpen) return null;
-
   const rawDisplayProfile = isViewingFriend
     ? friendProfile || viewedProfileHint || profile
     : profile;
   const displayProfile = isViewingFriend
     ? applyLivePresenceToProfile(rawDisplayProfile, presenceSnapshot)
     : rawDisplayProfile;
+  const rawBannerUrl = sanitizeMediaUrl(displayProfile.bannerUrl);
+
+  useEffect(() => {
+    setResolvedBannerUrl(null);
+    setBannerFailed(false);
+    bannerRecoveryAttemptedRef.current = null;
+  }, [rawBannerUrl]);
+
+  if (!isOpen) return null;
+
+  const effectiveBannerUrl = resolvedBannerUrl || rawBannerUrl;
   const displayGames = isViewingFriend ? friendGames : games;
   const displayWishlist = isViewingFriend ? friendWishlist : wishlist;
   const displaySteamSync = isViewingFriend ? friendSteamSync : steamSync;
@@ -573,12 +613,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           avatar_url: finalUrl,
           avatar_is_video: picked.isVideo,
         });
-        setStatusNotice('Profile avatar synced live to Supabase Storage.');
+        setStatusNotice(
+          tr(
+            'Profile avatar updated and synced.',
+            'Avatar du profil mis à jour et synchronisé.',
+          ),
+        );
       } catch (err) {
         setStatusError(
           err instanceof Error
-            ? `Cloud avatar upload failed: ${err.message}`
-            : 'Unable to upload avatar to Supabase Storage.',
+            ? `${tr('Cloud avatar upload failed', 'Échec du téléversement de l’avatar')} : ${err.message}`
+            : tr(
+                'Unable to upload avatar to Supabase Storage.',
+                'Impossible de téléverser l’avatar vers le stockage cloud.',
+              ),
         );
         return;
       } finally {
@@ -588,6 +636,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
     onUpdateProfile({
       ...profile,
+      email: profile.email,
       avatarUrl: finalUrl,
       avatarIsVideo: picked.isVideo,
     });
@@ -609,13 +658,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           picked.mediaUrl,
           false,
         );
-        await updateCloudProfile(profile.id, { banner_url: finalUrl });
-        setStatusNotice('Profile banner synced live to Supabase Storage.');
+        await updateCloudProfile(profile.id, {
+          banner_url: finalUrl,
+          banner_preset: 'none',
+        });
+        setStatusNotice(
+          tr(
+            'Profile banner updated and synced.',
+            'Bannière du profil mise à jour et synchronisée.',
+          ),
+        );
       } catch (err) {
         setStatusError(
           err instanceof Error
-            ? `Cloud banner upload failed: ${err.message}`
-            : 'Unable to upload banner to Supabase Storage.',
+            ? `${tr('Cloud banner upload failed', 'Échec du téléversement de la bannière')} : ${err.message}`
+            : tr(
+                'Unable to upload banner to Supabase Storage.',
+                'Impossible de téléverser la bannière vers le stockage cloud.',
+              ),
         );
         return;
       } finally {
@@ -623,7 +683,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       }
     }
 
-    onUpdateProfile({ ...profile, bannerUrl: finalUrl });
+    setEditingBannerPreset('none');
+    onUpdateProfile({
+      ...profile,
+      email: profile.email,
+      bannerUrl: finalUrl,
+      bannerPreset: 'none',
+    });
   };
 
   const handleConfirmRemoveFriend = async () => {
@@ -632,15 +698,20 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     try {
       await removeFriendRelation(profile.id, displayProfile.id);
       onNotify(
-        'Friend Removed',
-        `${displayProfile.username} was removed from your friends list.`,
+        tr('Friend Removed', 'Ami retiré'),
+        tr(
+          `${displayProfile.username} was removed from your friends list.`,
+          `${displayProfile.username} a été retiré de votre liste d’amis.`,
+        ),
         'friend',
       );
       onFriendRemoved?.(displayProfile.id);
       onClose();
     } catch (err) {
       setStatusError(
-        err instanceof Error ? err.message : 'Unable to remove friend right now.',
+        err instanceof Error
+          ? err.message
+          : tr('Unable to remove friend right now.', 'Impossible de retirer cet ami pour le moment.'),
       );
     } finally {
       setRemovingFriend(false);
@@ -663,7 +734,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         });
       } catch (err) {
         setStatusError(
-          err instanceof Error ? err.message : 'Unable to sync accent color.',
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync accent color.', 'Impossible de synchroniser la couleur d’accent.'),
         );
       }
     }
@@ -689,7 +762,93 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         });
       } catch (err) {
         setStatusError(
-          err instanceof Error ? err.message : 'Unable to sync profile effect.',
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync profile effect.', 'Impossible de synchroniser l’effet de profil.'),
+        );
+      }
+    }
+  };
+
+  const handleSelectBannerPreset = async (presetId: ProfileBannerPresetId) => {
+    const normalized = normalizeProfileBannerPreset(presetId);
+    audioEngine.playConfirm();
+    setEditingBannerPreset(normalized);
+    setStatusError(null);
+    const optimistic: UserProfile = { ...profile, bannerPreset: normalized };
+    onUpdateProfile(optimistic);
+    if (profile.isCloudAccount) {
+      try {
+        const cloudUpdated = await updateCloudProfile(profile.id, {
+          banner_preset: normalized,
+        });
+        onUpdateProfile({
+          ...optimistic,
+          ...cloudUpdated,
+          bannerPreset: normalized,
+          email: optimistic.email || cloudUpdated.email,
+        });
+      } catch (err) {
+        setStatusError(
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync banner decoration.', 'Impossible de synchroniser la bannière décorative.'),
+        );
+      }
+    }
+  };
+
+  const handleSelectDisplayNameFont = async (fontId: DisplayNameFontId) => {
+    const normalized = normalizeDisplayNameFont(fontId);
+    audioEngine.playConfirm();
+    setEditingDisplayNameFont(normalized);
+    setStatusError(null);
+    const optimistic: UserProfile = { ...profile, displayNameFont: normalized };
+    onUpdateProfile(optimistic);
+    if (profile.isCloudAccount) {
+      try {
+        const cloudUpdated = await updateCloudProfile(profile.id, {
+          display_name_font: normalized,
+        });
+        onUpdateProfile({
+          ...optimistic,
+          ...cloudUpdated,
+          displayNameFont: normalized,
+          email: optimistic.email || cloudUpdated.email,
+        });
+      } catch (err) {
+        setStatusError(
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync display name font.', 'Impossible de synchroniser la police du nom.'),
+        );
+      }
+    }
+  };
+
+  const handleSelectNameplate = async (nameplateId: ProfileNameplateId) => {
+    const normalized = normalizeProfileNameplate(nameplateId);
+    audioEngine.playConfirm();
+    setEditingNameplate(normalized);
+    setStatusError(null);
+    const optimistic: UserProfile = { ...profile, nameplate: normalized };
+    onUpdateProfile(optimistic);
+    if (profile.isCloudAccount) {
+      try {
+        const cloudUpdated = await updateCloudProfile(profile.id, {
+          nameplate: normalized,
+        });
+        onUpdateProfile({
+          ...optimistic,
+          ...cloudUpdated,
+          nameplate: normalized,
+          email: optimistic.email || cloudUpdated.email,
+        });
+      } catch (err) {
+        setStatusError(
+          err instanceof Error
+            ? err.message
+            : tr('Unable to sync nameplate.', 'Impossible de synchroniser la plaque nominative.'),
         );
       }
     }
@@ -714,23 +873,36 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       audioEngine.playError();
       const unlockText = formatGamertagUnlockDate(cooldown.nextAvailableAt);
       setStatusError(
-        `Gamertag can only be edited once every ${GAMERTAG_COOLDOWN_DAYS} days. Next change available ${
-          unlockText ? `on ${unlockText}` : `in ${cooldown.remainingDays} day(s)`
-        }.`,
+        tr(
+          `Gamertag can only be edited once every ${GAMERTAG_COOLDOWN_DAYS} days. Next change available ${
+            unlockText ? `on ${unlockText}` : `in ${cooldown.remainingDays} day(s)`
+          }.`,
+          `Le Gamertag ne peut être modifié qu’une fois tous les ${GAMERTAG_COOLDOWN_DAYS} jours. Prochaine modification disponible ${
+            unlockText ? `le ${unlockText}` : `dans ${cooldown.remainingDays} jour(s)`
+          }.`,
+        ),
       );
       return;
     }
 
     if (candidateRawUsername.length < 2 || candidateRawUsername.length > 24) {
       audioEngine.playError();
-      setStatusError('Gamertag must be between 2 and 24 characters.');
+      setStatusError(
+        tr(
+          'Gamertag must be between 2 and 24 characters.',
+          'Le Gamertag doit contenir entre 2 et 24 caractères.',
+        ),
+      );
       return;
     }
 
     const usernameCheck = evaluateTextSafety(candidateRawUsername);
     if (!usernameCheck.allowed) {
       audioEngine.playError();
-      setStatusError(usernameCheck.reason || 'Gamertag blocked by safety policy.');
+      setStatusError(
+        usernameCheck.reason ||
+          tr('Gamertag blocked by safety policy.', 'Gamertag bloqué par le filtre de sécurité.'),
+      );
       return;
     }
     const cleanUsername = usernameCheck.sanitizedText.trim();
@@ -741,7 +913,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     const bioCheck = evaluateTextSafety(editingBio);
     if (!bioCheck.allowed) {
       audioEngine.playError();
-      setStatusError(bioCheck.reason || 'Bio blocked by safety policy.');
+      setStatusError(
+        bioCheck.reason ||
+          tr('Bio blocked by safety policy.', 'Bio bloquée par le filtre de sécurité.'),
+      );
       return;
     }
 
@@ -749,11 +924,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     if (cleanSteamId && !/^\d{17}$/.test(cleanSteamId)) {
       audioEngine.playError();
       setStatusError(
-        'SteamID64 must be a valid 17-digit number (leave blank if unlinked).',
+        tr(
+          'SteamID64 must be a valid 17-digit number (leave blank if unlinked).',
+          'Le SteamID64 doit comporter 17 chiffres valides (laissez vide si non lié).',
+        ),
       );
       return;
     }
     const nextEffect = normalizeProfileEffect(editingEffect);
+    const nextBannerPreset = normalizeProfileBannerPreset(editingBannerPreset);
+    const nextDisplayFont = normalizeDisplayNameFont(editingDisplayNameFont);
+    const nextNameplate = normalizeProfileNameplate(editingNameplate);
 
     setSavingDetails(true);
     try {
@@ -761,7 +942,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         const avail = await checkUsernameAvailability(cleanUsername, profile.id);
         if (!avail.available) {
           audioEngine.playError();
-          setStatusError(avail.reason || 'That Gamertag is already taken — choose another.');
+          setStatusError(
+            avail.reason ||
+              tr(
+                'That Gamertag is already taken — choose another.',
+                'Ce Gamertag est déjà utilisé — choisissez-en un autre.',
+              ),
+          );
           return;
         }
       }
@@ -778,6 +965,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         discordUsername: editingDiscord.trim(),
         steamId64: cleanSteamId,
         profileEffect: nextEffect,
+        bannerPreset: nextBannerPreset,
+        displayNameFont: nextDisplayFont,
+        nameplate: nextNameplate,
       };
 
       if (profile.isCloudAccount) {
@@ -788,11 +978,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           steam_id64: updated.steamId64,
           accent_color: updated.accentColor,
           profile_effect: nextEffect,
+          banner_preset: nextBannerPreset,
+          display_name_font: nextDisplayFont,
+          nameplate: nextNameplate,
         });
         onUpdateProfile({
           ...updated,
           ...cloudUpdated,
           profileEffect: nextEffect,
+          bannerPreset: nextBannerPreset,
+          displayNameFont: nextDisplayFont,
+          nameplate: nextNameplate,
           usernameChangedAt: cloudUpdated.usernameChangedAt || nextUsernameChangedAt,
           email: updated.email || cloudUpdated.email,
         });
@@ -803,12 +999,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       audioEngine.playConfirm();
       setStatusNotice(
         isUsernameChanging
-          ? `Profile saved! Your Gamertag is locked for the next ${GAMERTAG_COOLDOWN_DAYS} days.`
-          : 'Profile customization saved.',
+          ? tr(
+              `Profile saved! Your Gamertag is locked for the next ${GAMERTAG_COOLDOWN_DAYS} days.`,
+              `Profil enregistré ! Votre Gamertag est verrouillé pour les ${GAMERTAG_COOLDOWN_DAYS} prochains jours.`,
+            )
+          : tr('Profile customization saved.', 'Personnalisation du profil enregistrée.'),
       );
     } catch (err) {
       audioEngine.playError();
-      setStatusError(err instanceof Error ? err.message : 'Unable to save profile.');
+      setStatusError(
+        err instanceof Error
+          ? err.message
+          : tr('Unable to save profile.', 'Impossible d’enregistrer le profil.'),
+      );
     } finally {
       setSavingDetails(false);
     }
@@ -839,10 +1042,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setStatusError(null);
     const { steamId, hasKey, validId } = await resolveCredentials();
     if (!window.electronAPI || !hasKey || !validId) {
-      const msg =
-        'Link your 17-digit SteamID64 and configure your Steam Web API key in Settings → API Vault.';
+      const msg = tr(
+        'Link your 17-digit SteamID64 and configure your Steam Web API key in Settings → API Vault.',
+        'Liez votre SteamID64 à 17 chiffres et configurez votre clé API Web Steam dans Paramètres → Coffre API.',
+      );
       setStatusError(msg);
-      onNotify('Steam Not Linked', msg, 'trophy');
+      onNotify(tr('Steam Not Linked', 'Steam non lié'), msg, 'trophy');
       return;
     }
     setLocalSyncing(true);
@@ -859,9 +1064,12 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         })),
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Steam wishlist sync failed.';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : tr('Steam wishlist sync failed.', 'Échec de la synchronisation de la liste de souhaits Steam.');
       setStatusError(msg);
-      onNotify('Steam Wishlist Error', msg, 'trophy');
+      onNotify(tr('Steam Wishlist Error', 'Erreur liste de souhaits Steam'), msg, 'trophy');
     } finally {
       setLocalSyncing(false);
     }
@@ -872,8 +1080,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setStatusError(null);
     const { steamId, hasKey, validId } = await resolveCredentials();
     if (!window.electronAPI || !hasKey || !validId || !trophyAppId.trim()) {
-      const msg =
-        'Enter a Steam AppID and ensure your Steam Web API Key & 17-digit SteamID64 are saved.';
+      const msg = tr(
+        'Enter a Steam AppID and ensure your Steam Web API Key & 17-digit SteamID64 are saved.',
+        'Saisissez un AppID Steam et vérifiez que votre clé API Web Steam et votre SteamID64 sont enregistrés.',
+      );
       setStatusError(msg);
       return;
     }
@@ -887,9 +1097,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       setSelectedSyncedGame(null);
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Unable to fetch Steam achievements.';
+        err instanceof Error
+          ? err.message
+          : tr('Unable to fetch Steam achievements.', 'Impossible de récupérer les succès Steam.');
       setStatusError(msg);
-      onNotify('Steam Trophies Error', msg, 'trophy');
+      onNotify(tr('Steam Trophies Error', 'Erreur trophées Steam'), msg, 'trophy');
     } finally {
       setLocalSyncing(false);
     }
@@ -918,7 +1130,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     editingBio !== profile.bio ||
     editingDiscord.trim() !== profile.discordUsername.trim() ||
     editingSteamId.trim() !== (profile.steamId64 || settings.steamId64 || '').trim() ||
-    editingEffect !== normalizeProfileEffect(profile.profileEffect);
+    editingEffect !== normalizeProfileEffect(profile.profileEffect) ||
+    editingBannerPreset !== normalizeProfileBannerPreset(profile.bannerPreset) ||
+    editingDisplayNameFont !== normalizeDisplayNameFont(profile.displayNameFont) ||
+    editingNameplate !== normalizeProfileNameplate(profile.nameplate);
 
   return (
     <div
@@ -934,15 +1149,34 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         className="w-full max-w-5xl max-h-[88vh] rounded-2xl bg-[#101622] border border-white/[0.09] shadow-[0_28px_80px_-16px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col"
       >
         {/* Top Cover Banner */}
-        <div className="relative h-32 sm:h-40 bg-[#151D2E] overflow-hidden shrink-0">
-          {displayProfile.bannerUrl && (
-            <img
-              src={displayProfile.bannerUrl}
-              alt="Profile cover"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover opacity-80 pointer-events-none"
-            />
-          )}
+        <div className="relative h-36 sm:h-44 bg-[#151D2E] overflow-hidden shrink-0">
+          <ProfileBannerArt
+            preset={isViewingFriend ? displayProfile.bannerPreset : editingBannerPreset}
+            imageUrl={effectiveBannerUrl}
+            accentColor={displayProfile.accentColor}
+            paused={gameRunning}
+            imageFailed={bannerFailed}
+            onImageError={() => {
+              if (
+                !resolvedBannerUrl &&
+                rawBannerUrl &&
+                bannerRecoveryAttemptedRef.current !== rawBannerUrl &&
+                parseSupabaseStoragePublicUrl(rawBannerUrl)
+              ) {
+                bannerRecoveryAttemptedRef.current = rawBannerUrl;
+                void resolveSupabaseStorageMediaUrl(rawBannerUrl).then((resolved) => {
+                  if (resolved) {
+                    setResolvedBannerUrl(resolved);
+                    setBannerFailed(false);
+                  } else {
+                    setBannerFailed(true);
+                  }
+                });
+                return;
+              }
+              setBannerFailed(true);
+            }}
+          />
           <div
             className="absolute inset-0 pointer-events-none"
             style={{
@@ -965,10 +1199,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 />
                 <span>
                   {displayProfile.status === 'in_game' && displayProfile.currentGame
-                    ? `Playing ${displayProfile.currentGame}`
+                    ? `${tr('Playing', 'Joue à')} ${displayProfile.currentGame}`
                     : displayProfile.status === 'online'
-                      ? 'Online'
-                      : 'Offline'}
+                      ? tr('Online', 'En ligne')
+                      : tr('Offline', 'Hors ligne')}
                 </span>
               </div>
             ) : (
@@ -981,7 +1215,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               >
                 <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
                 <span>
-                  {uploadingMedia === 'banner' ? 'Uploading...' : 'Change Banner'}
+                  {uploadingMedia === 'banner'
+                    ? tr('Uploading...', 'Téléversement...')
+                    : tr('Change Banner', 'Changer la bannière')}
                 </span>
               </button>
             )}
@@ -989,7 +1225,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               type="button"
               data-focusable="true"
               onClick={onClose}
-              aria-label="Close profile page"
+              aria-label={tr('Close profile page', 'Fermer la page de profil')}
               className="p-2 rounded-lg bg-[#0B101B]/75 hover:bg-[#0B101B]/95 backdrop-blur-sm border border-white/12 text-slate-300 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
@@ -1019,7 +1255,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       }}
                       title={
                         sanitizeMediaUrl(displayProfile.avatarUrl)
-                          ? 'Expand full uncropped avatar'
+                          ? tr('Expand full uncropped avatar', 'Afficher l’avatar complet')
                           : displayProfile.username
                       }
                       className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ring-4 ring-[#101622] border border-white/20 bg-[#0B101B] shrink-0 group cursor-pointer disabled:cursor-default"
@@ -1045,7 +1281,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       data-focusable="true"
                       disabled={uploadingMedia !== null}
                       onClick={handlePickAvatar}
-                      title="Change static or animated avatar"
+                      title={tr(
+                        'Change static or animated avatar',
+                        'Changer l’avatar fixe ou animé',
+                      )}
                       className="relative w-20 h-20 sm:w-24 sm:h-24 rounded-full overflow-hidden ring-4 ring-[#101622] border border-white/20 bg-[#0B101B] shrink-0 group disabled:opacity-60"
                     >
                       <AvatarMedia
@@ -1068,8 +1307,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     type="button"
                     data-focusable="true"
                     onClick={() => setAvatarLightboxOpen(true)}
-                    title="View full uncropped avatar"
-                    aria-label="View full uncropped avatar"
+                    title={tr('View full uncropped avatar', 'Voir l’avatar en entier')}
+                    aria-label={tr('View full uncropped avatar', 'Voir l’avatar en entier')}
                     className="absolute bottom-0 right-0 z-20 w-7 h-7 rounded-full bg-[#182133] hover:bg-[#23304A] border border-white/20 text-slate-100 flex items-center justify-center shadow-lg transition-colors"
                   >
                     <Expand className="w-3.5 h-3.5" />
@@ -1077,17 +1316,33 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 )}
               </div>
 
-              <div className="pt-2 min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2
-                    id="profile-page-title"
-                    className="font-display text-2xl sm:text-[1.75rem] font-semibold tracking-tight text-slate-50 truncate [text-wrap:balance]"
-                  >
-                    {displayProfile.username}
-                  </h2>
-                  <span className="font-mono text-sm text-slate-400 tabular-nums">
-                    {displayProfile.tagCode}
-                  </span>
+              <div className="relative rounded-2xl px-3.5 py-2.5 -ml-1.5 min-w-0 overflow-hidden">
+                <NameplateBackdrop
+                  nameplate={isViewingFriend ? displayProfile.nameplate : editingNameplate}
+                  accentColor={displayProfile.accentColor}
+                  paused={gameRunning}
+                />
+                <div className="relative z-10 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2
+                      id="profile-page-title"
+                      className="text-2xl sm:text-[1.75rem] text-slate-50 truncate [text-wrap:balance]"
+                    >
+                      <DisplayNameText
+                        username={displayProfile.username}
+                        fontId={
+                          isViewingFriend
+                            ? displayProfile.displayNameFont
+                            : editingDisplayNameFont
+                        }
+                        nameplate={
+                          isViewingFriend ? displayProfile.nameplate : editingNameplate
+                        }
+                      />
+                    </h2>
+                    <span className="font-mono text-sm text-slate-300 tabular-nums">
+                      {displayProfile.tagCode}
+                    </span>
                   <SteamStatusBadge
                     linked={isSteamLinked}
                     personaName={effectiveSteamPersona}
@@ -1110,7 +1365,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                               }
                               if (res?.connected) {
                                 setStatusNotice(
-                                  'Steam account connected and synced automatically!',
+                                  tr(
+                                    'Steam account connected and synced automatically!',
+                                    'Compte Steam connecté et synchronisé automatiquement !',
+                                  ),
                                 );
                               }
                             } else {
@@ -1129,20 +1387,27 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   )}
                   <span>
                     {displayGames.length}{' '}
-                    {displayGames.length === 1 ? 'Showcased Title' : 'Showcased Titles'}
+                    {displayGames.length === 1
+                      ? tr('Showcased Title', 'Titre en vitrine')
+                      : tr('Showcased Titles', 'Titres en vitrine')}
                   </span>
                   {displaySteamSync?.linked && (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
-                      <span>{displaySteamSync.ownedGames.length} Steam Games</span>
+                      <span>
+                        {displaySteamSync.ownedGames.length} {tr('Steam Games', 'Jeux Steam')}
+                      </span>
                     </>
                   )}
                   {totalUnlockedCount > 0 && (
                     <>
                       <span aria-hidden="true" className="text-slate-600">·</span>
-                      <span>{totalUnlockedCount} Trophies</span>
+                      <span>
+                        {totalUnlockedCount} {t('Trophies')}
+                      </span>
                     </>
                   )}
+                </div>
                 </div>
               </div>
             </div>
@@ -1157,7 +1422,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] shadow-sm whitespace-nowrap shrink-0 transition-colors"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
-                    <span>Message</span>
+                    <span>{tr('Message', 'Message')}</span>
                   </button>
                 )}
                 {onStartVoiceCall && (
@@ -1168,7 +1433,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-100 whitespace-nowrap shrink-0 transition-colors"
                   >
                     <Phone className="w-3.5 h-3.5" />
-                    <span>Voice Call</span>
+                    <span>{tr('Voice Call', 'Appel vocal')}</span>
                   </button>
                 )}
               </div>
@@ -1183,7 +1448,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                 <span>
-                  {syncing ? 'Syncing Steam...' : 'Sync Steam Trophies & Games'}
+                  {syncing ? t('Syncing Steam...') : t('Sync Steam Trophies & Games')}
                 </span>
               </button>
             )}
@@ -1197,37 +1462,40 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             tabIndex={-1}
             data-controller-ignore="true"
             onClick={() => cycleProfileTab(-1)}
-            aria-label="Previous Profile Tab"
-            title="Previous Tab (L1 / LB)"
+            aria-label={tr('Previous Profile Tab', 'Onglet de profil précédent')}
+            title={tr('Previous Tab (L1 / LB)', 'Onglet précédent (L1 / LB)')}
             className="shrink-0 p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-colors"
           >
             <ControllerGlyph button="lb" layout={layout} />
           </button>
 
-          <nav className="flex items-center justify-center gap-2 sm:gap-4 flex-1 overflow-x-auto">
+          <nav className="flex items-center justify-start sm:justify-center gap-2 sm:gap-4 flex-1 overflow-x-auto launcher-scroll">
             {(
               [
-                { id: 'overview', label: 'Aether Account & Owned Games' },
-                { id: 'wishlist', label: `Wishlist (${displayWishlist.length})` },
+                {
+                  id: 'overview',
+                  label: tr('Aether Account & Owned Games', 'Compte Aether et jeux'),
+                },
+                { id: 'wishlist', label: `${t('Wishlist')} (${displayWishlist.length})` },
                 {
                   id: 'trophies',
                   label: effectiveTrophyTotals?.unlockedCount
-                    ? `Steam Trophies (${effectiveTrophyTotals.unlockedCount})`
-                    : 'Steam Trophies',
+                    ? `${t('Steam Trophies')} (${effectiveTrophyTotals.unlockedCount})`
+                    : t('Steam Trophies'),
                 },
               ] as const
-            ).map((t) => {
-              const active = tab === t.id;
+            ).map((tabItem) => {
+              const active = tab === tabItem.id;
               return (
                 <button
-                  key={t.id}
+                  key={tabItem.id}
                   type="button"
                   data-focusable="true"
                   data-controller-default={active ? 'true' : undefined}
                   onClick={() => {
-                    if (tab !== t.id) {
+                    if (tab !== tabItem.id) {
                       audioEngine.playNavigate();
-                      setTab(t.id);
+                      setTab(tabItem.id);
                       scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                     }
                   }}
@@ -1237,7 +1505,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <span>{t.label}</span>
+                  <span>{tabItem.label}</span>
                   {active && (
                     <span
                       aria-hidden="true"
@@ -1255,8 +1523,8 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             tabIndex={-1}
             data-controller-ignore="true"
             onClick={() => cycleProfileTab(1)}
-            aria-label="Next Profile Tab"
-            title="Next Tab (R1 / RB)"
+            aria-label={tr('Next Profile Tab', 'Onglet de profil suivant')}
+            title={tr('Next Tab (R1 / RB)', 'Onglet suivant (R1 / RB)')}
             className="shrink-0 p-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.08] transition-colors"
           >
             <ControllerGlyph button="rb" layout={layout} />
@@ -1266,6 +1534,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         {/* Scrollable Content */}
         <div
           ref={scrollContainerRef}
+          data-right-stick-scroll={avatarLightboxOpen ? undefined : 'primary'}
           className="flex-1 overflow-y-auto launcher-scroll p-6 sm:p-8 space-y-6"
         >
           {statusError && (
@@ -1279,7 +1548,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white font-semibold whitespace-nowrap shrink-0 transition-colors"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>Open API Vault</span>
+                  <span>{tr('Open API Vault', 'Ouvrir le coffre API')}</span>
                 </button>
               )}
             </div>
@@ -1299,44 +1568,55 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
-                        About
+                        {t('About')}
                       </h3>
                       <span
                         className="w-3 h-3 rounded-full border border-white/25"
                         style={{ backgroundColor: displayProfile.accentColor }}
-                        title="Profile accent"
+                        title={tr('Profile accent', 'Couleur d’accentuation')}
                       />
                     </div>
                     <p className="text-[13px] text-slate-200 leading-relaxed whitespace-pre-wrap">
                       {displayProfile.bio?.trim() ||
-                        `${displayProfile.username} hasn't written a bio yet.`}
+                        tr(
+                          `${displayProfile.username} hasn't written a bio yet.`,
+                          `${displayProfile.username} n’a pas encore rédigé de bio.`,
+                        )}
                     </p>
                   </section>
 
                   <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] divide-y divide-white/[0.06] text-[13px]">
                     <div className="pb-3 flex items-center justify-between gap-3">
-                      <span className="text-slate-400">Aether ID</span>
-                      <span className="font-mono text-slate-100 tabular-nums">
-                        {displayProfile.username} {displayProfile.tagCode}
+                      <span className="text-slate-400">{tr('Aether ID', 'ID Aether')}</span>
+                      <span className="text-slate-100 tabular-nums flex items-center gap-1.5 min-w-0">
+                        <DisplayNameText
+                          username={displayProfile.username}
+                          fontId={displayProfile.displayNameFont}
+                          nameplate={displayProfile.nameplate}
+                          className="truncate"
+                        />
+                        <span className="font-mono text-slate-400 shrink-0">
+                          {displayProfile.tagCode}
+                        </span>
                       </span>
                     </div>
                     <div className="py-3 flex items-center justify-between gap-3">
                       <span className="text-slate-400">Discord</span>
                       <span className="font-mono text-slate-200">
-                        {displayProfile.discordUsername || 'Not linked'}
+                        {displayProfile.discordUsername || tr('Not linked', 'Non lié')}
                       </span>
                     </div>
                     <div className="pt-3 flex items-center justify-between gap-3">
                       <span className="text-slate-400">SteamID64</span>
                       <span className="font-mono text-slate-200 tabular-nums">
-                        {displayProfile.steamId64 || 'Not linked'}
+                        {displayProfile.steamId64 || tr('Not linked', 'Non lié')}
                       </span>
                     </div>
                   </section>
 
                   <section className="p-5 rounded-xl bg-white/[0.025] border border-white/[0.07] space-y-3">
                     <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
-                      Quick Actions
+                      {tr('Quick Actions', 'Actions rapides')}
                     </h3>
                     <div className="flex flex-wrap gap-2.5">
                       {onSendMessageToFriend && (
@@ -1347,7 +1627,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] whitespace-nowrap transition-colors"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
-                          <span>Send Message</span>
+                          <span>{tr('Send Message', 'Envoyer un message')}</span>
                         </button>
                       )}
                       {onStartVoiceCall && (
@@ -1358,7 +1638,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-xs font-semibold text-emerald-100 whitespace-nowrap transition-colors"
                         >
                           <Phone className="w-3.5 h-3.5" />
-                          <span>Start Voice Call</span>
+                          <span>{tr('Start Voice Call', 'Lancer l’appel vocal')}</span>
                         </button>
                       )}
                     </div>
@@ -1371,12 +1651,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/15 border border-rose-400/20 text-xs font-medium text-rose-200 transition-colors"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
-                        <span>Remove Friend</span>
+                        <span>{tr('Remove Friend', 'Retirer des amis')}</span>
                       </button>
                     ) : (
-                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 flex items-center justify-between gap-2 text-xs">
-                        <span className="text-rose-100">
-                          Remove {displayProfile.username}?
+                      <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-rose-100 min-w-0">
+                          {tr(
+                            `Remove ${displayProfile.username}?`,
+                            `Retirer ${displayProfile.username} ?`,
+                          )}
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -1386,7 +1669,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             onClick={handleConfirmRemoveFriend}
                             className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white font-semibold"
                           >
-                            {removingFriend ? 'Removing...' : 'Confirm'}
+                            {removingFriend ? tr('Removing...', 'Suppression...') : t('Confirm')}
                           </button>
                           <button
                             type="button"
@@ -1394,7 +1677,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             onClick={() => setConfirmRemoveFriend(false)}
                             className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200"
                           >
-                            Cancel
+                            {t('Cancel')}
                           </button>
                         </div>
                       </div>
@@ -1408,11 +1691,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-xs font-semibold text-slate-300 tracking-wide">
-                      Profile Details
+                      {tr('Profile Details', 'Détails du profil')}
                     </h3>
                     {hasUnsavedDetails && (
                       <span className="text-[11px] font-medium text-amber-300">
-                        Unsaved changes
+                        {tr('Unsaved changes', 'Modifications non enregistrées')}
                       </span>
                     )}
                   </div>
@@ -1443,7 +1726,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           }
                         }}
                         aria-describedby="prof-gamertag-cooldown"
-                        placeholder="Enter your Gamertag..."
+                        placeholder={tr('Enter your Gamertag...', 'Saisissez votre Gamertag...')}
                         className={`w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-3.5 py-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 transition-colors ${
                           gamertagCooldown.locked ? 'opacity-65 cursor-not-allowed' : ''
                         }`}
@@ -1458,15 +1741,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           <>
                             <Lock className="w-3 h-3 shrink-0" />
                             <span>
-                              Editable once per {GAMERTAG_COOLDOWN_DAYS} days · Next change{' '}
-                              {gamertagUnlockLabel
-                                ? `on ${gamertagUnlockLabel}`
-                                : `in ${gamertagCooldown.remainingDays} day(s)`}
+                              {tr(
+                                `Editable once per ${GAMERTAG_COOLDOWN_DAYS} days · Next change ${
+                                  gamertagUnlockLabel
+                                    ? `on ${gamertagUnlockLabel}`
+                                    : `in ${gamertagCooldown.remainingDays} day(s)`
+                                }`,
+                                `Modifiable tous les ${GAMERTAG_COOLDOWN_DAYS} jours · Prochain changement ${
+                                  gamertagUnlockLabel
+                                    ? `le ${gamertagUnlockLabel}`
+                                    : `dans ${gamertagCooldown.remainingDays} jour(s)`
+                                }`,
+                              )}
                             </span>
                           </>
                         ) : (
                           <span>
-                            You can change your Gamertag once every {GAMERTAG_COOLDOWN_DAYS} days.
+                            {tr(
+                              `You can change your Gamertag once every ${GAMERTAG_COOLDOWN_DAYS} days.`,
+                              `Vous pouvez modifier votre Gamertag une fois tous les ${GAMERTAG_COOLDOWN_DAYS} jours.`,
+                            )}
                           </span>
                         )}
                       </p>
@@ -1478,7 +1772,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           htmlFor="prof-bio"
                           className="block text-xs font-medium text-slate-300"
                         >
-                          Bio / Status
+                          {tr('Bio / Status', 'Bio / Statut')}
                         </label>
                         <span className="text-[11px] text-slate-500 tabular-nums">
                           {editingBio.length}/160
@@ -1490,7 +1784,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         maxLength={160}
                         value={editingBio}
                         onChange={(e) => setEditingBio(e.target.value)}
-                        placeholder="Share your status or favorite co-op genres..."
+                        placeholder={tr(
+                          'Share your status or favorite co-op genres...',
+                          'Partagez votre statut ou vos genres coop favoris...',
+                        )}
                         className="w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl p-3.5 text-[13px] leading-relaxed text-slate-100 placeholder:text-slate-500 resize-none transition-colors"
                       />
                     </div>
@@ -1502,7 +1799,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         htmlFor="prof-discord"
                         className="block text-xs font-medium text-slate-300"
                       >
-                        Linked Discord Username
+                        {tr('Linked Discord Username', 'Nom d’utilisateur Discord lié')}
                       </label>
                       <input
                         id="prof-discord"
@@ -1510,7 +1807,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         maxLength={32}
                         value={editingDiscord}
                         onChange={(e) => setEditingDiscord(e.target.value)}
-                        placeholder="@username"
+                        placeholder={tr('@username', '@pseudo')}
                         className="w-full bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-3.5 py-2.5 text-[13px] font-mono text-slate-100 placeholder:text-slate-500 transition-colors"
                       />
                     </div>
@@ -1520,7 +1817,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                         htmlFor="prof-steamid"
                         className="block text-xs font-medium text-slate-300"
                       >
-                        SteamID64 (For Wishlist &amp; Trophies)
+                        {tr(
+                          'SteamID64 (For Wishlist & Trophies)',
+                          'SteamID64 (pour la liste de souhaits et les trophées)',
+                        )}
                       </label>
                       <input
                         id="prof-steamid"
@@ -1537,7 +1837,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <div className="pt-4 border-t border-white/[0.06] space-y-4">
                     <div className="space-y-2.5">
                       <span className="block text-xs font-medium text-slate-300">
-                        Profile Accent
+                        {tr('Profile Accent', 'Couleur d’accentuation')}
                       </span>
                       <div className="flex flex-wrap items-center gap-2.5">
                         {ACCENT_OPTIONS.map((hex) => {
@@ -1548,7 +1848,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                               type="button"
                               data-focusable="true"
                               onClick={() => void handleSelectAccent(hex)}
-                              aria-label={`Accent color ${hex}`}
+                              aria-label={`${tr('Accent color', 'Couleur d’accentuation')} ${hex}`}
                               aria-pressed={selected}
                               className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform ${
                                 selected
@@ -1566,38 +1866,244 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       </div>
                     </div>
 
-                    <div className="space-y-2.5">
-                      <span className="block text-xs font-medium text-slate-300">
-                        Profile Effect
-                      </span>
-                      <div className="grid grid-cols-2 gap-2">
-                        {PROFILE_EFFECT_OPTIONS.map((opt) => {
-                          const active = editingEffect === opt.id;
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-slate-300">
+                          {tr('Identity & Decoration Studio', 'Studio d’identité et décorations')}
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          {tr('Previews live above', 'Aperçu en direct ci-dessus')}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1 p-1 rounded-xl bg-[#0B101B]/90 border border-white/[0.08] overflow-x-auto launcher-scroll">
+                        {(
+                          [
+                            {
+                              id: 'decorations',
+                              label: tr('Decorations', 'Décorations'),
+                            },
+                            {
+                              id: 'banners',
+                              label: tr('Banners', 'Bannières'),
+                            },
+                            {
+                              id: 'fonts',
+                              label: tr('Name Fonts', 'Polices'),
+                            },
+                            {
+                              id: 'nameplates',
+                              label: tr('Nameplates', 'Plaques'),
+                            },
+                          ] as const
+                        ).map((studioTab) => {
+                          const active = cosmeticsStudioTab === studioTab.id;
                           return (
                             <button
-                              key={opt.id}
+                              key={studioTab.id}
                               type="button"
                               data-focusable="true"
-                              aria-pressed={active}
-                              onClick={() => void handleSelectProfileEffect(opt.id)}
-                              className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                              onClick={() => {
+                                audioEngine.playNavigate();
+                                setCosmeticsStudioTab(studioTab.id);
+                              }}
+                              className={`flex-1 min-w-fit px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors ${
                                 active
-                                  ? 'bg-white/[0.1] border-white/40 text-white'
-                                  : 'bg-[#0B101B]/75 border-white/[0.08] text-slate-300 hover:border-white/20 hover:text-white'
+                                  ? 'bg-white text-[#0B101B] font-semibold shadow-sm'
+                                  : 'text-slate-400 hover:text-slate-100'
                               }`}
                             >
-                              <span
-                                aria-hidden="true"
-                                className="w-4 h-4 rounded-full shrink-0 border border-white/25"
-                                style={{ background: opt.swatch }}
-                              />
-                              <span className="text-xs font-medium truncate">
-                                {opt.label}
-                              </span>
+                              {studioTab.label}
                             </button>
                           );
                         })}
                       </div>
+
+                      {cosmeticsStudioTab === 'decorations' && (
+                        <div className="grid grid-cols-2 gap-2.5">
+                          {PROFILE_EFFECT_OPTIONS.map((opt) => {
+                            const active = editingEffect === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                data-focusable="true"
+                                aria-pressed={active}
+                                onClick={() => void handleSelectProfileEffect(opt.id)}
+                                className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-colors ${
+                                  active
+                                    ? 'bg-white/[0.11] border-white/45 text-white'
+                                    : 'bg-[#0B101B]/75 border-white/[0.08] text-slate-300 hover:border-white/20 hover:text-white'
+                                }`}
+                              >
+                                <ProfileEffectFrame
+                                  effect={opt.id}
+                                  paused={gameRunning || cosmeticsStudioTab !== 'decorations'}
+                                  className="w-7 h-7"
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-6 h-6 rounded-full bg-[#0E1525] border border-white/15 block"
+                                  />
+                                </ProfileEffectFrame>
+                                <div className="min-w-0">
+                                  <span className="block text-xs font-medium leading-snug truncate">
+                                    {language === 'fr' ? opt.labelFr : opt.label}
+                                  </span>
+                                  <span className="block text-[10px] text-slate-400 truncate mt-0.5">
+                                    {language === 'fr' ? opt.subtitleFr : opt.subtitle}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {cosmeticsStudioTab === 'banners' && (
+                        <div className="space-y-2.5">
+                          <div className="grid grid-cols-2 gap-2">
+                            {PROFILE_BANNER_PRESETS.map((preset) => {
+                              const active = editingBannerPreset === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  data-focusable="true"
+                                  aria-pressed={active}
+                                  onClick={() => void handleSelectBannerPreset(preset.id)}
+                                  className={`group relative overflow-hidden rounded-xl border text-left transition-colors ${
+                                    active
+                                      ? 'border-white/60 ring-1 ring-white/35'
+                                      : 'border-white/[0.09] hover:border-white/25'
+                                  }`}
+                                >
+                                  <div
+                                    className="h-12 w-full relative overflow-hidden"
+                                    style={{ background: preset.swatch }}
+                                  >
+                                    {preset.id !== 'none' && (
+                                      <ProfileBannerArt
+                                        preset={preset.id}
+                                        accentColor={profile.accentColor}
+                                        paused={gameRunning || cosmeticsStudioTab !== 'banners'}
+                                      />
+                                    )}
+                                    <div className="absolute inset-0 bg-gradient-to-t from-[#0B101B]/95 via-[#0B101B]/25 to-transparent" />
+                                  </div>
+                                  <div className="px-2.5 py-2 bg-[#0B101B]/95">
+                                    <p className="text-xs font-medium text-slate-100 leading-snug">
+                                      {language === 'fr' ? preset.labelFr : preset.label}
+                                    </p>
+                                    <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                                      {language === 'fr' ? preset.subtitleFr : preset.subtitle}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            data-focusable="true"
+                            disabled={uploadingMedia !== null}
+                            onClick={handlePickBanner}
+                            className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] disabled:opacity-50 border border-white/[0.1] text-xs font-medium text-slate-200 transition-colors"
+                          >
+                            <ImageIcon className="w-3.5 h-3.5 text-slate-300" />
+                            <span>
+                              {uploadingMedia === 'banner'
+                                ? tr('Uploading custom banner...', 'Téléversement...')
+                                : tr('Upload Custom Cover Image', 'Importer une image de bannière')}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {cosmeticsStudioTab === 'fonts' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {DISPLAY_NAME_FONTS.map((font) => {
+                            const active = editingDisplayNameFont === font.id;
+                            return (
+                              <button
+                                key={font.id}
+                                type="button"
+                                data-focusable="true"
+                                aria-pressed={active}
+                                onClick={() => void handleSelectDisplayNameFont(font.id)}
+                                className={`flex flex-col items-start gap-0.5 px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                                  active
+                                    ? 'bg-white/[0.11] border-white/45 text-white'
+                                    : 'bg-[#0B101B]/75 border-white/[0.08] text-slate-300 hover:border-white/20 hover:text-white'
+                                }`}
+                              >
+                                <span
+                                  className="text-sm text-white truncate max-w-full"
+                                  style={{
+                                    fontFamily: font.fontFamily,
+                                    fontWeight: font.fontWeight,
+                                    letterSpacing: font.letterSpacing,
+                                  }}
+                                >
+                                  {editingUsername.trim() || profile.username}
+                                </span>
+                                <span className="text-[11px] text-slate-400 leading-snug">
+                                  {language === 'fr' ? font.labelFr : font.label} ·{' '}
+                                  {language === 'fr' ? font.sampleTagFr : font.sampleTag}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {cosmeticsStudioTab === 'nameplates' && (
+                        <div className="grid grid-cols-1 gap-2">
+                          {PROFILE_NAMEPLATES.map((np) => {
+                            const active = editingNameplate === np.id;
+                            return (
+                              <button
+                                key={np.id}
+                                type="button"
+                                data-focusable="true"
+                                aria-pressed={active}
+                                onClick={() => void handleSelectNameplate(np.id)}
+                                className={`relative overflow-hidden flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-left transition-colors ${
+                                  active
+                                    ? 'border-white/60 ring-1 ring-white/35'
+                                    : 'border-white/[0.09] hover:border-white/25'
+                                }`}
+                              >
+                                <NameplateBackdrop
+                                  nameplate={np.id}
+                                  accentColor={profile.accentColor}
+                                  paused={gameRunning || cosmeticsStudioTab !== 'nameplates'}
+                                />
+                                <div className="relative z-10 min-w-0">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <DisplayNameText
+                                      username={editingUsername.trim() || profile.username}
+                                      fontId={editingDisplayNameFont}
+                                      nameplate={np.id}
+                                      className="text-xs text-white truncate"
+                                    />
+                                    <span className="font-mono text-[10px] text-slate-300 shrink-0">
+                                      {profile.tagCode}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-slate-300/85 truncate mt-0.5">
+                                    {language === 'fr' ? np.labelFr : np.label} ·{' '}
+                                    {language === 'fr' ? np.subtitleFr : np.subtitle}
+                                  </p>
+                                </div>
+                                {active && (
+                                  <Check className="relative z-10 w-3.5 h-3.5 text-white shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1607,7 +2113,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     disabled={savingDetails}
                     className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-white disabled:opacity-60 text-[13px] font-semibold text-[#0B101B] transition-colors"
                   >
-                    {savingDetails ? 'Saving Customization...' : 'Save Profile Customization'}
+                    {savingDetails
+                      ? tr('Saving Customization...', 'Enregistrement...')
+                      : tr('Save Profile Customization', 'Enregistrer la personnalisation')}
                   </button>
                 </form>
               )}
@@ -1618,12 +2126,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-slate-100">
                       {isViewingFriend
-                        ? `${displayProfile.username}'s Showcased Games`
-                        : 'Owned Games Showcase'}
+                        ? tr(
+                            `${displayProfile.username}'s Showcased Games`,
+                            `Jeux en vitrine de ${displayProfile.username}`,
+                          )
+                        : tr('Owned Games Showcase', 'Vitrine des jeux possédés')}
                     </h3>
                     {!isViewingFriend && sortedGames.length > 0 && (
                       <span className="text-xs text-slate-400">
-                        Pin favorites to the top
+                        {tr('Pin favorites to the top', 'Épinglez vos favoris en haut')}
                       </span>
                     )}
                   </div>
@@ -1633,10 +2144,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       <Gamepad2 className="w-6 h-6 mx-auto text-slate-500" />
                       <p className="text-[13px] text-slate-400 leading-relaxed">
                         {loadingFriend
-                          ? 'Loading showcased games...'
+                          ? tr('Loading showcased games...', 'Chargement des jeux en vitrine...')
                           : isViewingFriend
-                            ? `${displayProfile.username} hasn't showcased any PC games yet.`
-                            : 'No .exe games added yet. Click "+ Add Game" on the main dashboard to populate your showcase.'}
+                            ? tr(
+                                `${displayProfile.username} hasn't showcased any PC games yet.`,
+                                `${displayProfile.username} n’a pas encore mis de jeu PC en vitrine.`,
+                              )
+                            : tr(
+                                'No .exe games added yet. Click "+ Add Game" on the main dashboard to populate your showcase.',
+                                'Aucun jeu .exe ajouté. Cliquez sur « + Ajouter un jeu » sur l’accueil pour remplir votre vitrine.',
+                              )}
                       </p>
                     </div>
                   ) : (
@@ -1664,7 +2181,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                                 {g.title}
                               </p>
                               <p className="text-xs text-slate-400 tabular-nums mt-0.5">
-                                {g.playtimeHours.toFixed(1)} hrs played
+                                {g.playtimeHours.toFixed(1)} {t('hrs played')}
                               </p>
                             </div>
                           </div>
@@ -1672,7 +2189,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             g.pinned && (
                               <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-300 shrink-0">
                                 <Pin className="w-3 h-3" />
-                                <span>Pinned</span>
+                                <span>{tr('Pinned', 'Épinglé')}</span>
                               </span>
                             )
                           ) : (
@@ -1690,7 +2207,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                               }`}
                             >
                               <Pin className="w-3 h-3" />
-                              <span>{g.pinned ? 'Pinned' : 'Pin'}</span>
+                              <span>{g.pinned ? tr('Pinned', 'Épinglé') : tr('Pin', 'Épingler')}</span>
                             </button>
                           )}
                         </div>
@@ -1703,7 +2220,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <section className="space-y-3 pt-2">
                     <div className="flex items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-sky-200">
-                        Synced Steam Account ({displaySteamSync.ownedGames.length} Games)
+                        {tr(
+                          `Synced Steam Account (${displaySteamSync.ownedGames.length} Games)`,
+                          `Compte Steam synchronisé (${displaySteamSync.ownedGames.length} jeux)`,
+                        )}
                       </h3>
                       <div className="flex items-center gap-3">
                         <span className="text-xs text-slate-400">
@@ -1717,8 +2237,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             className="text-xs font-medium text-sky-300 hover:text-sky-200 whitespace-nowrap transition-colors"
                           >
                             {showAllSteamGames
-                              ? 'Show Fewer'
-                              : `Show All (${displaySteamSync.ownedGames.length})`}
+                              ? tr('Show Fewer', 'Voir moins')
+                              : tr(
+                                  `Show All (${displaySteamSync.ownedGames.length})`,
+                                  `Tout afficher (${displaySteamSync.ownedGames.length})`,
+                                )}
                           </button>
                         )}
                       </div>
@@ -1749,7 +2272,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                               {sg.name}
                             </p>
                             <p className="text-xs text-slate-400 tabular-nums mt-0.5">
-                              {sg.playtimeHours.toFixed(1)} hrs
+                              {sg.playtimeHours.toFixed(1)} {tr('hrs', 'h')}
                             </p>
                           </div>
                         </div>
@@ -1770,15 +2293,21 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     className="flex items-center gap-2.5 flex-1 min-w-[260px]"
                   >
                     <label htmlFor="prof-wishlist-input" className="sr-only">
-                      Add game title to wishlist
+                      {tr('Add game title to wishlist', 'Ajouter un jeu à la liste de souhaits')}
                     </label>
                     <input
                       id="prof-wishlist-input"
                       type="text"
-                      aria-label="Add game title to wishlist"
+                      aria-label={tr(
+                        'Add game title to wishlist',
+                        'Ajouter un jeu à la liste de souhaits',
+                      )}
                       value={wishlistInput}
                       onChange={(e) => setWishlistInput(e.target.value)}
-                      placeholder="Add game title to wishlist..."
+                      placeholder={tr(
+                        'Add game title to wishlist...',
+                        'Ajouter un jeu à la liste de souhaits...',
+                      )}
                       className="flex-1 bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-4 py-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 transition-colors"
                     />
                     <button
@@ -1787,7 +2316,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white text-xs font-semibold text-[#0B101B] whitespace-nowrap shrink-0 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>Add</span>
+                      <span>{t('Add')}</span>
                     </button>
                   </form>
 
@@ -1800,7 +2329,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] disabled:opacity-50 text-xs font-medium text-slate-100 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                    <span>{syncing ? 'Syncing Steam...' : 'Sync Steam Wishlist'}</span>
+                    <span>
+                      {syncing
+                        ? t('Syncing Steam...')
+                        : tr('Sync Steam Wishlist', 'Synchroniser la liste Steam')}
+                    </span>
                   </button>
                 </div>
               )}
@@ -1810,10 +2343,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <Heart className="w-7 h-7 mx-auto text-slate-500" />
                   <p className="text-[13px] text-slate-400">
                     {loadingFriend
-                      ? 'Loading wishlist...'
+                      ? tr('Loading wishlist...', 'Chargement de la liste de souhaits...')
                       : isViewingFriend
-                        ? `${displayProfile.username}'s wishlist is currently empty.`
-                        : 'Your wishlist is currently empty.'}
+                        ? tr(
+                            `${displayProfile.username}'s wishlist is currently empty.`,
+                            `La liste de souhaits de ${displayProfile.username} est vide.`,
+                          )
+                        : tr(
+                            'Your wishlist is currently empty.',
+                            'Votre liste de souhaits est vide.',
+                          )}
                   </p>
                 </div>
               ) : (
@@ -1841,7 +2380,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             {item.title}
                           </p>
                           <p className="text-xs text-slate-400 mt-0.5">
-                            {item.source === 'steam' ? 'Steam Sync' : 'Manual'}
+                            {item.source === 'steam'
+                              ? tr('Steam Sync', 'Synchro Steam')
+                              : tr('Manual', 'Manuel')}
                           </p>
                         </div>
                       </div>
@@ -1853,7 +2394,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             audioEngine.playBack();
                             onRemoveWishlistItem(item.id);
                           }}
-                          aria-label={`Remove ${item.title}`}
+                          aria-label={`${t('Remove')} ${item.title}`}
                           className="p-2 rounded-lg text-slate-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors shrink-0"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -1872,25 +2413,30 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 <div className="p-5 rounded-xl bg-white/[0.03] border border-sky-400/20 flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <p className="text-sm font-semibold text-slate-100">
-                      {effectiveSteamPersona || displayProfile.username}&apos;s Trophy Cabinet
+                      {tr(
+                        `${effectiveSteamPersona || displayProfile.username}'s Trophy Cabinet`,
+                        `Vitrine de trophées de ${effectiveSteamPersona || displayProfile.username}`,
+                      )}
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
-                      {effectiveTrophyTotals.unlockedCount} of{' '}
-                      {effectiveTrophyTotals.totalCount} achievements across synced games
+                      {tr(
+                        `${effectiveTrophyTotals.unlockedCount} of ${effectiveTrophyTotals.totalCount} achievements across synced games`,
+                        `${effectiveTrophyTotals.unlockedCount} sur ${effectiveTrophyTotals.totalCount} succès sur les jeux synchronisés`,
+                      )}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-5 text-xs sm:text-[13px] tabular-nums font-medium">
                     <span className="text-amber-400/90">
-                      Bronze: {effectiveTrophyTotals.bronze}
+                      {tr('Bronze', 'Bronze')}: {effectiveTrophyTotals.bronze}
                     </span>
                     <span className="text-slate-200">
-                      Silver: {effectiveTrophyTotals.silver}
+                      {tr('Silver', 'Argent')}: {effectiveTrophyTotals.silver}
                     </span>
                     <span className="text-amber-300">
-                      Gold: {effectiveTrophyTotals.gold}
+                      {tr('Gold', 'Or')}: {effectiveTrophyTotals.gold}
                     </span>
                     <span className="text-sky-300 font-semibold">
-                      Platinum: {effectiveTrophyTotals.platinum}
+                      {tr('Platinum', 'Platine')}: {effectiveTrophyTotals.platinum}
                     </span>
                   </div>
                 </div>
@@ -1911,7 +2457,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       aria-label="Steam AppID"
                       value={trophyAppId}
                       onChange={(e) => setTrophyAppId(e.target.value)}
-                      placeholder="Enter Steam AppID (e.g. 1245620)..."
+                      placeholder={tr(
+                        'Enter Steam AppID (e.g. 1245620)...',
+                        'Saisissez un AppID Steam (ex. 1245620)...',
+                      )}
                       className="flex-1 bg-[#0B101B]/90 border border-white/[0.09] focus:border-sky-400/50 focus:outline-none rounded-xl px-4 py-2.5 text-[13px] font-mono tabular-nums text-slate-100 placeholder:text-slate-500 transition-colors"
                     />
                     <button
@@ -1922,7 +2471,11 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-white disabled:opacity-50 text-xs font-semibold text-[#0B101B] cursor-pointer whitespace-nowrap shrink-0 transition-colors"
                     >
                       <Trophy className="w-3.5 h-3.5" />
-                      <span>{syncing ? 'Loading...' : 'Load AppID Trophies'}</span>
+                      <span>
+                        {syncing
+                          ? tr('Loading...', 'Chargement...')
+                          : tr('Load AppID Trophies', 'Charger les trophées AppID')}
+                      </span>
                     </button>
                   </form>
 
@@ -1936,7 +2489,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                     <span>
-                      {syncing ? 'Syncing Steam...' : 'Sync Steam Trophies & Games'}
+                      {syncing ? t('Syncing Steam...') : t('Sync Steam Trophies & Games')}
                     </span>
                   </button>
                 </div>
@@ -1978,23 +2531,24 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                           {activeTrophyView.gameName}
                         </p>
                         <p className="text-xs text-slate-400 tabular-nums mt-0.5">
-                          {activeTrophyView.summary.completionPct}% Completion
+                          {activeTrophyView.summary.completionPct}%{' '}
+                          {tr('Completion', 'Complétion')}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-4 text-xs sm:text-[13px] tabular-nums">
                         <span className="text-amber-400/90">
-                          Bronze: {activeTrophyView.summary.bronze}
+                          {tr('Bronze', 'Bronze')}: {activeTrophyView.summary.bronze}
                         </span>
                         <span className="text-slate-200">
-                          Silver: {activeTrophyView.summary.silver}
+                          {tr('Silver', 'Argent')}: {activeTrophyView.summary.silver}
                         </span>
                         <span className="text-amber-300">
-                          Gold: {activeTrophyView.summary.gold}
+                          {tr('Gold', 'Or')}: {activeTrophyView.summary.gold}
                         </span>
                         <span className="text-sky-300 font-semibold">
                           {activeTrophyView.summary.platinum
-                            ? 'Platinum Unlocked'
-                            : 'No Platinum'}
+                            ? tr('Platinum Unlocked', 'Platine débloqué')
+                            : tr('No Platinum', 'Sans platine')}
                         </span>
                       </div>
                     </div>
@@ -2042,7 +2596,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                             {a.title}
                           </p>
                           <p className="text-xs text-slate-400 truncate mt-0.5">
-                            {a.description || (a.unlocked ? 'Unlocked' : 'Locked')}
+                            {a.description ||
+                              (a.unlocked
+                                ? tr('Unlocked', 'Débloqué')
+                                : tr('Locked', 'Verrouillé'))}
                           </p>
                         </div>
                       </div>
@@ -2055,15 +2612,33 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   <p className="text-[13px] text-slate-400 max-w-xl mx-auto leading-relaxed">
                     {isViewingFriend
                       ? friendHasValidSteamId
-                        ? `${displayProfile.username} has linked SteamID64 ${displayProfile.steamId64}. ${
+                        ? `${tr(
+                            `${displayProfile.username} has linked SteamID64 ${displayProfile.steamId64}. `,
+                            `${displayProfile.username} a lié son SteamID64 ${displayProfile.steamId64}. `,
+                          )}${
                             displaySteamSync?.isPrivate
-                              ? 'Their Steam Game Details are set to Private.'
+                              ? tr(
+                                  'Their Steam Game Details are set to Private.',
+                                  'Ses détails de jeux Steam sont définis sur Privé.',
+                                )
                               : isElectronRuntime()
-                                ? 'Add your Steam Web API Key in Settings → API Vault to view friend achievements.'
-                                : 'Open the Windows Electron app with a Steam Web API Key to view live friend achievements.'
+                                ? tr(
+                                    'Add your Steam Web API Key in Settings → API Vault to view friend achievements.',
+                                    'Ajoutez votre clé API Web Steam dans Paramètres → Coffre API pour voir les succès de vos amis.',
+                                  )
+                                : tr(
+                                    'Open the Windows Electron app with a Steam Web API Key to view live friend achievements.',
+                                    'Ouvrez l’application Electron Windows avec une clé API Web Steam pour afficher les succès de vos amis.',
+                                  )
                           }`
-                        : `${displayProfile.username} hasn't linked a Steam account yet.`
-                      : 'Click "Sync Steam Trophies & Games" above (with your Steam Web API Key and 17-digit SteamID64 saved in Settings → API Vault) to load real unlocked achievements mapped to Bronze, Silver, Gold, and Platinum tiers.'}
+                        : tr(
+                            `${displayProfile.username} hasn't linked a Steam account yet.`,
+                            `${displayProfile.username} n’a pas encore lié de compte Steam.`,
+                          )
+                      : tr(
+                          'Click "Sync Steam Trophies & Games" above (with your Steam Web API Key and 17-digit SteamID64 saved in Settings → API Vault) to load real unlocked achievements mapped to Bronze, Silver, Gold, and Platinum tiers.',
+                          'Cliquez sur « Synchroniser jeux et trophées Steam » ci-dessus (avec votre clé API Web Steam et votre SteamID64 à 17 chiffres dans Paramètres → Coffre API) pour charger vos succès classés en Bronze, Argent, Or et Platine.',
+                        )}
                   </p>
                 </div>
               )}
@@ -2072,15 +2647,15 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         </div>
 
         {/* Footer Action Bar */}
-        <div className="px-6 sm:px-8 py-3.5 border-t border-white/[0.07] bg-[#0D131E] flex items-center justify-between text-xs text-slate-400 shrink-0">
+        <div className="px-6 sm:px-8 py-3.5 border-t border-white/[0.07] bg-[#0D131E] flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 shrink-0">
           <div className="flex items-center gap-5">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
-              <span>Select</span>
+              <span>{t('Select')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="back" layout={layout} />
-              <span>Close</span>
+              <span>{t('Close')}</span>
             </span>
           </div>
           <button
@@ -2089,18 +2664,19 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             onClick={onClose}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-200 hover:text-white hover:bg-white/10 whitespace-nowrap shrink-0 transition-colors"
           >
-            Done
+            {t('Done')}
           </button>
         </div>
       </div>
 
       {avatarLightboxOpen && displayProfile.avatarUrl && (
         <div
+          data-right-stick-scroll="off"
           className="fixed inset-0 z-[80] bg-black/90 backdrop-blur-lg flex items-center justify-center p-6"
           onClick={() => setAvatarLightboxOpen(false)}
           role="dialog"
           aria-modal="true"
-          aria-label="Full uncropped avatar preview"
+          aria-label={tr('Full uncropped avatar preview', 'Aperçu complet de l’avatar')}
         >
           <div
             className="relative max-w-2xl w-full max-h-[85vh] flex flex-col items-center gap-3"
@@ -2114,7 +2690,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 audioEngine.playBack();
                 setAvatarLightboxOpen(false);
               }}
-              aria-label="Close full avatar preview"
+              aria-label={tr('Close full avatar preview', 'Fermer l’aperçu complet de l’avatar')}
               className="self-end p-2.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white"
             >
               <X className="w-5 h-5" />
@@ -2124,7 +2700,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
               <AvatarMedia
                 src={displayProfile.avatarUrl}
                 isVideo={displayProfile.avatarIsVideo}
-                alt={`${displayProfile.username} full avatar`}
+                alt={`${displayProfile.username} ${tr('full avatar', 'avatar complet')}`}
                 fallbackText={displayProfile.username}
                 accentColor={displayProfile.accentColor}
                 paused={gameRunning}

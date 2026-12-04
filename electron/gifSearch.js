@@ -94,7 +94,7 @@ async function fetchJsonWithTimeout(url, timeoutMs = 4500) {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'AetherPlay/1.0.6',
+        'User-Agent': 'AetherPlay/1.1.2',
       },
     });
     if (!res.ok) return null;

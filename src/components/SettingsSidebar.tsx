@@ -7,6 +7,7 @@ import {
   Cpu,
   Download,
   Gamepad2,
+  Globe,
   Info,
   KeyRound,
   Monitor,
@@ -27,10 +28,15 @@ import {
   X,
 } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import {
+  AppLanguage,
   BackgroundMode,
   DiscordRpcStatus,
   DisplayMode,
+  EmulatorId,
+  EmulatorInstallProgress,
+  EmulatorStatusesMap,
   LauncherSettings,
   OverlayPosition,
   SteamSyncData,
@@ -47,11 +53,12 @@ import { voiceEngine } from '../utils/voiceEngine';
 import { AvatarMedia } from './AvatarMedia';
 import {
   CONTROLLER_ACTIONS,
-  getControllerActionMeta,
   getDefaultBindingsForProfile,
+  getLocalizedControllerActionMeta,
   getPhysicalButtonLabel,
 } from '../utils/controllerMapping';
 import {
+  DEFAULT_EMULATOR_STATUSES,
   getAutoStartEnabled,
   getEncryptedSecrets,
   isElectronRuntime,
@@ -62,6 +69,7 @@ import {
 import { CONSOLE_THEMES, THEME_LIST } from '../utils/themes';
 import { AdminPanel } from './AdminPanel';
 import { ControllerGlyph } from './ControllerGlyph';
+import { EmulatorPanel } from './EmulatorPanel';
 import { SteamIconSvg } from './SteamStatusBadge';
 
 export type SettingsTab =
@@ -70,6 +78,7 @@ export type SettingsTab =
   | 'audio'
   | 'display'
   | 'controller'
+  | 'emulators'
   | 'overlay'
   | 'integrations'
   | 'system'
@@ -81,6 +90,7 @@ type ConsoleSettingsCategory =
   | 'general'
   | 'audio'
   | 'controller'
+  | 'emulators'
   | 'account'
   | 'system'
   | 'about'
@@ -92,6 +102,7 @@ function resolveCategory(tab?: SettingsTab): ConsoleSettingsCategory {
   }
   if (tab === 'audio') return 'audio';
   if (tab === 'controller') return 'controller';
+  if (tab === 'emulators') return 'emulators';
   if (tab === 'account' || tab === 'integrations') return 'account';
   if (tab === 'system') return 'system';
   if (tab === 'about') return 'about';
@@ -116,6 +127,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   icon,
   onToggle,
 }) => {
+  const { t } = useLanguage();
   return (
     <button
       type="button"
@@ -135,7 +147,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
       <div className="flex items-start gap-3 min-w-0">
         {icon && <div className="mt-0.5 text-slate-300 shrink-0">{icon}</div>}
         <div className="min-w-0 space-y-0.5">
-          <p className="text-sm font-medium text-white truncate">{label}</p>
+          <p className="text-sm font-medium text-white leading-snug">{label}</p>
           {description && (
             <p className="text-xs text-slate-400 leading-relaxed">{description}</p>
           )}
@@ -148,7 +160,7 @@ const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
             checked ? 'text-emerald-300' : 'text-slate-400'
           }`}
         >
-          {checked ? 'ON' : 'OFF'}
+          {checked ? t('ON') : t('OFF')}
         </span>
         <span
           aria-hidden="true"
@@ -198,11 +210,11 @@ const RangeSliderRow: React.FC<RangeSliderRowProps> = ({
   return (
     <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
       <div className="flex items-center justify-between gap-3">
-        <span className="inline-flex items-center gap-2 text-sm font-medium text-white">
-          {icon && <span className="text-slate-300">{icon}</span>}
-          <span>{label}</span>
+        <span className="inline-flex items-center gap-2 text-sm font-medium text-white min-w-0">
+          {icon && <span className="text-slate-300 shrink-0">{icon}</span>}
+          <span className="leading-snug">{label}</span>
         </span>
-        <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10 font-mono text-xs font-semibold text-white tabular-nums">
+        <span className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/10 font-mono text-xs font-semibold text-white tabular-nums shrink-0">
           {clamped}
           {unit}
         </span>
@@ -255,6 +267,17 @@ interface SettingsSidebarProps {
   onDeleteAccount: () => Promise<void>;
   onExitApp?: () => Promise<void> | void;
   onOpenControllerTester?: () => void;
+  emulatorStatuses?: EmulatorStatusesMap;
+  emulatorProgress?: Partial<Record<EmulatorId, EmulatorInstallProgress>>;
+  onInstallEmulator?: (id: EmulatorId) => Promise<void>;
+  onCancelEmulatorInstall?: (id: EmulatorId) => Promise<void>;
+  onUninstallEmulator?: (id: EmulatorId) => Promise<void>;
+  onOpenEmulatorApp?: (id: EmulatorId) => Promise<void>;
+  onOpenEmulatorFolder?: (id: EmulatorId, kind?: 'install' | 'bios') => Promise<void>;
+  onPickCustomEmulatorExe?: (id: EmulatorId) => Promise<void>;
+  onAddConsoleGame?: (id: EmulatorId, pickFolder?: boolean) => Promise<void>;
+  onScanConsoleFolder?: (id: EmulatorId) => Promise<void>;
+  onAutoInstallAllEmulators?: () => Promise<void>;
 }
 
 const ACCENT_SWATCHES = [
@@ -287,6 +310,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   onDeleteAccount,
   onExitApp,
   onOpenControllerTester,
+  emulatorStatuses = DEFAULT_EMULATOR_STATUSES,
+  emulatorProgress = {},
+  onInstallEmulator,
+  onCancelEmulatorInstall,
+  onUninstallEmulator,
+  onOpenEmulatorApp,
+  onOpenEmulatorFolder,
+  onPickCustomEmulatorExe,
+  onAddConsoleGame,
+  onScanConsoleFolder,
+  onAutoInstallAllEmulators,
 }) => {
   const [category, setCategory] = useState<ConsoleSettingsCategory>(() =>
     resolveCategory(initialTab),
@@ -346,6 +380,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   } = useController();
 
   const isStaff = Boolean(profile?.isDev || profile?.isAdmin);
+  const { language, setLanguage, t, tr } = useLanguage();
 
   const categories: {
     id: ConsoleSettingsCategory;
@@ -355,46 +390,52 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   }[] = [
     {
       id: 'general',
-      label: 'General & Appearance',
-      subtitle: 'Themes, Display & Overlay',
+      label: t('General & Appearance'),
+      subtitle: t('Themes, Display & Overlay'),
       icon: <Palette className="w-4 h-4" />,
     },
     {
       id: 'audio',
-      label: 'Audio & Music',
-      subtitle: 'Volumes, SFX & .mp3 Tracks',
+      label: t('Audio & Music'),
+      subtitle: t('Volumes, SFX & .mp3 Tracks'),
       icon: <Music className="w-4 h-4" />,
     },
     {
       id: 'controller',
-      label: 'Controller & Haptics',
-      subtitle: 'Glyphs & Dual-Rumble',
+      label: t('Controller & Haptics'),
+      subtitle: t('Glyphs & Dual-Rumble'),
       icon: <Gamepad2 className="w-4 h-4" />,
     },
     {
+      id: 'emulators',
+      label: tr('Emulators (PS3 & PS2)', 'Émulateurs (PS3 et PS2)'),
+      subtitle: tr('RPCS3, PCSX2 & Backups', 'RPCS3, PCSX2 et copies'),
+      icon: <Cpu className="w-4 h-4" />,
+    },
+    {
       id: 'account',
-      label: 'Account & Privacy',
-      subtitle: 'Session, API Vault & Discord',
+      label: t('Account & Privacy'),
+      subtitle: t('Session, API Vault & Discord'),
       icon: <KeyRound className="w-4 h-4" />,
     },
     {
       id: 'system',
-      label: 'System & Updates',
-      subtitle: 'OTA Software & Startup',
+      label: t('System & Updates'),
+      subtitle: t('OTA Software & Startup'),
       icon: <Cpu className="w-4 h-4" />,
     },
     {
       id: 'about',
-      label: 'About',
-      subtitle: 'Version & Independence',
+      label: t('About'),
+      subtitle: t('Version & Independence'),
       icon: <Info className="w-4 h-4" />,
     },
     ...(isStaff
       ? [
           {
             id: 'admin' as const,
-            label: 'Dev & Safety',
-            subtitle: 'Moderation & Staff Tools',
+            label: t('Dev & Safety'),
+            subtitle: t('Moderation & Staff Tools'),
             icon: <ShieldCheck className="w-4 h-4" />,
           },
         ]
@@ -606,7 +647,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
         if (synced?.linked) {
           audioEngine.playConfirm();
           setSavedNotice(
-            `Keys saved & Steam Linked as ${synced.personaName} (${synced.ownedGames.length} games).`,
+            tr(
+              `Keys saved & Steam Linked as ${synced.personaName} (${synced.ownedGames.length} games).`,
+              `Clés enregistrées et compte Steam lié (${synced.personaName}, ${synced.ownedGames.length} jeux).`,
+            ),
           );
           return;
         }
@@ -615,15 +659,24 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
       audioEngine.playConfirm();
       setSavedNotice(
         isElectronRuntime()
-          ? 'Encrypted via Windows DPAPI safeStorage.'
-          : 'Saved for current browser session.',
+          ? tr(
+              'Encrypted via Windows DPAPI safeStorage.',
+              'Chiffré via Windows DPAPI safeStorage.',
+            )
+          : tr(
+              'Saved for current browser session.',
+              'Enregistré pour la session de navigation actuelle.',
+            ),
       );
     } catch (err) {
       audioEngine.playError();
       setSavedError(
         err instanceof Error
           ? err.message
-          : 'Keys saved, but Steam verification failed.',
+          : tr(
+              'Keys saved, but Steam verification failed.',
+              'Clés enregistrées, mais la vérification Steam a échoué.',
+            ),
       );
     } finally {
       setSavingKeys(false);
@@ -660,7 +713,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 id="settings-drawer-title"
                 className="font-display text-lg font-semibold text-white truncate"
               >
-                Console Settings
+                {t('Console Settings')}
               </h2>
               <p className="text-xs text-slate-400 truncate">
                 {activeCatMeta.label} · {activeCatMeta.subtitle}
@@ -672,12 +725,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[11px] text-slate-300">
               <ControllerGlyph button="lb" layout={layout} />
               <ControllerGlyph button="rb" layout={layout} />
-              <span>Categories</span>
+              <span>{t('Categories')}</span>
             </div>
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close Settings"
+              aria-label={t('Open Settings')}
               className="h-9 w-9 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors"
             >
               <X className="w-4 h-4" />
@@ -687,8 +740,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
           <nav
-            aria-label="Settings Categories"
-            className="w-full md:w-[260px] shrink-0 bg-[#060911]/85 border-b md:border-b-0 md:border-r border-white/10 p-3 md:p-4 flex flex-row md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto launcher-scroll"
+            aria-label={t('Categories')}
+            className="w-full md:w-[276px] shrink-0 bg-[#060911]/85 border-b md:border-b-0 md:border-r border-white/10 p-3 md:p-4 flex flex-row md:flex-col gap-1.5 overflow-x-auto md:overflow-y-auto launcher-scroll"
           >
             {categories.map((cat) => {
               const active = cat.id === category;
@@ -719,7 +772,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   </span>
                   <div className="min-w-0 flex-1">
                     <p
-                      className={`text-xs font-semibold truncate ${
+                      className={`text-xs font-semibold leading-snug whitespace-nowrap md:whitespace-normal ${
                         active ? 'text-[#06080D]' : 'text-white'
                       }`}
                     >
@@ -742,25 +795,75 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
             {category === 'general' && (
               <div className="space-y-6">
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
+                  <div className="flex items-center gap-2.5">
+                    <Globe className="w-4 h-4 text-sky-300 shrink-0" />
+                    <div>
+                      <h3 className="text-sm font-semibold text-white">
+                        {t('Language & Region')}
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        {t('Choose your preferred interface language for AetherPlay')}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        { id: 'en', label: t('English'), badge: 'EN' },
+                        { id: 'fr', label: t('French'), badge: 'FR' },
+                      ] as { id: AppLanguage; label: string; badge: string }[]
+                    ).map((langOpt) => {
+                      const active = language === langOpt.id;
+                      return (
+                        <button
+                          key={langOpt.id}
+                          type="button"
+                          data-focusable="true"
+                          data-controller-focusable="true"
+                          onClick={() => {
+                            audioEngine.playConfirm();
+                            setLanguage(langOpt.id);
+                            onUpdateSettings({ language: langOpt.id });
+                          }}
+                          className={`min-h-11 py-2 px-4 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-white/15 border-white/50 text-white shadow-md'
+                              : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <span className="px-1.5 py-0.5 rounded bg-white/10 font-mono text-[10px] font-bold text-slate-200">
+                              {langOpt.badge}
+                            </span>
+                            <span>{langOpt.label}</span>
+                          </span>
+                          {active && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
                   <div>
                     <h3 className="text-sm font-semibold text-white">
-                      Console Color Themes
+                      {t('Console Color Themes')}
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Switch lighting accents, waves backdrop, and harmonic chord palette
+                      {t('Switch lighting accents, waves backdrop, and harmonic chord palette')}
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {THEME_LIST.map((t) => {
-                      const active = settings.themeId === t.id;
+                    {THEME_LIST.map((themeOpt) => {
+                      const active = settings.themeId === themeOpt.id;
                       return (
                         <button
-                          key={t.id}
+                          key={themeOpt.id}
                           type="button"
                           data-focusable="true"
                           onClick={() => {
                             audioEngine.playConfirm();
-                            onUpdateSettings({ themeId: t.id });
+                            onUpdateSettings({ themeId: themeOpt.id });
                           }}
                           className={`p-3.5 rounded-2xl border text-left transition-all ${
                             active
@@ -770,7 +873,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2 mb-2">
                             <span className="text-xs font-semibold text-white truncate">
-                              {t.name}
+                              {themeOpt.name}
                             </span>
                             {active && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
                           </div>
@@ -778,11 +881,11 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                             <span
                               className="h-3 flex-1 rounded-full border border-white/15"
                               style={{
-                                background: `linear-gradient(90deg, ${t.bgBaseHex}, ${t.secondaryHex}, ${t.accentHex})`,
+                                background: `linear-gradient(90deg, ${themeOpt.bgBaseHex}, ${themeOpt.secondaryHex}, ${themeOpt.accentHex})`,
                               }}
                             />
                             <span className="text-[10px] uppercase text-slate-400 shrink-0">
-                              {t.generation}
+                              {themeOpt.generation}
                             </span>
                           </div>
                         </button>
@@ -794,19 +897,19 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
                   <div>
                     <h3 className="text-sm font-semibold text-white">
-                      Dashboard Background Mode
+                      {t('Dashboard Background Mode')}
                     </h3>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Dynamic Game Art only renders behind the carousel when selected
+                      {t('Dynamic Game Art only renders behind the carousel when selected')}
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {(
                       [
-                        { id: 'theme', label: 'Theme Waves & Particles' },
-                        { id: 'dynamic-game', label: 'Dynamic Game Art' },
-                        { id: 'custom-image', label: 'Custom Wallpaper Image' },
-                        { id: 'custom-video', label: 'Custom Video (.mp4 / .webm)' },
+                        { id: 'theme', label: t('Theme Waves & Particles') },
+                        { id: 'dynamic-game', label: t('Dynamic Game Art') },
+                        { id: 'custom-image', label: t('Custom Wallpaper Image') },
+                        { id: 'custom-video', label: t('Custom Video (.mp4 / .webm)') },
                       ] as { id: BackgroundMode; label: string }[]
                     ).map((m) => {
                       const active = settings.backgroundMode === m.id;
@@ -819,14 +922,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                             audioEngine.playConfirm();
                             onUpdateSettings({ backgroundMode: m.id });
                           }}
-                          className={`h-10 px-4 rounded-xl border text-xs font-medium flex items-center justify-between transition-colors ${
+                          className={`min-h-10 py-2 px-4 rounded-xl border text-xs font-medium flex items-center justify-between gap-2 text-left transition-colors ${
                             active
                               ? 'bg-white/15 border-white/45 text-white'
                               : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
                           }`}
                         >
-                          <span>{m.label}</span>
-                          {active && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                          <span className="leading-snug">{m.label}</span>
+                          {active && <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
                         </button>
                       );
                     })}
@@ -840,7 +943,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Upload Wallpaper Image</span>
+                      <span>{t('Upload Wallpaper Image')}</span>
                     </button>
                     <button
                       type="button"
@@ -849,7 +952,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Upload Looping Video</span>
+                      <span>{t('Upload Looping Video')}</span>
                     </button>
                   </div>
                 </section>
@@ -861,16 +964,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex items-center gap-2">
                     <Monitor className="w-4 h-4 text-sky-300" />
                     <h3 className="text-sm font-semibold text-white">
-                      Display &amp; Notifications
+                      {t('Display & Notifications')}
                     </h3>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2.5">
                     {(
                       [
-                        { id: 'borderless', label: 'Borderless' },
-                        { id: 'fullscreen', label: 'Fullscreen' },
-                        { id: 'windowed', label: 'Windowed' },
+                        { id: 'borderless', label: t('Borderless') },
+                        { id: 'fullscreen', label: t('Fullscreen') },
+                        { id: 'windowed', label: t('Windowed') },
                       ] as { id: DisplayMode; label: string }[]
                     ).map((d) => (
                       <button
@@ -883,7 +986,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           onUpdateSettings({ display: nextDisplay });
                           window.electronAPI?.applyDisplaySettings(nextDisplay);
                         }}
-                        className={`h-10 rounded-xl border text-xs font-medium transition-colors ${
+                        className={`min-h-10 py-2 px-2 rounded-xl border text-xs font-medium transition-colors ${
                           settings.display.displayMode === d.id
                             ? 'bg-white/15 border-white/45 text-white'
                             : 'bg-black/35 border-white/10 text-slate-300 hover:border-white/25'
@@ -896,7 +999,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                   <div className="space-y-1.5">
                     <label htmlFor="disp-res" className="block text-xs text-slate-300">
-                      Target Windowed Resolution
+                      {t('Target Windowed Resolution')}
                     </label>
                     <select
                       id="disp-res"
@@ -913,15 +1016,19 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     >
                       <option value="1280x720">1280 × 720 (720p HD)</option>
                       <option value="1920x1080">1920 × 1080 (1080p Full HD)</option>
+                      <option value="2560x1080">2560 × 1080 (21:9 Ultrawide FHD)</option>
                       <option value="2560x1440">2560 × 1440 (1440p QHD)</option>
+                      <option value="3440x1440">3440 × 1440 (21:9 Ultrawide QHD)</option>
                       <option value="3840x2160">3840 × 2160 (4K UHD)</option>
+                      <option value="5120x1440">5120 × 1440 (32:9 Super Ultrawide)</option>
+                      <option value="5120x2880">5120 × 2880 (5K Retina UHD)</option>
                     </select>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <ToggleSwitch
-                      label="V-Sync"
-                      description="Synchronize frames with display refresh"
+                      label={t('V-Sync')}
+                      description={t('Sync frames to native refresh rate (60Hz–240Hz+)')}
                       checked={settings.display.vsync}
                       onToggle={(val) =>
                         onUpdateSettings({
@@ -930,8 +1037,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       }
                     />
                     <ToggleSwitch
-                      label="Hardware Acceleration"
-                      description="Requires restart to apply"
+                      label={t('Hardware Acceleration')}
+                      description={t('Requires restart to apply')}
                       checked={settings.display.hardwareAcceleration}
                       onToggle={(val) =>
                         onUpdateSettings({
@@ -942,8 +1049,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   </div>
 
                   <ToggleSwitch
-                    label="Do Not Disturb"
-                    description="Silence non-urgent popups and Windows toasts while gaming"
+                    label={t('Do Not Disturb')}
+                    description={t('Silence non-urgent popups and Windows toasts while gaming')}
                     icon={<BellOff className="w-4 h-4" />}
                     checked={settings.doNotDisturb}
                     onToggle={(val) => onUpdateSettings({ doNotDisturb: val })}
@@ -952,7 +1059,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   {onScanInstalledGames && (
                     <div className="pt-1 flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs text-slate-400">
-                        Scan Steam and Epic Games manifests on Windows 11
+                        {t('Scan Steam and Epic Games manifests on Windows 11')}
                       </p>
                       <button
                         type="button"
@@ -965,7 +1072,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           className={`w-3.5 h-3.5 ${scanningGames ? 'animate-spin' : ''}`}
                         />
                         <span>
-                          {scanningGames ? 'Scanning Library...' : 'Scan Installed Games'}
+                          {scanningGames ? t('Scanning Library...') : t('Scan Installed Games')}
                         </span>
                       </button>
                     </div>
@@ -979,7 +1086,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex items-center gap-2">
                     <Sliders className="w-4 h-4 text-sky-300" />
                     <h3 className="text-sm font-semibold text-white">
-                      Control Center Overlay
+                      {t('Control Center Overlay')}
                     </h3>
                   </div>
 
@@ -995,20 +1102,20 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                             overlay: { ...settings.overlay, position: pos },
                           });
                         }}
-                        className={`h-10 rounded-xl border text-xs font-medium capitalize transition-colors ${
+                        className={`min-h-10 py-2 px-2 rounded-xl border text-xs font-medium transition-colors ${
                           settings.overlay.position === pos
                             ? 'bg-white/15 border-white/45 text-white'
                             : 'bg-black/35 border-white/10 text-slate-300'
                         }`}
                       >
-                        {pos} Dock
+                        {t(`${pos} Dock`)}
                       </button>
                     ))}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <RangeSliderRow
-                      label="Backdrop Blur"
+                      label={t('Backdrop Blur')}
                       value={settings.overlay.blurPx}
                       min={8}
                       max={40}
@@ -1021,7 +1128,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       }
                     />
                     <RangeSliderRow
-                      label="Overlay Opacity"
+                      label={t('Overlay Opacity')}
                       value={Math.round(settings.overlay.opacity * 100)}
                       min={45}
                       max={96}
@@ -1037,7 +1144,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div className="space-y-1.5">
-                      <span className="block text-xs text-slate-300">Overlay Accent</span>
+                      <span className="block text-xs text-slate-300">{t('Overlay Accent')}</span>
                       <div className="flex items-center gap-2.5">
                         {ACCENT_SWATCHES.map((hex) => (
                           <button
@@ -1050,7 +1157,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                                 overlay: { ...settings.overlay, accentColor: hex },
                               });
                             }}
-                            aria-label={`Overlay accent ${hex}`}
+                            aria-label={`${t('Overlay Accent')} ${hex}`}
                             className={`w-7 h-7 rounded-full border-2 transition-transform ${
                               settings.overlay.accentColor === hex
                                 ? 'border-white scale-110'
@@ -1064,7 +1171,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                     <div className="space-y-1.5 min-w-[200px]">
                       <label htmlFor="overlay-shortcut" className="block text-xs text-slate-300">
-                        Global Keyboard Shortcut
+                        {t('Global Keyboard Shortcut')}
                       </label>
                       <select
                         id="overlay-shortcut"
@@ -1093,8 +1200,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
               <div className="space-y-5">
                 <section className="space-y-3">
                   <ToggleSwitch
-                    label="UI Sound Effects"
-                    description="Crisp spatial clicks, harmonic chimes, and notification tones"
+                    label={t('UI Sound Effects')}
+                    description={t('Crisp spatial clicks, harmonic chimes, and notification tones')}
                     icon={<Volume2 className="w-4 h-4" />}
                     checked={sfxEnabled}
                     onToggle={(val) =>
@@ -1106,8 +1213,11 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   />
 
                   <ToggleSwitch
-                    label="Background Music"
-                    description={`Ambient ${activeTheme.name} pads or custom .mp3 track (auto-fades in games)`}
+                    label={t('Background Music')}
+                    description={tr(
+                      `Ambient ${activeTheme.name} pads or custom .mp3 track (auto-fades in games)`,
+                      `Nappes d’ambiance ${activeTheme.name} ou piste .mp3 personnalisée (atténuée en jeu)`,
+                    )}
                     icon={<Music className="w-4 h-4" />}
                     checked={musicEnabled}
                     onToggle={(val) => {
@@ -1120,8 +1230,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   />
 
                   <ToggleSwitch
-                    label="Voice Call Noise Suppression"
-                    description="Suppress fan hum, keyboard clicks, and room noise during Aether Voice calls"
+                    label={t('Voice Call Noise Suppression')}
+                    description={t('Suppress fan hum, keyboard clicks, and room noise during Aether Voice calls')}
                     icon={<AudioLines className="w-4 h-4" />}
                     checked={settings.voiceNoiseSuppression ?? true}
                     onToggle={(val) => {
@@ -1133,7 +1243,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                 <section className="space-y-3">
                   <RangeSliderRow
-                    label="Master Volume"
+                    label={t('Master Volume')}
                     value={Math.round(settings.masterVolume * 100)}
                     min={0}
                     max={100}
@@ -1144,7 +1254,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <RangeSliderRow
-                      label="UI SFX Volume"
+                      label={t('UI SFX Volume')}
                       value={Math.round(sfxVolume * 100)}
                       min={0}
                       max={100}
@@ -1157,7 +1267,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       }
                     />
                     <RangeSliderRow
-                      label="Music Volume"
+                      label={t('Music Volume')}
                       value={Math.round(musicVolume * 100)}
                       min={0}
                       max={100}
@@ -1176,12 +1286,18 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-white">
-                        Dashboard Music Player (.mp3, .wav, .ogg)
+                        {tr(
+                          'Dashboard Music Player (.mp3, .wav, .ogg)',
+                          'Lecteur de musique du menu (.mp3, .wav, .ogg)',
+                        )}
                       </p>
                       <p className="text-xs text-slate-400 truncate mt-0.5">
                         {settings.customAudioName
-                          ? `Track: ${settings.customAudioName}`
-                          : 'Built-In AetherPlay Home Menu Ambient (2:40 Loop)'}
+                          ? tr(`Track: ${settings.customAudioName}`, `Piste : ${settings.customAudioName}`)
+                          : tr(
+                              'Built-In AetherPlay Home Menu Ambient (2:40 Loop)',
+                              'Musique d’ambiance AetherPlay intégrée (boucle 2:40)',
+                            )}
                       </p>
                     </div>
 
@@ -1205,12 +1321,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       {musicPlaying ? (
                         <>
                           <Pause className="w-3.5 h-3.5" />
-                          <span>Pause Music</span>
+                          <span>{t('Pause Music')}</span>
                         </>
                       ) : (
                         <>
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Play Music</span>
+                          <span>{t('Play Music')}</span>
                         </>
                       )}
                     </button>
@@ -1224,7 +1340,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Upload Custom .mp3</span>
+                      <span>{t('Upload Custom .mp3')}</span>
                     </button>
 
                     {(settings.customAudioUrl || settings.customBgmUrl) && (
@@ -1243,7 +1359,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset to Built-In Soundtrack</span>
+                        <span>{t('Reset to Built-In Soundtrack')}</span>
                       </button>
                     )}
 
@@ -1254,7 +1370,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
                     >
                       <Volume2 className="w-3.5 h-3.5" />
-                      <span>Test UI Sound</span>
+                      <span>{t('Test UI Sound')}</span>
                     </button>
                   </div>
                 </section>
@@ -1262,12 +1378,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
                   <div>
                     <p className="text-sm font-semibold text-white">
-                      Startup &amp; Welcome Screen Audio (.mp3, .wav, .ogg)
+                      {tr(
+                        'Startup & Welcome Screen Audio (.mp3, .wav, .ogg)',
+                        'Audio de démarrage et d’accueil (.mp3, .wav, .ogg)',
+                      )}
                     </p>
                     <p className="text-xs text-slate-400 mt-0.5">
                       {settings.welcomeAudioName
-                        ? `Active Login Track: ${settings.welcomeAudioName}`
-                        : 'Using built-in AetherPlay Futuristic Startup Sound (2:00)'}
+                        ? tr(
+                            `Active Login Track: ${settings.welcomeAudioName}`,
+                            `Piste d’accueil active : ${settings.welcomeAudioName}`,
+                          )
+                        : tr(
+                            'Using built-in AetherPlay Futuristic Startup Sound (2:00)',
+                            'Son de démarrage futuriste AetherPlay intégré (2:00)',
+                          )}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -1290,12 +1415,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       {startupPreviewing ? (
                         <>
                           <Pause className="w-3.5 h-3.5" />
-                          <span>Stop Startup Preview</span>
+                          <span>{t('Stop Startup Preview')}</span>
                         </>
                       ) : (
                         <>
                           <Play className="w-3.5 h-3.5 fill-current" />
-                          <span>Preview Startup Sound</span>
+                          <span>{t('Preview Startup Sound')}</span>
                         </>
                       )}
                     </button>
@@ -1307,7 +1432,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white transition-colors"
                     >
                       <Upload className="w-3.5 h-3.5" />
-                      <span>Choose Login Track</span>
+                      <span>{t('Choose Login Track')}</span>
                     </button>
                     {settings.welcomeAudioUrl && (
                       <button
@@ -1321,7 +1446,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs text-slate-200 transition-colors"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Use Built-In Startup Sound</span>
+                        <span>{t('Use Built-In Startup Sound')}</span>
                       </button>
                     )}
                   </div>
@@ -1334,12 +1459,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1 min-w-0">
                     <p className="text-sm font-semibold text-white">
-                      Connected Wireless / USB Controller
+                      {t('Connected Wireless / USB Controller')}
                     </p>
                     <p className="text-xs text-slate-400 truncate">
                       {gamepadConnected
-                        ? `Active: ${gamepadName || 'Wireless Controller'}`
-                        : 'Press any button on your controller to activate full navigation'}
+                        ? `${tr('Active:', 'Actif :')} ${gamepadName || tr('Wireless Controller', 'Manette sans fil')}`
+                        : t('Press any button on your controller to activate full navigation')}
                     </p>
                   </div>
                   <button
@@ -1350,18 +1475,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       audioEngine.playConfirm();
                       toggleLayout();
                     }}
-                    className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
+                    className="min-h-10 py-2 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
                   >
                     <ControllerGlyph button="confirm" layout={layout} />
                     <span>
-                      Prompt Style: {layout === 'xbox' ? 'A / B / X / Y' : 'Geometric Symbols'}
+                      {tr('Prompt Style:', 'Style d’icônes :')}{' '}
+                      {layout === 'xbox'
+                        ? 'A / B / X / Y'
+                        : tr('Geometric Symbols', 'Symboles géométriques')}
                     </span>
                   </button>
                 </section>
 
                 <ToggleSwitch
-                  label="Controller Dual-Rumble Vibration"
-                  description="Tactile micro-pulses on carousel scrolling, confirmations, and notifications over USB & Bluetooth"
+                  label={t('Controller Dual-Rumble Vibration')}
+                  description={t('Tactile micro-pulses on carousel scrolling, confirmations, and notifications over USB & Bluetooth')}
                   icon={<Vibrate className="w-4 h-4" />}
                   checked={settings.hapticsEnabled}
                   onToggle={(val) => onUpdateSettings({ hapticsEnabled: val })}
@@ -1370,10 +1498,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-4">
                   <div className="space-y-1">
                     <p className="text-sm font-semibold text-white">
-                      USB &amp; Bluetooth HID Rumble Calibration
+                      {tr(
+                        'USB & Bluetooth HID Rumble Calibration',
+                        'Calibration des vibrations USB et Bluetooth HID',
+                      )}
                     </p>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      Standard XInput controllers vibrate automatically over USB and Bluetooth. For wireless HID controllers where Windows hides standard rumble, authorize Bluetooth HID output once below.
+                      {tr(
+                        'Standard XInput controllers vibrate automatically over USB and Bluetooth. For wireless HID controllers where Windows hides standard rumble, authorize Bluetooth HID output once below.',
+                        'Les manettes XInput standard vibrent automatiquement en USB et Bluetooth. Pour les manettes HID sans fil dont Windows masque la vibration standard, autorisez la sortie HID Bluetooth ci-dessous.',
+                      )}
                     </p>
                   </div>
 
@@ -1398,8 +1532,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <Bluetooth className="w-4 h-4" />
                       <span>
                         {pairingBtRumble
-                          ? 'Pairing Bluetooth HID...'
-                          : 'Pair / Calibrate Bluetooth Rumble'}
+                          ? t('Pairing Bluetooth HID...')
+                          : t('Pair / Calibrate Bluetooth Rumble')}
                       </span>
                     </button>
 
@@ -1410,7 +1544,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         await window.electronAPI?.focusWindow?.();
                         if (!settings.hapticsEnabled) {
                           audioEngine.playError();
-                          setVibrationStatus('Enable Controller Vibration above first.');
+                          setVibrationStatus(
+                            tr(
+                              'Enable Controller Vibration above first.',
+                              'Activez d’abord les vibrations de la manette ci-dessus.',
+                            ),
+                          );
                           return;
                         }
                         const res = await pulseTestDetailed();
@@ -1418,14 +1557,20 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         else audioEngine.playError();
                         setVibrationStatus(
                           res.fired
-                            ? `Dual-rumble vibration pulse sent via ${res.transport}!`
-                            : 'No vibration-capable controller detected. Press a controller button or pair Bluetooth HID.',
+                            ? tr(
+                                `Dual-rumble vibration pulse sent via ${res.transport}!`,
+                                `Impulsion de vibration envoyée via ${res.transport} !`,
+                              )
+                            : tr(
+                                'No vibration-capable controller detected. Press a controller button or pair Bluetooth HID.',
+                                'Aucune manette compatible détectée. Appuyez sur un bouton ou appairez en Bluetooth HID.',
+                              ),
                         );
                       }}
                       className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
                     >
                       <Vibrate className="w-4 h-4" />
-                      <span>Test Controller Vibration</span>
+                      <span>{t('Test Controller Vibration')}</span>
                     </button>
 
                     {onOpenControllerTester && (
@@ -1439,7 +1584,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-10 inline-flex items-center gap-2 px-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors"
                       >
                         <Gamepad2 className="w-4 h-4 text-emerald-300" />
-                        <span>Open Live Controller Tester</span>
+                        <span>{t('Open Live Controller Tester')}</span>
                       </button>
                     )}
                   </div>
@@ -1456,19 +1601,22 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-sm font-semibold text-white">
-                          Custom Controller Button Mapping
+                          {t('Custom Controller Button Mapping')}
                         </p>
                         <span className="px-2 py-0.5 rounded-md bg-white/10 border border-white/15 text-[11px] font-medium text-sky-200">
                           {detectedProfile.label}
                         </span>
                         <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[10px] font-mono text-slate-300">
                           {detectedProfile.isStandardMapping
-                            ? 'Standard Input'
+                            ? tr('Standard Input', 'Entrée standard')
                             : 'DirectInput / HID'}
                         </span>
                       </div>
                       <p className="text-xs text-slate-400 leading-relaxed">
-                        Default shortcuts bind Start/Options to Settings and Share/View to Friends. Remap any button below — changes apply immediately across controller reconnects.
+                        {tr(
+                          'Default shortcuts bind Start/Options to Settings and Share/View to Friends. Remap any button below — changes apply immediately across controller reconnects.',
+                          'Par défaut, Start/Options ouvre les Paramètres et Share/View ouvre les Amis. Reconfigurez n’importe quel bouton ci-dessous.',
+                        )}
                       </p>
                     </div>
                     <button
@@ -1479,23 +1627,32 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 inline-flex items-center gap-1.5 px-3.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors shrink-0"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Restore Defaults</span>
+                      <span>{t('Restore Defaults')}</span>
                     </button>
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-[#06080D] border border-white/10 space-y-2">
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-medium text-slate-300">
-                        Detected Physical Buttons ({padButtonCount})
+                        {tr(
+                          `Detected Physical Buttons (${padButtonCount})`,
+                          `Boutons physiques détectés (${padButtonCount})`,
+                        )}
                       </span>
                       <span className="text-slate-400">
                         {gamepadConnected
                           ? pressedPhysicalButtons.length > 0
-                            ? `Pressed: ${pressedPhysicalButtons
+                            ? `${tr('Pressed:', 'Appuyé :')} ${pressedPhysicalButtons
                                 .map((idx) => getPhysicalButtonLabel(idx, detectedProfile))
                                 .join(', ')}`
-                            : 'Press any button to inspect physical input'
-                          : 'Connect controller to test live physical inputs'}
+                            : tr(
+                                'Press any button to inspect physical input',
+                                'Appuyez sur un bouton pour tester l’entrée physique',
+                              )
+                          : tr(
+                              'Connect controller to test live physical inputs',
+                              'Connectez une manette pour tester les entrées physiques',
+                            )}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
@@ -1532,14 +1689,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     >
                       <div className="space-y-0.5">
                         <p className="text-xs font-semibold text-white">
-                          Waiting for controller input for{' '}
+                          {tr('Waiting for controller input for ', 'En attente d’une touche pour ')}
                           <span className="text-sky-200">
-                            {getControllerActionMeta(captureActionId).label}
+                            {getLocalizedControllerActionMeta(captureActionId, language).label}
                           </span>
                           ...
                         </p>
                         <p className="text-[11px] text-sky-100/80">
-                          Press the desired physical button on your controller now (or Esc to cancel).
+                          {tr(
+                            'Press the desired physical button on your controller now (or Esc to cancel).',
+                            'Appuyez maintenant sur le bouton souhaité de la manette (ou Échap pour annuler).',
+                          )}
                         </p>
                       </div>
                       <button
@@ -1551,16 +1711,21 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         }}
                         className="h-8 px-3 rounded-lg bg-black/40 hover:bg-black/60 border border-white/15 text-xs font-medium text-white transition-colors"
                       >
-                        Cancel
+                        {t('Cancel')}
                       </button>
                     </div>
                   )}
 
-                  {captureConflict && captureConflict.conflict.conflictingAction && (
+                  {captureConflict && captureConflict.conflict.conflictingAction && (() => {
+                    const localizedConflict = getLocalizedControllerActionMeta(
+                      captureConflict.conflict.conflictingAction.id,
+                      language,
+                    );
+                    return (
                     <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-400/45 space-y-3">
                       <div className="space-y-1">
                         <p className="text-xs font-semibold text-amber-100">
-                          Button Conflict Detected
+                          {tr('Button Conflict Detected', 'Conflit de bouton détecté')}
                         </p>
                         <p className="text-xs text-amber-100/85 leading-relaxed">
                           <span className="font-semibold text-white">
@@ -1569,15 +1734,18 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                               detectedProfile,
                             )}
                           </span>{' '}
-                          is already assigned to{' '}
+                          {tr('is already assigned to ', 'est déjà attribué à ')}
                           <span className="font-semibold text-white">
-                            {captureConflict.conflict.conflictingAction.label}
+                            {localizedConflict.label}
                           </span>
                           .
                         </p>
                         {!captureConflict.conflict.canReplaceWithoutSwap && (
                           <p className="text-[11px] text-amber-200/80">
-                            Because {captureConflict.conflict.conflictingAction.label} is an essential navigation or control action, it cannot be left unassigned. Use Swap Bindings to keep both accessible.
+                            {tr(
+                              `Because ${localizedConflict.label} is an essential navigation or control action, it cannot be left unassigned. Use Swap Bindings to keep both accessible.`,
+                              `Comme ${localizedConflict.label} est une action essentielle, il ne peut pas rester sans touche. Utilisez Échanger les touches.`,
+                            )}
                           </p>
                         )}
                       </div>
@@ -1589,7 +1757,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           onClick={() => resolveMappingConflict('swap')}
                           className="h-8 px-3.5 rounded-lg bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors"
                         >
-                          Swap Bindings
+                          {t('Swap Bindings')}
                         </button>
                         {captureConflict.conflict.canReplaceWithoutSwap && (
                           <button
@@ -1599,7 +1767,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                             onClick={() => resolveMappingConflict('replace')}
                             className="h-8 px-3.5 rounded-lg bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/40 text-xs font-medium text-amber-100 transition-colors"
                           >
-                            Replace &amp; Clear Other
+                            {t('Replace & Clear Other')}
                           </button>
                         )}
                         <button
@@ -1609,11 +1777,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           onClick={() => resolveMappingConflict('cancel')}
                           className="h-8 px-3 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
                         >
-                          Cancel
+                          {t('Cancel')}
                         </button>
                       </div>
                     </div>
-                  )}
+                    );
+                  })()}
 
                   {mappingError && (
                     <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-between gap-2 text-xs text-rose-200">
@@ -1623,7 +1792,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         onClick={clearMappingNotice}
                         className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[11px] text-white"
                       >
-                        Dismiss
+                        {t('Dismiss')}
                       </button>
                     </div>
                   )}
@@ -1639,13 +1808,23 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           detectedProfile.id,
                           detectedProfile.isStandardMapping,
                         );
+                        const groupLabel =
+                          groupName === 'Navigation'
+                            ? tr('Navigation', 'Navigation')
+                            : groupName === 'Core Actions'
+                              ? tr('Core Actions', 'Actions principales')
+                              : tr('Launcher Shortcuts', 'Raccourcis du lanceur');
                         return (
                           <div key={groupName} className="space-y-2">
                             <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                              {groupName}
+                              {groupLabel}
                             </p>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                               {groupActions.map((action) => {
+                                const localizedAction = getLocalizedControllerActionMeta(
+                                  action.id,
+                                  language,
+                                );
                                 const boundIndex = effectiveBindings[action.id];
                                 const isListening = captureActionId === action.id;
                                 const isCustomized = boundIndex !== defaults[action.id];
@@ -1660,22 +1839,22 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                                   >
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-1.5">
-                                        <p className="text-xs font-medium text-white truncate">
-                                          {action.label}
+                                        <p className="text-xs font-medium text-white leading-snug">
+                                          {localizedAction.label}
                                         </p>
                                         {action.essential && (
                                           <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-semibold uppercase tracking-wide text-slate-300 shrink-0">
-                                            Required
+                                            {t('Required')}
                                           </span>
                                         )}
                                       </div>
-                                      <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                                        {action.description}
+                                      <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                                        {localizedAction.description}
                                       </p>
                                     </div>
                                     <div className="flex items-center gap-2 shrink-0">
                                       <span
-                                        className={`px-2 py-1 rounded-lg border text-[11px] font-mono ${
+                                        className={`px-2 py-1 rounded-lg border text-[11px] font-mono whitespace-nowrap ${
                                           boundIndex === null
                                             ? 'bg-white/5 border-white/10 text-slate-500'
                                             : isCustomized
@@ -1698,13 +1877,13 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                                             startButtonCapture(action.id);
                                           }
                                         }}
-                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                                        className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium whitespace-nowrap transition-colors ${
                                           isListening
                                             ? 'bg-sky-500/30 border-sky-300 text-white'
                                             : 'bg-white/10 hover:bg-white/15 border-white/15 text-white'
                                         }`}
                                       >
-                                        {isListening ? 'Listening...' : 'Remap'}
+                                        {isListening ? t('Listening...') : t('Remap')}
                                       </button>
                                     </div>
                                   </div>
@@ -1718,6 +1897,38 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   </div>
                 </section>
               </div>
+            )}
+
+            {category === 'emulators' && (
+              <EmulatorPanel
+                statuses={emulatorStatuses}
+                progressById={emulatorProgress}
+                onInstallEmulator={async (id) => {
+                  await onInstallEmulator?.(id);
+                }}
+                onCancelInstall={async (id) => {
+                  await onCancelEmulatorInstall?.(id);
+                }}
+                onUninstallEmulator={async (id) => {
+                  await onUninstallEmulator?.(id);
+                }}
+                onOpenEmulatorApp={async (id) => {
+                  await onOpenEmulatorApp?.(id);
+                }}
+                onOpenEmulatorFolder={async (id, kind) => {
+                  await onOpenEmulatorFolder?.(id, kind);
+                }}
+                onPickCustomExe={async (id) => {
+                  await onPickCustomEmulatorExe?.(id);
+                }}
+                onAddConsoleGame={async (id, pickFolder) => {
+                  await onAddConsoleGame?.(id, pickFolder);
+                }}
+                onScanConsoleFolder={async (id) => {
+                  await onScanConsoleFolder?.(id);
+                }}
+                onAutoInstallAll={onAutoInstallAllEmulators}
+              />
             )}
 
             {category === 'account' && (
@@ -1736,10 +1947,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-white truncate">
-                        {profile ? `${profile.username} ${profile.tagCode}` : 'No Active Profile'}
+                        {profile
+                          ? `${profile.username} ${profile.tagCode}`
+                          : tr('No Active Profile', 'Aucun profil actif')}
                       </p>
                       <p className="text-xs text-slate-400 truncate">
-                        {profile?.email || 'Return to account switcher or manage session'}
+                        {profile?.email ||
+                          tr(
+                            'Return to account switcher or manage session',
+                            'Revenir au sélecteur de compte ou gérer la session',
+                          )}
                       </p>
                     </div>
                   </div>
@@ -1750,7 +1967,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     onClick={onSwitchAccount}
                     className="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
                   >
-                    Switch Aether Account
+                    {t('Switch Aether Account')}
                   </button>
                 </section>
 
@@ -1762,10 +1979,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold text-white">
-                        Encrypted API Vault &amp; Steam Sync
+                        {t('Encrypted API Vault & Steam Sync')}
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Encrypted on disk with Windows DPAPI safeStorage
+                        {t('Encrypted on disk with Windows DPAPI safeStorage')}
                       </p>
                     </div>
                     <span
@@ -1778,8 +1995,8 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <SteamIconSvg className="w-3.5 h-3.5" />
                       <span>
                         {steamSync?.linked
-                          ? `Steam Linked • ${steamSync.personaName}`
-                          : 'Steam Not Linked'}
+                          ? `${tr('Steam Linked', 'Steam lié')} • ${steamSync.personaName}`
+                          : tr('Steam Not Linked', 'Steam non lié')}
                       </span>
                     </span>
                   </div>
@@ -1799,10 +2016,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="p-4 rounded-2xl bg-sky-500/10 border border-sky-400/30 flex flex-wrap items-center justify-between gap-3">
                     <div className="space-y-0.5 min-w-0">
                       <p className="text-xs font-semibold text-white">
-                        1-Click Steam Account Link
+                        {t('1-Click Steam Account Link')}
                       </p>
                       <p className="text-[11px] text-slate-300">
-                        Auto-detects SteamID64 from Windows &amp; captures your Web API key
+                        {t('Auto-detects SteamID64 from Windows & captures your Web API key')}
                       </p>
                     </div>
                     <button
@@ -1816,7 +2033,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         if (!isElectronRuntime()) {
                           audioEngine.playError();
                           setSavedError(
-                            'Guided Steam sign-in runs inside the Windows 11 Electron app.',
+                            tr(
+                              'Guided Steam sign-in runs inside the Windows 11 Electron app.',
+                              'La connexion Steam guidée fonctionne dans l’application Windows 11.',
+                            ),
                           );
                           return;
                         }
@@ -1838,21 +2058,34 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           if (res?.connected) {
                             audioEngine.playConfirm();
                             setSavedNotice(
-                              `Steam Connected! Encrypted API Key${
-                                res.steamId64 ? ` & SteamID64 (${res.steamId64})` : ''
-                              } saved and synced.`,
+                              tr(
+                                `Steam Connected! Encrypted API Key${
+                                  res.steamId64 ? ` & SteamID64 (${res.steamId64})` : ''
+                                } saved and synced.`,
+                                `Steam connecté ! Clé API chiffrée${
+                                  res.steamId64 ? ` et SteamID64 (${res.steamId64})` : ''
+                                } enregistrés et synchronisés.`,
+                              ),
                             );
                           } else if (res?.cancelled) {
                             setSavedNotice(
                               res.steamId64
-                                ? `Detected SteamID64 (${res.steamId64}). Sign-in window closed before key capture.`
-                                : 'Steam sign-in window closed before capturing key.',
+                                ? tr(
+                                    `Detected SteamID64 (${res.steamId64}). Sign-in window closed before key capture.`,
+                                    `SteamID64 détecté (${res.steamId64}). Fenêtre fermée avant récupération de la clé.`,
+                                  )
+                                : tr(
+                                    'Steam sign-in window closed before capturing key.',
+                                    'Fenêtre de connexion Steam fermée avant récupération de la clé.',
+                                  ),
                             );
                           }
                         } catch (err) {
                           audioEngine.playError();
                           setSavedError(
-                            err instanceof Error ? err.message : 'Unable to connect Steam.',
+                            err instanceof Error
+                              ? err.message
+                              : tr('Unable to connect Steam.', 'Impossible de connecter Steam.'),
                           );
                         }
                       }}
@@ -1861,10 +2094,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       <SteamIconSvg className="w-4 h-4" />
                       <span>
                         {connectingSteam
-                          ? 'Waiting for Steam...'
+                          ? t('Waiting for Steam...')
                           : steamSync?.linked
-                            ? 'Reconnect Steam'
-                            : 'Connect Steam Account'}
+                            ? t('Reconnect Steam')
+                            : t('Connect Steam Account')}
                       </span>
                     </button>
                   </div>
@@ -1872,14 +2105,20 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="space-y-3">
                     <div className="space-y-1.5">
                       <label htmlFor="sgdb-key" className="block text-xs text-slate-300">
-                        SteamGridDB API Key (Vertical 600×900 &amp; Hero Art)
+                        {tr(
+                          'SteamGridDB API Key (Vertical 600×900 & Hero Art)',
+                          'Clé API SteamGridDB (jaquettes 600×900 et fonds)',
+                        )}
                       </label>
                       <input
                         id="sgdb-key"
                         type="password"
                         value={steamGridKey}
                         onChange={(e) => setSteamGridKey(e.target.value)}
-                        placeholder="Enter SteamGridDB Bearer API Key..."
+                        placeholder={tr(
+                          'Enter SteamGridDB Bearer API Key...',
+                          'Entrez la clé API Bearer SteamGridDB...',
+                        )}
                         className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
                       />
                     </div>
@@ -1887,21 +2126,24 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1.5">
                         <label htmlFor="steam-web-key" className="block text-xs text-slate-300">
-                          Steam Web API Key
+                          {t('Steam Web API Key')}
                         </label>
                         <input
                           id="steam-web-key"
                           type="password"
                           value={steamWebKey}
                           onChange={(e) => setSteamWebKey(e.target.value)}
-                          placeholder="Enter Steam Web API Key..."
+                          placeholder={tr(
+                            'Enter Steam Web API Key...',
+                            'Entrez la clé API Web Steam...',
+                          )}
                           className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
                         />
                       </div>
 
                       <div className="space-y-1.5">
                         <label htmlFor="steam-id64" className="block text-xs text-slate-300">
-                          Default SteamID64 (17 digits)
+                          {t('Default SteamID64 (17 digits)')}
                         </label>
                         <input
                           id="steam-id64"
@@ -1917,27 +2159,27 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1.5">
                         <label htmlFor="giphy-key" className="block text-xs text-slate-300">
-                          GIPHY API Key (Optional Override)
+                          {tr('GIPHY API Key (Optional Override)', 'Clé API GIPHY (facultative)')}
                         </label>
                         <input
                           id="giphy-key"
                           type="password"
                           value={giphyKey}
                           onChange={(e) => setGiphyKey(e.target.value)}
-                          placeholder="Built-in search if empty..."
+                          placeholder={tr('Built-in search if empty...', 'Recherche intégrée si vide...')}
                           className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
                         />
                       </div>
                       <div className="space-y-1.5">
                         <label htmlFor="tenor-key" className="block text-xs text-slate-300">
-                          Tenor v2 API Key (Optional Override)
+                          {tr('Tenor v2 API Key (Optional Override)', 'Clé API Tenor v2 (facultative)')}
                         </label>
                         <input
                           id="tenor-key"
                           type="password"
                           value={tenorKey}
                           onChange={(e) => setTenorKey(e.target.value)}
-                          placeholder="Built-in search if empty..."
+                          placeholder={tr('Built-in search if empty...', 'Recherche intégrée si vide...')}
                           className="w-full h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
                         />
                       </div>
@@ -1952,7 +2194,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       className="h-9 px-5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-xs font-semibold text-[#06080D] inline-flex items-center gap-2 transition-colors"
                     >
                       {savingKeys && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                      <span>{savingKeys ? 'Saving Keys...' : 'Save Encrypted Keys'}</span>
+                      <span>{savingKeys ? t('Saving Keys...') : t('Save Encrypted Keys')}</span>
                     </button>
 
                     {onSyncSteamProfile && (
@@ -1983,13 +2225,18 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                             if (res?.linked) {
                               audioEngine.playConfirm();
                               setSavedNotice(
-                                `Synced Steam: ${res.personaName} · ${res.ownedGames.length} games, ${res.trophyTotals.unlockedCount} achievements.`,
+                                tr(
+                                  `Synced Steam: ${res.personaName} · ${res.ownedGames.length} games, ${res.trophyTotals.unlockedCount} achievements.`,
+                                  `Steam synchronisé : ${res.personaName} · ${res.ownedGames.length} jeux, ${res.trophyTotals.unlockedCount} succès.`,
+                                ),
                               );
                             }
                           } catch (err) {
                             audioEngine.playError();
                             setSavedError(
-                              err instanceof Error ? err.message : 'Steam sync failed.',
+                              err instanceof Error
+                                ? err.message
+                                : tr('Steam sync failed.', 'Échec de la synchronisation Steam.'),
                             );
                           }
                         }}
@@ -1999,7 +2246,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           className={`w-3.5 h-3.5 ${syncingSteam ? 'animate-spin' : ''}`}
                         />
                         <span>
-                          {syncingSteam ? 'Syncing Steam...' : 'Sync Steam Trophies & Games'}
+                          {syncingSteam ? t('Syncing Steam...') : t('Sync Steam Trophies & Games')}
                         </span>
                       </button>
                     )}
@@ -2011,10 +2258,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold text-white">
-                        Discord Rich Presence
+                        {t('Discord Rich Presence')}
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Broadcast the game you are playing and elapsed session time to your Discord profile
+                        {t('Broadcast the game you are playing and elapsed session time to your Discord profile')}
                       </p>
                     </div>
                     <span
@@ -2027,14 +2274,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       }`}
                     >
                       {isElectronRuntime()
-                        ? discordStatus?.statusText || 'Checking Discord client...'
-                        : 'Windows Desktop App Only'}
+                        ? discordStatus?.statusText || tr('Checking Discord client...', 'Vérification du client Discord...')
+                        : tr('Windows Desktop App Only', 'Application bureau Windows uniquement')}
                     </span>
                   </div>
 
                   <ToggleSwitch
-                    label="Enable Discord Rich Presence"
-                    description="Connects directly to your running Discord desktop app over local IPC"
+                    label={t('Enable Discord Rich Presence')}
+                    description={t('Connects directly to your running Discord desktop app over local IPC')}
                     checked={settings.discordRpcEnabled !== false}
                     onToggle={(val) => {
                       setDiscordSaveNote(null);
@@ -2044,15 +2291,15 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <ToggleSwitch
-                      label="Share Library Browsing"
-                      description="Show when browsing titles in AetherPlay"
+                      label={t('Share Library Browsing')}
+                      description={t('Show when browsing titles in AetherPlay')}
                       checked={settings.discordRpcShowBrowsing !== false}
                       disabled={settings.discordRpcEnabled === false}
                       onToggle={(val) => onUpdateSettings({ discordRpcShowBrowsing: val })}
                     />
                     <ToggleSwitch
-                      label="Show Elapsed Timer"
-                      description="Display active session timer on Discord"
+                      label={t('Show Elapsed Timer')}
+                      description={t('Display active session timer on Discord')}
                       checked={settings.discordRpcShowElapsed !== false}
                       disabled={settings.discordRpcEnabled === false}
                       onToggle={(val) => onUpdateSettings({ discordRpcShowElapsed: val })}
@@ -2062,7 +2309,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <label htmlFor="discord-client-id" className="block text-xs text-slate-300">
-                        Discord Application Client ID (Snowflake)
+                        {tr('Discord Application Client ID (Snowflake)', 'ID d’application Discord (Snowflake)')}
                       </label>
                       {isElectronRuntime() ? (
                         <button
@@ -2074,7 +2321,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           }
                           className="text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
                         >
-                          Open Discord Developer Portal
+                          {t('Open Discord Developer Portal')}
                         </button>
                       ) : (
                         <a
@@ -2083,7 +2330,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           rel="noopener noreferrer"
                           className="text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-2"
                         >
-                          Open Discord Developer Portal
+                          {t('Open Discord Developer Portal')}
                         </a>
                       )}
                     </div>
@@ -2093,7 +2340,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         type="text"
                         value={discordClientIdInput}
                         onChange={(e) => setDiscordClientIdInput(e.target.value)}
-                        placeholder="e.g. 1234567890123456789 (17–22 digits)"
+                        placeholder={tr(
+                          'e.g. 1234567890123456789 (17–22 digits)',
+                          'ex. 1234567890123456789 (17 à 22 chiffres)',
+                        )}
                         className="flex-1 min-w-[220px] h-10 bg-[#06080D] border border-white/15 rounded-xl px-3.5 text-xs font-mono text-white"
                       />
                       <button
@@ -2104,7 +2354,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           if (trimmed && !/^\d{17,22}$/.test(trimmed)) {
                             audioEngine.playError();
                             setDiscordSaveNote(
-                              'Discord Application ID must be 17 to 22 digits (numbers only).',
+                              tr(
+                                'Discord Application ID must be 17 to 22 digits (numbers only).',
+                                'L’ID d’application Discord doit comporter 17 à 22 chiffres.',
+                              ),
                             );
                             return;
                           }
@@ -2112,17 +2365,23 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           onUpdateSettings({ discordClientId: trimmed });
                           setDiscordSaveNote(
                             trimmed
-                              ? 'Discord Application ID saved and connecting.'
-                              : 'Discord Application ID cleared.',
+                              ? tr(
+                                  'Discord Application ID saved and connecting.',
+                                  'ID d’application Discord enregistré, connexion en cours.',
+                                )
+                              : tr('Discord Application ID cleared.', 'ID d’application Discord effacé.'),
                           );
                         }}
                         className="h-10 px-4 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] transition-colors shrink-0"
                       >
-                        Save ID
+                        {t('Save ID')}
                       </button>
                     </div>
                     <p className="text-[11px] text-slate-400">
-                      Create an app named &ldquo;AetherPlay&rdquo; in the Discord Developer Portal and copy its Application ID here.
+                      {tr(
+                        'Create an app named "AetherPlay" in the Discord Developer Portal and copy its Application ID here.',
+                        'Créez une application nommée « AetherPlay » sur le portail développeur Discord et collez son ID ici.',
+                      )}
                     </p>
                   </div>
 
@@ -2135,7 +2394,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   {/* Discord Profile Activity Preview */}
                   <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
                     <p className="text-[11px] font-semibold text-slate-300">
-                      Discord Activity Preview
+                      {t('Discord Activity Preview')}
                     </p>
                     <div className="flex items-center gap-3">
                       <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-sky-500/30 to-indigo-600/30 border border-sky-400/35 flex items-center justify-center shrink-0">
@@ -2148,15 +2407,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         <p className="text-xs text-slate-300 truncate">
                           {discordStatus?.currentDetails ||
                             (settings.discordRpcEnabled === false
-                              ? 'Rich Presence Disabled'
+                              ? tr('Rich Presence Disabled', 'Rich Presence désactivé')
                               : settings.discordRpcShowBrowsing !== false
-                                ? 'Browsing Library · AetherPlay'
-                                : 'Playing Active Game')}
+                                ? tr('Browsing Library · AetherPlay', 'Parcourt la bibliothèque · AetherPlay')
+                                : tr('Playing Active Game', 'Joue au jeu actif'))}
                         </p>
                         <p className="text-[11px] text-slate-400 truncate tabular-nums">
                           {discordStatus?.currentState ||
-                            `${profile?.username || 'Player'} · AetherPlay Console`}
-                          {settings.discordRpcShowElapsed !== false ? ' · 00:01 elapsed' : ''}
+                            `${profile?.username || tr('Player', 'Joueur')} · ${tr('AetherPlay Console', 'Console AetherPlay')}`}
+                          {settings.discordRpcShowElapsed !== false
+                            ? tr(' · 00:01 elapsed', ' · 00:01 écoulé')
+                            : ''}
                         </p>
                       </div>
                     </div>
@@ -2165,12 +2426,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                 <section className="p-5 rounded-2xl bg-rose-500/10 border border-rose-400/30 space-y-3">
                   <h3 className="text-sm font-semibold text-rose-200">
-                    Delete Aether Account &amp; Local Vault
+                    {t('Delete Aether Account & Local Vault')}
                   </h3>
                   <p className="text-xs text-rose-100/80 leading-relaxed">
-                    Permanently deletes your Aether Account, profile, trophies, friends,
-                    and all chat messages from cloud and local{' '}
-                    <code className="font-mono">%APPDATA%</code> storage.
+                    {tr(
+                      'Permanently deletes your Aether Account, profile, trophies, friends, and all chat messages from cloud and local ',
+                      'Supprime définitivement votre compte Aether, votre profil, vos trophées, vos amis et tous vos messages du cloud et du dossier local ',
+                    )}
+                    <code className="font-mono">%APPDATA%</code>.
                   </p>
 
                   <button
@@ -2185,7 +2448,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-rose-600/80 hover:bg-rose-500 border border-rose-400/45 text-xs font-semibold text-white transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Aether Account</span>
+                    <span>{t('Delete Aether Account')}</span>
                   </button>
                 </section>
               </div>
@@ -2197,10 +2460,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-semibold text-white">
-                        AetherPlay System Software
+                        {t('AetherPlay System Software')}
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
-                        Installed Version:{' '}
+                        {tr('Installed Version:', 'Version installée :')}{' '}
                         <span className="font-mono text-white font-semibold">
                           {formatDisplayVersion(updaterState?.currentVersion || APP_VERSION)}
                         </span>
@@ -2215,7 +2478,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/35 space-y-2">
                       <div className="flex items-center justify-between text-xs text-sky-100 font-medium">
                         <span>
-                          Downloading System Update{' '}
+                          {tr('Downloading System Update ', 'Téléchargement de la mise à jour ')}
                           {updaterState.latestVersion
                             ? formatDisplayVersion(updaterState.latestVersion)
                             : ''}
@@ -2236,16 +2499,22 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex flex-wrap items-center justify-between gap-3">
                       <div className="text-xs text-emerald-100">
                         <p className="font-semibold">
-                          System Update{' '}
+                          {tr('System Update ', 'Mise à jour système ')}
                           {updaterState.latestVersion
                             ? `${formatDisplayVersion(updaterState.latestVersion)} `
                             : ''}
-                          Ready
+                          {tr('Ready', 'prête')}
                         </p>
                         <p className="text-emerald-200/80 mt-0.5">
                           {updaterState.restartCountdown !== null
-                            ? `Restarting silently and relaunching in ${updaterState.restartCountdown}s...`
-                            : 'Click Restart Now to apply update silently.'}
+                            ? tr(
+                                `Restarting silently and relaunching in ${updaterState.restartCountdown}s...`,
+                                `Redémarrage silencieux et relance dans ${updaterState.restartCountdown} s...`,
+                              )
+                            : tr(
+                                'Click Restart Now to apply update silently.',
+                                'Cliquez sur Redémarrer maintenant pour appliquer la mise à jour.',
+                              )}
                         </p>
                       </div>
                       <button
@@ -2256,7 +2525,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                         className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-xs font-semibold text-[#06080D]"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Restart Now</span>
+                        <span>{t('Restart Now')}</span>
                       </button>
                     </div>
                   )}
@@ -2265,11 +2534,17 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     <div className="p-3.5 rounded-xl bg-sky-500/15 border border-sky-400/40 flex flex-wrap items-center justify-between gap-3">
                       <div className="text-xs text-sky-100">
                         <p className="font-semibold">
-                          Update {formatDisplayVersion(updaterState.latestVersion || APP_VERSION)} Available
+                          {tr(
+                            `Update ${formatDisplayVersion(updaterState.latestVersion || APP_VERSION)} Available`,
+                            `Mise à jour ${formatDisplayVersion(updaterState.latestVersion || APP_VERSION)} disponible`,
+                          )}
                         </p>
                         <p className="text-sky-200/80 mt-0.5">
                           {updaterState.message ||
-                            'A newer AetherPlay release is available on GitHub Releases.'}
+                            tr(
+                              'A newer AetherPlay release is available on GitHub Releases.',
+                              'Une version plus récente d’AetherPlay est disponible sur GitHub Releases.',
+                            )}
                         </p>
                       </div>
                       {isElectronRuntime() && window.electronAPI?.openExternal ? (
@@ -2285,7 +2560,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-xs font-semibold text-[#06080D]"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Open Release</span>
+                          <span>{t('Open Release')}</span>
                         </button>
                       ) : (
                         <a
@@ -2297,7 +2572,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                           className="h-9 inline-flex items-center gap-1.5 px-4 rounded-xl bg-sky-400 hover:bg-sky-300 text-xs font-semibold text-[#06080D]"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Open Release</span>
+                          <span>{t('Open Release')}</span>
                         </a>
                       )}
                     </div>
@@ -2322,7 +2597,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <p className="text-xs text-slate-400 max-w-md leading-relaxed">
-                      Updates install silently without setup wizards and relaunch AetherPlay automatically when ready.
+                      {tr(
+                        'Updates install silently without setup wizards and relaunch AetherPlay automatically when ready.',
+                        'Les mises à jour s’installent silencieusement sans assistant et relancent AetherPlay automatiquement.',
+                      )}
                     </p>
                     <button
                       type="button"
@@ -2342,19 +2620,25 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                       />
                       <span>
                         {updaterState?.status === 'checking'
-                          ? 'Checking GitHub...'
-                          : 'Check for System Update'}
+                          ? t('Checking GitHub...')
+                          : t('Check for System Update')}
                       </span>
                     </button>
                   </div>
                 </section>
 
                 <ToggleSwitch
-                  label="Launch AetherPlay at PC Startup"
+                  label={t('Launch AetherPlay at PC Startup')}
                   description={
                     autoStartSupported || !isElectronRuntime()
-                      ? 'Automatically start AetherPlay in console mode when Windows boots.'
-                      : 'Packaged Windows build registers startup automatically; preference is saved for release builds.'
+                      ? tr(
+                          'Automatically start AetherPlay in console mode when Windows boots.',
+                          'Démarrer automatiquement AetherPlay en mode console au lancement de Windows.',
+                        )
+                      : tr(
+                          'Packaged Windows build registers startup automatically; preference is saved for release builds.',
+                          'La version packagée Windows enregistre le démarrage automatique ; la préférence est conservée.',
+                        )
                   }
                   disabled={autoStartBusy}
                   checked={autoStartEnabledState}
@@ -2373,9 +2657,12 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
 
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-wrap items-center justify-between gap-3">
                   <div className="max-w-md space-y-1">
-                    <p className="text-sm font-semibold text-white">Power &amp; Exit</p>
+                    <p className="text-sm font-semibold text-white">{t('Power & Exit')}</p>
                     <p className="text-xs text-slate-400 leading-relaxed">
-                      Cleanly disconnect Aether presence, leave active voice rooms, and close AetherPlay to Windows.
+                      {tr(
+                        'Cleanly disconnect Aether presence, leave active voice rooms, and close AetherPlay to Windows.',
+                        'Déconnecte proprement votre statut Aether, quitte les salons vocaux et ferme AetherPlay.',
+                      )}
                     </p>
                   </div>
                   <button
@@ -2389,7 +2676,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     className="h-9 inline-flex items-center gap-2 px-4 rounded-xl bg-rose-600/80 hover:bg-rose-500 border border-rose-400/45 text-xs font-semibold text-white transition-colors"
                   >
                     <Power className="w-3.5 h-3.5" />
-                    <span>Close AetherPlay</span>
+                    <span>{t('Close AetherPlay')}</span>
                   </button>
                 </section>
               </div>
@@ -2415,16 +2702,22 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     </span>
                   </div>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    High-FPS desktop game launcher featuring a controller-driven 3D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat &amp; WebRTC voice rooms with multi-resolution screen sharing.
+                    {tr(
+                      'High-FPS desktop game launcher featuring a controller-driven 3D showcase, dynamic theme art, encrypted local API storage, Steam library syncing, and real-time social chat & WebRTC voice rooms with multi-resolution screen sharing.',
+                      'Lanceur de jeux PC fluide piloté à la manette avec vitrine 3D, thèmes dynamiques, coffre API local chiffré, synchronisation Steam, messagerie temps réel et salons vocaux WebRTC avec partage d’écran multi-résolution.',
+                    )}
                   </p>
                 </section>
 
                 <section className="p-5 rounded-2xl bg-white/[0.03] border border-white/15 space-y-2">
                   <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-                    Independence &amp; Trademark Notice
+                    {t('Independence & Trademark Notice')}
                   </h4>
                   <p className="text-xs text-slate-200 leading-relaxed">
-                    AetherPlay is an independent PC game launcher and is not affiliated with or endorsed by any console manufacturer or storefront.
+                    {tr(
+                      'AetherPlay is an independent PC game launcher and is not affiliated with or endorsed by any console manufacturer or storefront.',
+                      'AetherPlay est un lanceur de jeux PC indépendant, sans affiliation ni approbation de la part de fabricants de consoles ou de boutiques tierces.',
+                    )}
                   </p>
                 </section>
               </div>
@@ -2438,15 +2731,15 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
           <div className="flex items-center gap-4">
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
-              <span>Toggle / Edit</span>
+              <span>{t('Toggle / Edit')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="dpad" layout={layout} />
-              <span>Navigate &amp; Sliders</span>
+              <span>{t('Navigate & Sliders')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="back" layout={layout} />
-              <span>Close</span>
+              <span>{t('Close')}</span>
             </span>
           </div>
           <button
@@ -2454,7 +2747,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
             onClick={onClose}
             className="h-8 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-medium text-white transition-colors"
           >
-            Done
+            {t('Done')}
           </button>
         </div>
       </div>
@@ -2480,14 +2773,16 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                   id="delete-account-dialog-title"
                   className="font-display text-lg font-semibold text-white"
                 >
-                  Delete Aether Account?
+                  {tr('Delete Aether Account?', 'Supprimer le compte Aether ?')}
                 </h3>
                 <p
                   id="delete-account-dialog-desc"
                   className="text-xs text-slate-300 leading-relaxed"
                 >
-                  This will permanently delete your Aether Account, profile, trophies,
-                  friends, and all chat messages. This cannot be undone.
+                  {tr(
+                    'This will permanently delete your Aether Account, profile, trophies, friends, and all chat messages. This cannot be undone.',
+                    'Cette action supprimera définitivement votre compte Aether, votre profil, vos trophées, vos amis et tous vos messages. Cette opération est irréversible.',
+                  )}
                 </p>
               </div>
             </div>
@@ -2512,7 +2807,7 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                 }}
                 className="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 text-xs font-medium text-white transition-colors"
               >
-                Cancel
+                {t('Cancel')}
               </button>
 
               <button
@@ -2529,7 +2824,10 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
                     setDeleteError(
                       err instanceof Error
                         ? err.message
-                        : 'Unable to delete account right now. Please try again.',
+                        : tr(
+                            'Unable to delete account right now. Please try again.',
+                            'Impossible de supprimer le compte pour le moment. Veuillez réessayer.',
+                          ),
                     );
                     setDeletingAccount(false);
                   }
@@ -2538,7 +2836,9 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>
-                  {deletingAccount ? 'Deleting Account...' : 'Confirm Permanent Deletion'}
+                  {deletingAccount
+                    ? tr('Deleting Account...', 'Suppression du compte...')
+                    : tr('Confirm Permanent Deletion', 'Confirmer la suppression définitive')}
                 </span>
               </button>
             </div>

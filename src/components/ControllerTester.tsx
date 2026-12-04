@@ -8,6 +8,7 @@ import {
   Vibrate,
 } from 'lucide-react';
 import { useController } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { audioEngine } from '../utils/audioEngine';
 import {
   decodeRawHatDirection,
@@ -171,6 +172,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
   layout,
   onToggleLayout,
 }) => {
+  const { tr } = useLanguage();
   const {
     gamepadConnected,
     effectiveBindings,
@@ -396,12 +398,22 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
     const res = await pulseTestDetailed();
     if (res.fired) {
       audioEngine.playConfirm();
-      setRumbleNote(`Vibration pulse sent via ${res.transport}`);
+      setRumbleNote(
+        tr(
+          `Vibration pulse sent via ${res.transport}`,
+          `Impulsion de vibration envoyée via ${res.transport}`,
+        ),
+      );
     } else {
       audioEngine.playError();
-      setRumbleNote('No rumble motor responded — press a button or check Settings vibration.');
+      setRumbleNote(
+        tr(
+          'No rumble motor responded — press a button or check Settings vibration.',
+          'Aucun moteur de vibration n’a répondu — appuyez sur un bouton ou vérifiez les vibrations dans Paramètres.',
+        ),
+      );
     }
-  }, [pulseTestDetailed]);
+  }, [pulseTestDetailed, tr]);
 
   const faceLabels =
     layout === 'symbols'
@@ -485,18 +497,22 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-semibold text-white truncate">
-                {snapshot ? activeProfile.label : 'Waiting for Controller'}
+                {snapshot ? activeProfile.label : tr('Waiting for Controller', 'En attente d’une manette')}
               </span>
               {snapshot && (
                 <span className="text-slate-400 font-mono tabular-nums">
-                  · {snapshot.buttons.length} buttons · {snapshot.axes.length} axes
+                  · {snapshot.buttons.length} {tr('buttons', 'boutons')} · {snapshot.axes.length}{' '}
+                  {tr('axes', 'axes')}
                 </span>
               )}
             </div>
             <p className="text-[11px] text-slate-400 truncate mt-0.5 font-mono">
               {snapshot
                 ? snapshot.id
-                : 'Connect via USB-C or Bluetooth and press any button'}
+                : tr(
+                    'Connect via USB-C or Bluetooth and press any button',
+                    'Branchez en USB-C ou Bluetooth et appuyez sur un bouton',
+                  )}
             </p>
           </div>
         </div>
@@ -506,12 +522,12 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             <select
               value={snapshot?.index ?? ''}
               onChange={(e) => setSelectedPadIndex(Number(e.target.value))}
-              aria-label="Select controller slot"
+              aria-label={tr('Select controller slot', 'Sélectionner l’emplacement de la manette')}
               className="h-8 px-2.5 rounded-lg bg-white/[0.06] border border-white/15 text-[11px] text-white focus:outline-none"
             >
               {availablePads.map((p) => (
                 <option key={p.index} value={p.index} className="bg-[#0B0F18]">
-                  Slot {p.index + 1}: {p.label.slice(0, 26)}
+                  {tr('Slot', 'Port')} {p.index + 1}: {p.label.slice(0, 26)}
                 </option>
               ))}
             </select>
@@ -525,7 +541,9 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             }}
             className="h-8 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-[11px] font-medium text-white transition-colors whitespace-nowrap"
           >
-            {layout === 'symbols' ? 'Layout: PlayStation' : 'Layout: Xbox'}
+            {layout === 'symbols'
+              ? tr('Layout: PlayStation', 'Disposition : PlayStation')
+              : tr('Layout: Xbox', 'Disposition : Xbox')}
           </button>
 
           <button
@@ -535,7 +553,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] disabled:opacity-40 border border-white/15 text-[11px] font-medium text-white transition-colors whitespace-nowrap"
           >
             <Vibrate className="w-3.5 h-3.5 text-sky-300" />
-            <span>Test Rumble</span>
+            <span>{tr('Test Rumble', 'Tester vibration')}</span>
           </button>
 
           <button
@@ -544,7 +562,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             className="h-8 inline-flex items-center gap-1.5 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] border border-white/15 text-[11px] font-medium text-white transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset</span>
+            <span>{tr('Reset', 'Réinitialiser')}</span>
           </button>
         </div>
       </div>
@@ -565,15 +583,21 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
           )}
           <span className="truncate">
             {inputIsolated && snapshot
-              ? 'Safe Input Isolation ON — test any button freely without closing or switching menus.'
-              : 'Safe Input Isolation paused — normal launcher shortcuts are active.'}
+              ? tr(
+                  'Safe Input Isolation ON — test any button freely without closing or switching menus.',
+                  'Isolation sécurisée ACTIVÉE — testez chaque bouton librement sans fermer ni changer de menu.',
+                )
+              : tr(
+                  'Safe Input Isolation paused — normal launcher shortcuts are active.',
+                  'Isolation sécurisée en pause — les raccourcis habituels sont actifs.',
+                )}
           </span>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
           {holdExitProgress > 0 && (
             <span className="text-[11px] font-mono text-sky-200 tabular-nums">
-              Unlocking {holdExitProgress}%
+              {tr(`Unlocking ${holdExitProgress}%`, `Déverrouillage ${holdExitProgress}%`)}
             </span>
           )}
           <button
@@ -585,8 +609,8 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             className="px-2.5 py-1 rounded-lg bg-black/45 hover:bg-black/65 border border-white/15 text-[11px] font-medium text-white transition-colors whitespace-nowrap"
           >
             {inputIsolated
-              ? 'Pause Lock (or hold Select+Start)'
-              : 'Enable Safe Lock'}
+              ? tr('Pause Lock (or hold Select+Start)', 'Suspendre (ou maintenir Select+Start)')
+              : tr('Enable Safe Lock', 'Activer le verrouillage')}
           </button>
         </div>
       </div>
@@ -624,7 +648,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
                         : 'text-slate-300'
                   }`}
                 >
-                  {faceLabels.lt} Left Trigger
+                  {faceLabels.lt} {tr('Left Trigger', 'Gâchette gauche')}
                 </span>
                 <span className="font-mono text-slate-400">{ltPct}%</span>
               </div>
@@ -650,7 +674,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
                         : 'text-slate-300'
                   }`}
                 >
-                  {faceLabels.rt} Right Trigger
+                  {faceLabels.rt} {tr('Right Trigger', 'Gâchette droite')}
                 </span>
                 <span className="font-mono text-slate-400">{rtPct}%</span>
               </div>
@@ -671,7 +695,10 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
             viewBox="0 0 600 360"
             className="relative z-10 w-full max-w-[540px] mx-auto select-none"
             role="img"
-            aria-label="Precision controller telemetry diagram"
+            aria-label={tr(
+              'Precision controller telemetry diagram',
+              'Schéma télémétrique de la manette',
+            )}
           >
             <defs>
               <linearGradient id="aetherCtrlBody" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -1105,11 +1132,12 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
                 }`}
               />
               <span>
-                {verifiedCount} / {ALL_CONTROL_KEYS.length} controls verified
+                {verifiedCount} / {ALL_CONTROL_KEYS.length}{' '}
+                {tr('controls verified', 'commandes vérifiées')}
               </span>
             </span>
             <span className="tabular-nums">
-              Blue = Active Press · Emerald = Tested
+              {tr('Blue = Active Press · Emerald = Tested', 'Bleu = Appui actif · Émeraude = Testé')}
             </span>
           </div>
         </div>
@@ -1119,14 +1147,16 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
           <div className="grid grid-cols-2 gap-3">
             {[
               {
-                title: 'Left Stick',
+                key: 'left',
+                title: tr('Left Stick', 'Stick gauche'),
                 x: lx,
                 y: ly,
                 click: active.l3,
                 moved: testedControls.leftStickMove,
               },
               {
-                title: 'Right Stick',
+                key: 'right',
+                title: tr('Right Stick', 'Stick droit'),
                 x: rx,
                 y: ry,
                 click: active.r3,
@@ -1216,7 +1246,9 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
           {/* Structured Button Matrix */}
           <div className="flex-1 p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-white">Input Checklist</span>
+              <span className="font-semibold text-white">
+                {tr('Input Checklist', 'Liste de vérification')}
+              </span>
               <span className="font-mono text-slate-400 tabular-nums">
                 {verifiedCount}/{ALL_CONTROL_KEYS.length}
               </span>
@@ -1225,6 +1257,14 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
               {LOGICAL_CONTROL_LABELS.map((item) => {
                 const isPressed = active[item.key];
                 const isVerified = Boolean(testedControls[item.key]);
+                const symbolLabel =
+                  item.key === 'south'
+                    ? tr('✕ Cross', '✕ Croix')
+                    : item.key === 'east'
+                      ? tr('○ Circle', '○ Cercle')
+                      : item.key === 'west'
+                        ? tr('□ Square', '□ Carré')
+                        : item.symbols;
                 return (
                   <div
                     key={item.key}
@@ -1236,7 +1276,7 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
                           : 'bg-white/[0.025] border-white/10 text-slate-400'
                     }`}
                   >
-                    {layout === 'symbols' ? item.symbols : item.xbox}
+                    {layout === 'symbols' ? symbolLabel : item.xbox}
                   </div>
                 );
               })}
@@ -1249,9 +1289,12 @@ export const ControllerTester: React.FC<ControllerTesterProps> = ({
       {snapshot && (
         <div className="p-3.5 rounded-xl bg-[#070A12] border border-white/10 space-y-2">
           <div className="flex items-center justify-between text-[11px]">
-            <span className="font-semibold text-slate-200">Raw Hardware Channels</span>
+            <span className="font-semibold text-slate-200">
+              {tr('Raw Hardware Channels', 'Canaux matériels bruts')}
+            </span>
             <span className="font-mono text-slate-400 tabular-nums">
-              {snapshot.buttons.filter((b) => b.pressed).length} active now
+              {snapshot.buttons.filter((b) => b.pressed).length}{' '}
+              {tr('active now', 'actifs')}
             </span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-1.5">

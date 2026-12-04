@@ -26,6 +26,7 @@ import { LauncherStage } from './components/LauncherStage';
 import { NewsHubModal } from './components/NewsHubModal';
 import { NotificationHost } from './components/NotificationHost';
 import { OverlayWindow } from './components/OverlayWindow';
+import { DisplayNameText, NameplateBackdrop } from './components/ProfileCosmetics';
 import { ProfileEffectFrame } from './components/ProfileEffectFrame';
 import { ProfilePage } from './components/ProfilePage';
 import { SettingsSidebar, SettingsTab } from './components/SettingsSidebar';
@@ -39,9 +40,13 @@ import {
   useControllerScopeActions,
   useGlobalControllerShortcuts,
 } from './context/ControllerContext';
+import { useLanguage } from './context/LanguageContext';
 import { useLauncherInput } from './hooks/useLauncherInput';
 import {
   DEFAULT_LAUNCHER_SETTINGS,
+  EmulatorId,
+  EmulatorInstallProgress,
+  EmulatorStatusesMap,
   ExeGame,
   LauncherNotification,
   LauncherSettings,
@@ -62,6 +67,7 @@ import {
 import { audioEngine } from './utils/audioEngine';
 import {
   cleanExeDisplayName,
+  DEFAULT_EMULATOR_STATUSES,
   getEncryptedSecrets,
   isElectronRuntime,
   loadPersistedState,
@@ -88,6 +94,7 @@ import {
   updateAetherPresence,
   updateCloudProfile,
 } from './utils/supabaseClient';
+import { saveLocalProfileCosmeticsCache } from './utils/profileCosmetics';
 import { CONSOLE_THEMES } from './utils/themes';
 import { voiceEngine } from './utils/voiceEngine';
 
@@ -153,6 +160,12 @@ export default function App() {
   const [initialChatFriend, setInitialChatFriend] = useState<UserProfile | null>(null);
   const [incomingVoiceInvite, setIncomingVoiceInvite] =
     useState<VoiceCallInvite | null>(null);
+  const [emulatorStatuses, setEmulatorStatuses] = useState<EmulatorStatusesMap>(
+    DEFAULT_EMULATOR_STATUSES,
+  );
+  const [emulatorProgress, setEmulatorProgress] = useState<
+    Partial<Record<EmulatorId, EmulatorInstallProgress>>
+  >({});
 
   const exeFallbackInputRef = useRef<HTMLInputElement | null>(null);
   const friendsOpenRef = useRef(friendsOpen);
@@ -182,6 +195,7 @@ export default function App() {
     setStandbyMode,
     syncPersistedMappings,
   } = useController();
+  const { setLanguage, t, tr } = useLanguage();
 
   useEffect(() => {
     audioEngine.setStandaloneOverlayMode(isStandaloneOverlay);
@@ -214,7 +228,14 @@ export default function App() {
             Boolean(loaded.settings.hasGiphyKey) || Boolean(secrets.giphyApiKey?.trim()),
           hasTenorKey:
             Boolean(loaded.settings.hasTenorKey) || Boolean(secrets.tenorApiKey?.trim()),
+          language: loaded.settings.language,
         };
+        if (
+          loaded.settings.language === 'en' ||
+          loaded.settings.language === 'fr'
+        ) {
+          setLanguage(loaded.settings.language);
+        }
         setSettings(normalizedSettings);
         if (loaded.steamSync) {
           setSteamSync(loaded.steamSync);
@@ -628,11 +649,21 @@ export default function App() {
     void updateAetherPresence(
       gameRunning ? 'in-game' : 'online',
       gameRunning ? activeGameTitle : null,
+      {
+        profileEffect: activeProfile.profileEffect,
+        bannerPreset: activeProfile.bannerPreset,
+        displayNameFont: activeProfile.displayNameFont,
+        nameplate: activeProfile.nameplate,
+      },
     );
   }, [
     activeGameTitle,
+    activeProfile?.bannerPreset,
+    activeProfile?.displayNameFont,
     activeProfile?.id,
     activeProfile?.isCloudAccount,
+    activeProfile?.nameplate,
+    activeProfile?.profileEffect,
     booted,
     gameRunning,
     isStandaloneOverlay,
@@ -904,6 +935,7 @@ export default function App() {
     };
 
     const handleOnlineFriendSync = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void syncIncomingFriendRequests();
     };
 
@@ -921,9 +953,12 @@ export default function App() {
         'app-notif',
       );
       friendRequestPollTimer = window.setInterval(() => {
-        void syncIncomingFriendRequests();
+        if (!document.hidden) {
+          void syncIncomingFriendRequests();
+        }
       }, 15000);
       window.addEventListener('online', handleOnlineFriendSync);
+      document.addEventListener('visibilitychange', handleOnlineFriendSync);
     }
 
     return () => {
@@ -933,6 +968,7 @@ export default function App() {
         window.clearInterval(friendRequestPollTimer);
       }
       window.removeEventListener('online', handleOnlineFriendSync);
+      document.removeEventListener('visibilitychange', handleOnlineFriendSync);
       unsubProfiles();
       unsubVoiceRing();
       unsubFriendRequests();
@@ -1087,11 +1123,33 @@ export default function App() {
       setOverlayOpen((prev) => (open ? prev : false));
     });
 
+    if (api.getEmulatorStatuses) {
+      api
+        .getEmulatorStatuses()
+        .then((statuses) => setEmulatorStatuses(statuses))
+        .catch(() => undefined);
+    }
+    const unsubEmuStatus = api.onEmulatorStatusesChanged
+      ? api.onEmulatorStatusesChanged((statuses) => {
+          setEmulatorStatuses(statuses);
+        })
+      : undefined;
+    const unsubEmuProgress = api.onEmulatorProgress
+      ? api.onEmulatorProgress((progress) => {
+          setEmulatorProgress((prev) => ({
+            ...prev,
+            [progress.id]: progress,
+          }));
+        })
+      : undefined;
+
     return () => {
       unsubGame();
       unsubArtwork();
       unsubOverlay();
       unsubUpdater?.();
+      unsubEmuStatus?.();
+      unsubEmuProgress?.();
     };
   }, [isStandaloneOverlay]);
 
@@ -1104,6 +1162,9 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (partial: Partial<LauncherSettings>) => {
+      if (partial.language === 'en' || partial.language === 'fr') {
+        setLanguage(partial.language);
+      }
       setSettings((prev) => {
         const nextCustomAudio =
           partial.customAudioUrl !== undefined
@@ -1138,7 +1199,7 @@ export default function App() {
         return next;
       });
     },
-    [persistUpdate],
+    [persistUpdate, setLanguage],
   );
 
   const sortedGames = useMemo(() => {
@@ -1273,8 +1334,11 @@ export default function App() {
     if (scanningGamesRef.current) return;
     if (!window.electronAPI) {
       pushNotification(
-        'Desktop App Required',
-        'Automatic Steam & Epic scanning reads your Windows Registry and local manifests inside the Windows Electron app.',
+        tr('Desktop App Required', 'Application bureau requise'),
+        tr(
+          'Automatic Steam & Epic scanning reads your Windows Registry and local manifests inside the Windows Electron app.',
+          'L’analyse automatique Steam et Epic lit le registre Windows et les manifestes locaux dans l’application Electron Windows.',
+        ),
         'safety',
       );
       return;
@@ -1286,48 +1350,87 @@ export default function App() {
       const scanned = await window.electronAPI.scanInstalledGames();
       if (scanned.length === 0) {
         pushNotification(
-          'Scan Complete',
-          'No Steam or Epic Games installations were detected on this PC.',
+          tr('Scan Complete', 'Analyse terminée'),
+          tr(
+            'No Steam or Epic Games installations were detected on this PC.',
+            'Aucune installation Steam ou Epic Games n’a été détectée sur ce PC.',
+          ),
           'trophy',
         );
         return;
       }
 
       const newlyAdded: ExeGame[] = [];
+      let updatedExistingCount = 0;
       setGames((prev) => {
         const existingKeys = new Set(
           prev.flatMap((g) => [
             g.steamAppId ? `steam:${g.steamAppId}` : '',
             g.epicAppName ? `epic:${g.epicAppName}` : '',
             g.exePath ? `exe:${g.exePath.toLowerCase()}` : '',
+            g.directory ? `dir:${g.directory.toLowerCase()}` : '',
           ]),
         );
+
+        const bySteamId = new Map<string, ExeGame>();
+        const byEpicName = new Map<string, ExeGame>();
+        for (const candidate of scanned) {
+          if (candidate.steamAppId) bySteamId.set(candidate.steamAppId, candidate);
+          if (candidate.epicAppName) byEpicName.set(candidate.epicAppName, candidate);
+        }
+
+        const refreshedPrev = prev.map((existing) => {
+          const matched =
+            (existing.steamAppId ? bySteamId.get(existing.steamAppId) : undefined) ||
+            (existing.epicAppName ? byEpicName.get(existing.epicAppName) : undefined);
+          if (matched && !existing.exePath && matched.exePath) {
+            updatedExistingCount += 1;
+            return {
+              ...existing,
+              exePath: matched.exePath,
+              directory: existing.directory || matched.directory,
+            };
+          }
+          return existing;
+        });
 
         for (const candidate of scanned) {
           const kSteam = candidate.steamAppId ? `steam:${candidate.steamAppId}` : '';
           const kEpic = candidate.epicAppName ? `epic:${candidate.epicAppName}` : '';
           const kExe = candidate.exePath ? `exe:${candidate.exePath.toLowerCase()}` : '';
+          const kDir = candidate.directory ? `dir:${candidate.directory.toLowerCase()}` : '';
           if (
             (kSteam && existingKeys.has(kSteam)) ||
             (kEpic && existingKeys.has(kEpic)) ||
-            (kExe && existingKeys.has(kExe))
+            (kExe && existingKeys.has(kExe)) ||
+            (candidate.source === 'pc' && kDir && existingKeys.has(kDir))
           ) {
             continue;
           }
+          if (kSteam) existingKeys.add(kSteam);
+          if (kEpic) existingKeys.add(kEpic);
+          if (kExe) existingKeys.add(kExe);
+          if (kDir) existingKeys.add(kDir);
           newlyAdded.push(candidate);
         }
 
-        const next = [...newlyAdded, ...prev];
-        persistUpdate({ games: next, initialScanDone: true });
-        return next;
+        const next = [...newlyAdded, ...refreshedPrev];
+        if (newlyAdded.length > 0 || updatedExistingCount > 0) {
+          persistUpdate({ games: next, initialScanDone: true });
+          return next;
+        }
+        return prev;
       });
 
       if (newlyAdded.length > 0) {
         setSelectedId(newlyAdded[0].id);
         audioEngine.playSelect();
         pushNotification(
-          'Games Detected',
-          `Added ${newlyAdded.length} Steam / Epic ${newlyAdded.length === 1 ? 'title' : 'titles'}.`,
+          tr('Games Detected', 'Jeux détectés'),
+          tr(
+            `Added ${newlyAdded.length} detected ${newlyAdded.length === 1 ? 'title' : 'titles'}.`,
+            `${newlyAdded.length} ${newlyAdded.length === 1 ? 'jeu détecté ajouté' : 'jeux détectés ajoutés'}.`,
+          ),
           'trophy',
         );
 
@@ -1362,37 +1465,49 @@ export default function App() {
           ) {
             missingKeyNotified = true;
             pushNotification(
-              'Artwork Needs SteamGridDB Key',
-              art.message || 'Check your SteamGridDB key in Settings -> API Vault.',
+              tr('Artwork Needs SteamGridDB Key', 'Clé SteamGridDB requise'),
+              art.message ||
+                tr(
+                  'Check your SteamGridDB key in Settings -> API Vault.',
+                  'Vérifiez votre clé SteamGridDB dans Paramètres → Coffre API.',
+                ),
               'safety',
             );
           }
         }
       } else {
         pushNotification(
-          'Library Up to Date',
-          'All detected Steam & Epic Games are already in your showcase.',
+          tr('Library Up to Date', 'Bibliothèque à jour'),
+          tr(
+            'All detected Steam & Epic Games are already in your showcase.',
+            'Tous les jeux Steam et Epic détectés sont déjà dans votre vitrine.',
+          ),
           'trophy',
         );
       }
     } catch (err) {
       pushNotification(
-        'Scan Failed',
-        err instanceof Error ? err.message : 'Unable to scan local game manifests.',
+        tr('Scan Failed', 'Échec de l’analyse'),
+        err instanceof Error
+          ? err.message
+          : tr('Unable to scan local game manifests.', 'Impossible d’analyser les manifestes locaux.'),
         'safety',
       );
     } finally {
       scanningGamesRef.current = false;
       setScanningGames(false);
     }
-  }, [persistUpdate, pushNotification]);
+  }, [persistUpdate, pushNotification, tr]);
 
   const handleRefreshSelectedArtwork = useCallback(async () => {
     if (!selectedGame) return;
     if (!window.electronAPI) {
       pushNotification(
-        'Desktop App Required',
-        'SteamGridDB cover downloading runs natively inside the Electron Main Process.',
+        tr('Desktop App Required', 'Application bureau requise'),
+        tr(
+          'SteamGridDB cover downloading runs natively inside the Electron Main Process.',
+          'Le téléchargement de jaquettes SteamGridDB s’exécute nativement dans l’application Electron.',
+        ),
         'safety',
       );
       return;
@@ -1408,8 +1523,12 @@ export default function App() {
 
       if (!art.ok) {
         pushNotification(
-          'Artwork Fetch Issue',
-          art.message || 'Unable to download cover art from SteamGridDB.',
+          tr('Artwork Fetch Issue', 'Problème de récupération d’image'),
+          art.message ||
+            tr(
+              'Unable to download cover art from SteamGridDB.',
+              'Impossible de télécharger la jaquette depuis SteamGridDB.',
+            ),
           'safety',
         );
         return;
@@ -1432,20 +1551,25 @@ export default function App() {
       });
       audioEngine.playSelect();
       pushNotification(
-        'Artwork Refreshed',
-        `Downloaded SteamGridDB artwork for ${selectedGame.title}.`,
+        tr('Artwork Refreshed', 'Visuels actualisés'),
+        tr(
+          `Downloaded SteamGridDB artwork for ${selectedGame.title}.`,
+          `Visuels SteamGridDB téléchargés pour ${selectedGame.title}.`,
+        ),
         'trophy',
       );
     } catch (err) {
       pushNotification(
-        'Artwork Error',
-        err instanceof Error ? err.message : 'Failed to fetch cover artwork.',
+        tr('Artwork Error', 'Erreur d’image'),
+        err instanceof Error
+          ? err.message
+          : tr('Failed to fetch cover artwork.', 'Impossible de récupérer la jaquette.'),
         'safety',
       );
     } finally {
       setRefreshingArt(false);
     }
-  }, [persistUpdate, pushNotification, selectedGame]);
+  }, [persistUpdate, pushNotification, selectedGame, tr]);
 
   const handleAddGameExe = useCallback(async () => {
     if (window.electronAPI) {
@@ -1477,15 +1601,389 @@ export default function App() {
       });
       setSelectedId(newGame.id);
       audioEngine.playSelect();
-      pushNotification('Game Added', `${newGame.title} added to library.`, 'trophy');
+      pushNotification(
+        tr('Game Added', 'Jeu ajouté'),
+        tr(
+          `${newGame.title} added to library.`,
+          `${newGame.title} ajouté à la bibliothèque.`,
+        ),
+        'trophy',
+      );
       if (art && !art.ok && art.message) {
-        pushNotification('Cover Art Notice', art.message, 'safety');
+        pushNotification(tr('Cover Art Notice', 'Info jaquette'), art.message, 'safety');
       }
       return;
     }
 
     exeFallbackInputRef.current?.click();
-  }, [persistUpdate, pushNotification]);
+  }, [persistUpdate, pushNotification, tr]);
+
+  const handleInstallEmulator = useCallback(
+    async (emulatorId: EmulatorId, quiet = false): Promise<boolean> => {
+      const emuName = emulatorId === 'rpcs3' ? 'RPCS3 (PS3)' : 'PCSX2 (PS2)';
+      if (!window.electronAPI?.installEmulator) {
+        if (!quiet) {
+          pushNotification(
+            tr('Desktop App Required', 'Application bureau requise'),
+            tr(
+              `Automatic downloading of official ${emuName} builds runs inside the Windows Electron app.`,
+              `Le téléchargement automatique des builds officiels de ${emuName} s’exécute dans l’application Windows Electron.`,
+            ),
+            'safety',
+          );
+        }
+        return false;
+      }
+
+      if (!quiet) {
+        pushNotification(
+          tr(`Downloading ${emuName}`, `Téléchargement de ${emuName}`),
+          tr(
+            `Fetching the latest official ${emuName} Windows build from GitHub...`,
+            `Récupération de la dernière version officielle Windows de ${emuName} sur GitHub...`,
+          ),
+          'download',
+        );
+      }
+
+      try {
+        const res = await window.electronAPI.installEmulator(emulatorId);
+        if (res.status) {
+          setEmulatorStatuses((prev) => ({ ...prev, [emulatorId]: res.status }));
+        }
+        if (res.ok) {
+          audioEngine.playSelect();
+          pushNotification(
+            tr(`${emuName} Ready`, `${emuName} prêt`),
+            tr(
+              `Installed official ${emuName} build (${res.status?.version || 'latest'}) cleanly.`,
+              `Version officielle ${emuName} (${res.status?.version || 'récente'}) installée avec succès.`,
+            ),
+            'trophy',
+          );
+          return true;
+        }
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : '';
+        const msg = rawMsg.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim();
+        if (!/cancelled/i.test(msg)) {
+          pushNotification(
+            tr(`${emuName} Download Failed`, `Échec du téléchargement de ${emuName}`),
+            msg ||
+              tr(
+                'Unable to install emulator from official upstream GitHub release.',
+                'Impossible d’installer l’émulateur depuis GitHub officiel.',
+              ),
+            'safety',
+          );
+        }
+      }
+      return false;
+    },
+    [pushNotification, tr],
+  );
+
+  const handleCancelEmulatorInstall = useCallback(
+    async (emulatorId: EmulatorId) => {
+      await window.electronAPI?.cancelEmulatorInstall?.(emulatorId);
+    },
+    [],
+  );
+
+  const handleUninstallEmulator = useCallback(
+    async (emulatorId: EmulatorId) => {
+      const emuName = emulatorId === 'rpcs3' ? 'RPCS3' : 'PCSX2';
+      try {
+        const status = await window.electronAPI?.uninstallEmulator?.(emulatorId);
+        if (status) {
+          setEmulatorStatuses((prev) => ({ ...prev, [emulatorId]: status }));
+          audioEngine.playBack();
+          pushNotification(
+            tr(`${emuName} Removed`, `${emuName} supprimé`),
+            tr(
+              'Removed managed emulator binaries. User saves and firmware were preserved if moved or backed up.',
+              'Exécutables gérés supprimés.',
+            ),
+            'trophy',
+          );
+        }
+      } catch (err) {
+        pushNotification(
+          tr(`Failed to Remove ${emuName}`, `Échec de suppression (${emuName})`),
+          err instanceof Error
+            ? err.message
+            : tr('Unable to uninstall emulator.', 'Impossible de supprimer l’émulateur.'),
+          'safety',
+        );
+      }
+    },
+    [pushNotification, tr],
+  );
+
+  const handleOpenEmulatorApp = useCallback(
+    async (emulatorId: EmulatorId) => {
+      const emuName = emulatorId === 'rpcs3' ? 'RPCS3' : 'PCSX2';
+      if (!window.electronAPI?.openEmulatorApp) {
+        pushNotification(
+          tr('Desktop App Required', 'Application bureau requise'),
+          tr(
+            `Run inside the Windows Electron app to launch ${emuName} configuration.`,
+            `Exécutez dans l’application Windows Electron pour configurer ${emuName}.`,
+          ),
+          'safety',
+        );
+        return;
+      }
+      try {
+        await window.electronAPI.openEmulatorApp(emulatorId);
+      } catch (err) {
+        pushNotification(
+          tr(`Unable to Open ${emuName}`, `Impossible d’ouvrir ${emuName}`),
+          err instanceof Error
+            ? err.message
+            : tr('Emulator is not installed yet.', 'L’émulateur n’est pas encore installé.'),
+          'safety',
+        );
+      }
+    },
+    [pushNotification, tr],
+  );
+
+  const handleOpenEmulatorFolder = useCallback(
+    async (emulatorId: EmulatorId, kind: 'install' | 'bios' = 'install') => {
+      await window.electronAPI?.openEmulatorFolder?.(emulatorId, kind);
+    },
+    [],
+  );
+
+  const handlePickCustomEmulatorExe = useCallback(
+    async (emulatorId: EmulatorId) => {
+      if (!window.electronAPI?.pickCustomEmulatorExecutable) return;
+      try {
+        const status = await window.electronAPI.pickCustomEmulatorExecutable(emulatorId);
+        if (status) {
+          setEmulatorStatuses((prev) => ({ ...prev, [emulatorId]: status }));
+          audioEngine.playSelect();
+          pushNotification(
+            tr('Custom Emulator Linked', 'Émulateur personnalisé lié'),
+            tr(
+              `Linked custom ${emulatorId.toUpperCase()} executable.`,
+              `Exécutable ${emulatorId.toUpperCase()} personnalisé lié.`,
+            ),
+            'trophy',
+          );
+        }
+      } catch (err) {
+        pushNotification(
+          tr('Invalid Executable', 'Exécutable invalide'),
+          err instanceof Error
+            ? err.message
+            : tr('Unable to link selected executable.', 'Impossible de lier cet exécutable.'),
+          'safety',
+        );
+      }
+    },
+    [pushNotification, tr],
+  );
+
+  const handleAutoInstallAllEmulators = useCallback(async () => {
+    const missing: EmulatorId[] = (['rpcs3', 'pcsx2'] as EmulatorId[]).filter(
+      (id) => !emulatorStatuses[id]?.installed && !emulatorStatuses[id]?.downloading,
+    );
+    if (missing.length === 0) {
+      pushNotification(
+        tr('Emulators Ready', 'Émulateurs prêts'),
+        tr(
+          'RPCS3 and PCSX2 are already installed.',
+          'RPCS3 et PCSX2 sont déjà installés.',
+        ),
+        'trophy',
+      );
+      return;
+    }
+    for (const id of missing) {
+      await handleInstallEmulator(id);
+    }
+  }, [emulatorStatuses, handleInstallEmulator, pushNotification, tr]);
+
+  const handleAddConsoleGame = useCallback(
+    async (emulatorId: EmulatorId, pickFolder = false) => {
+      if (!window.electronAPI?.pickEmulatorGame) {
+        pushNotification(
+          tr('Desktop App Required', 'Application bureau requise'),
+          tr(
+            'Adding local PS3/PS2 game backups runs inside the Windows Electron desktop app.',
+            'L’ajout de jeux PS3/PS2 locaux s’effectue dans l’application Windows Electron.',
+          ),
+          'safety',
+        );
+        return;
+      }
+      const picked = await window.electronAPI.pickEmulatorGame(emulatorId, pickFolder);
+      if (!picked) return;
+
+      const newGameId = `${picked.source}-${Date.now().toString(36)}`;
+      const art = await window.electronAPI
+        .fetchSteamGridArtwork({ gameId: newGameId, title: picked.title })
+        .catch(() => null);
+      const cover = art?.coverUrl || '';
+      const newGame: ExeGame = {
+        id: newGameId,
+        title: picked.title,
+        exePath: picked.romPath,
+        romPath: picked.romPath,
+        directory: picked.directory,
+        coverUrl: cover,
+        cover,
+        boxArt: cover,
+        heroUrl: art?.heroUrl || '',
+        source: picked.source,
+        emulatorId: picked.emulatorId,
+        playtimeHours: 0,
+        pinned: false,
+        addedAt: Date.now(),
+      };
+      setGames((prev) => {
+        const exists = prev.some(
+          (g) => (g.romPath || g.exePath).toLowerCase() === picked.romPath.toLowerCase(),
+        );
+        const next = exists ? prev : [newGame, ...prev];
+        persistUpdate({ games: next });
+        return next;
+      });
+      setSelectedId(newGame.id);
+      audioEngine.playSelect();
+      pushNotification(
+        tr(`${picked.source.toUpperCase()} Game Added`, `Jeu ${picked.source.toUpperCase()} ajouté`),
+        tr(
+          `${newGame.title} added to your library.`,
+          `${newGame.title} ajouté à votre bibliothèque.`,
+        ),
+        'trophy',
+      );
+
+      if (!emulatorStatuses[emulatorId]?.installed && !emulatorStatuses[emulatorId]?.downloading) {
+        void handleInstallEmulator(emulatorId);
+      }
+    },
+    [emulatorStatuses, handleInstallEmulator, persistUpdate, pushNotification, tr],
+  );
+
+  const handleScanConsoleFolder = useCallback(
+    async (emulatorId: EmulatorId) => {
+      if (!window.electronAPI?.scanEmulatorFolder) {
+        pushNotification(
+          tr('Desktop App Required', 'Application bureau requise'),
+          tr(
+            'Folder scanning for user-owned PS3/PS2 backups runs inside the Windows Electron app.',
+            'L’analyse de dossiers PS3/PS2 s’effectue dans l’application Windows Electron.',
+          ),
+          'safety',
+        );
+        return;
+      }
+      const scanRes = await window.electronAPI.scanEmulatorFolder(emulatorId);
+      if (!scanRes || scanRes.canceled) return;
+      const scanned = scanRes.games || [];
+      if (scanned.length === 0) {
+        pushNotification(
+          tr('No Games Found', 'Aucun jeu détecté'),
+          tr(
+            `No valid ${emulatorId === 'rpcs3' ? 'PS3' : 'PS2'} game backups were found in the selected folder.`,
+            `Aucun jeu ${emulatorId === 'rpcs3' ? 'PS3' : 'PS2'} valide n’a été trouvé dans ce dossier.`,
+          ),
+          'trophy',
+        );
+        return;
+      }
+
+      const newlyAdded: ExeGame[] = [];
+      setGames((prev) => {
+        const existingPaths = new Set(
+          prev.map((g) => (g.romPath || g.exePath || '').toLowerCase()),
+        );
+        for (const item of scanned) {
+          const itemRom = item.romPath || item.exePath || '';
+          if (!itemRom) continue;
+          const lowerRom = itemRom.toLowerCase();
+          if (existingPaths.has(lowerRom)) continue;
+          existingPaths.add(lowerRom);
+          if (!newlyAdded.some((x) => (x.romPath || x.exePath).toLowerCase() === lowerRom)) {
+            newlyAdded.push({
+              id: `${item.source || (emulatorId === 'rpcs3' ? 'ps3' : 'ps2')}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              title: item.title,
+              exePath: itemRom,
+              romPath: itemRom,
+              directory: item.directory,
+              coverUrl: item.coverUrl || '',
+              cover: item.cover || item.coverUrl || '',
+              boxArt: item.boxArt || item.coverUrl || '',
+              heroUrl: item.heroUrl || '',
+              source: item.source || (emulatorId === 'rpcs3' ? 'ps3' : 'ps2'),
+              emulatorId: item.emulatorId || emulatorId,
+              playtimeHours: 0,
+              pinned: false,
+              addedAt: Date.now(),
+            });
+          }
+        }
+        const next = [...newlyAdded, ...prev];
+        persistUpdate({ games: next });
+        return next;
+      });
+
+      if (newlyAdded.length === 0) {
+        pushNotification(
+          tr('Folder Already Imported', 'Dossier déjà importé'),
+          tr(
+            'All found console backups are already in your library.',
+            'Tous les jeux détectés sont déjà dans votre bibliothèque.',
+          ),
+          'trophy',
+        );
+        return;
+      }
+
+      setSelectedId(newlyAdded[0].id);
+      audioEngine.playSelect();
+      pushNotification(
+        tr('Console Backups Imported', 'Jeux console importés'),
+        tr(
+          `Added ${newlyAdded.length} ${emulatorId === 'rpcs3' ? 'PS3' : 'PS2'} ${newlyAdded.length === 1 ? 'title' : 'titles'}.`,
+          `${newlyAdded.length} ${newlyAdded.length === 1 ? 'jeu ajouté' : 'jeux ajoutés'}.`,
+        ),
+        'trophy',
+      );
+
+      if (!emulatorStatuses[emulatorId]?.installed && !emulatorStatuses[emulatorId]?.downloading) {
+        void handleInstallEmulator(emulatorId);
+      }
+
+      for (const item of newlyAdded) {
+        const art = await window.electronAPI
+          .fetchSteamGridArtwork({ gameId: item.id, title: item.title })
+          .catch(() => null);
+        if (art?.ok && (art.coverUrl || art.heroUrl)) {
+          setGames((prev) => {
+            const updated = prev.map((g) =>
+              g.id === item.id
+                ? {
+                    ...g,
+                    coverUrl: art.coverUrl || g.coverUrl,
+                    cover: art.coverUrl || g.cover || g.coverUrl,
+                    boxArt: art.coverUrl || g.boxArt || g.coverUrl,
+                    heroUrl: art.heroUrl || g.heroUrl,
+                  }
+                : g,
+            );
+            persistUpdate({ games: updated });
+            return updated;
+          });
+        }
+      }
+    },
+    [emulatorStatuses, handleInstallEmulator, persistUpdate, pushNotification, tr],
+  );
 
   const handleBrowserExePicked = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1513,9 +2011,13 @@ export default function App() {
       });
       setSelectedId(newGame.id);
       audioEngine.playSelect();
-      pushNotification('Game Added', `${title} added to library.`, 'trophy');
+      pushNotification(
+        tr('Game Added', 'Jeu ajouté'),
+        tr(`${title} added to library.`, `${title} ajouté à la bibliothèque.`),
+        'trophy',
+      );
     },
-    [persistUpdate, pushNotification],
+    [persistUpdate, pushNotification, tr],
   );
 
   const handleRemoveSelectedGame = useCallback(async () => {
@@ -1586,19 +2088,24 @@ export default function App() {
   const showRunningGameWarning = useCallback(
     (runningTitle?: string | null) => {
       audioEngine.playBack();
+      const targetTitle =
+        runningTitle || activeGameTitle || tr('the current game', 'le jeu en cours');
       pushNotification(
-        'Game Already Running',
-        `Close ${runningTitle || activeGameTitle || 'the current game'} before starting another game.`,
+        tr('Game Already Running', 'Jeu déjà en cours'),
+        tr(
+          `Close ${targetTitle} before starting another game.`,
+          `Fermez ${targetTitle} avant de lancer un autre jeu.`,
+        ),
         'safety',
         {
-          label: 'Close Running Game',
+          label: tr('Close Running Game', 'Fermer le jeu en cours'),
           onClick: () => {
             window.electronAPI?.forceQuitActiveGame().catch(() => undefined);
           },
         },
       );
     },
-    [activeGameTitle, pushNotification],
+    [activeGameTitle, pushNotification, tr],
   );
 
   const handleLaunchGame = useCallback(async () => {
@@ -1616,13 +2123,33 @@ export default function App() {
       try {
         setGameRunning(true);
         audioEngine.suspendForGame();
-        const res = await window.electronAPI.launchExeGame(selectedGame);
+        let res = await window.electronAPI.launchExeGame(selectedGame);
         if (res?.blocked) {
           setGameRunning(Boolean(res.activeGame));
           setActiveGameTitle(res.activeGame?.title || null);
           audioEngine.resumeFromGame();
           showRunningGameWarning(res.activeGame?.title);
           return;
+        }
+        if (res?.needsEmulatorInstall && res.emulatorId) {
+          setGameRunning(false);
+          setActiveGameTitle(null);
+          audioEngine.resumeFromGame();
+          const installed = await handleInstallEmulator(res.emulatorId);
+          if (!installed) {
+            return;
+          }
+          setActiveGameTitle(selectedGame.title);
+          setGameRunning(true);
+          audioEngine.suspendForGame();
+          res = await window.electronAPI.launchExeGame(selectedGame);
+          if (res?.blocked) {
+            setGameRunning(Boolean(res.activeGame));
+            setActiveGameTitle(res.activeGame?.title || null);
+            audioEngine.resumeFromGame();
+            showRunningGameWarning(res.activeGame?.title);
+            return;
+          }
         }
         if (activeProfile?.isCloudAccount) {
           updateCloudProfile(activeProfile.id, {
@@ -1642,8 +2169,10 @@ export default function App() {
         setActiveGameTitle(null);
         audioEngine.resumeFromGame();
         pushNotification(
-          'Launch Failed',
-          err instanceof Error ? err.message : 'Unable to start executable.',
+          tr('Launch Failed', 'Échec du lancement'),
+          err instanceof Error
+            ? err.message
+            : tr('Unable to start executable.', 'Impossible de démarrer l’exécutable.'),
           'safety',
         );
       }
@@ -1655,8 +2184,11 @@ export default function App() {
         }).catch(() => undefined);
       }
       pushNotification(
-        `Starting ${selectedGame.title}`,
-        `Spawns "${selectedGame.exePath}" with parent directory as cwd inside Electron.`,
+        `${tr('Starting', 'Démarrage de')} ${selectedGame.title}`,
+        tr(
+          `Spawns "${selectedGame.exePath}" with parent directory as cwd inside Electron.`,
+          `Lance « ${selectedGame.exePath} » depuis son dossier parent dans Electron.`,
+        ),
         'trophy',
       );
     }
@@ -1664,10 +2196,12 @@ export default function App() {
     activeGameTitle,
     activeProfile,
     gameRunning,
+    handleInstallEmulator,
     persistUpdate,
     pushNotification,
     selectedGame,
     showRunningGameWarning,
+    tr,
   ]);
 
   const handleToggleOverlay = useCallback(() => {
@@ -1697,7 +2231,10 @@ export default function App() {
       percent: 0,
       restartCountdown: null,
       releaseUrl: prev?.releaseUrl || null,
-      message: 'Checking GitHub Releases for updates...',
+      message: tr(
+        'Checking GitHub Releases for updates...',
+        'Vérification des mises à jour sur GitHub...',
+      ),
     }));
     try {
       if (window.electronAPI?.checkForSystemUpdate) {
@@ -1709,7 +2246,9 @@ export default function App() {
       setUpdaterState(next);
     } catch (err) {
       const message =
-        err instanceof Error ? err.message : 'Unable to check for updates.';
+        err instanceof Error
+          ? err.message
+          : tr('Unable to check for updates.', 'Impossible de vérifier les mises à jour.');
       setUpdaterState((prev) => ({
         currentVersion: prev?.currentVersion || APP_VERSION,
         isPackaged: prev?.isPackaged ?? isElectronRuntime(),
@@ -1720,9 +2259,9 @@ export default function App() {
         releaseUrl: prev?.releaseUrl || null,
         message,
       }));
-      pushNotification('Update Check Failed', message, 'safety');
+      pushNotification(tr('Update Check Failed', 'Échec de vérification de mise à jour'), message, 'safety');
     }
-  }, [pushNotification]);
+  }, [pushNotification, tr]);
 
   const handleRestartAndInstall = useCallback(async () => {
     if (!window.electronAPI?.restartAndInstallUpdate) return;
@@ -1741,14 +2280,20 @@ export default function App() {
         return next;
       });
       pushNotification(
-        'Steam App ID Saved',
+        tr('Steam App ID Saved', 'ID d’application Steam enregistré'),
         cleanId
-          ? `Linked ${selectedGame.title} to Steam AppID ${cleanId}.`
-          : `Cleared Steam App ID for ${selectedGame.title}.`,
+          ? tr(
+              `Linked ${selectedGame.title} to Steam AppID ${cleanId}.`,
+              `${selectedGame.title} lié à l’AppID Steam ${cleanId}.`,
+            )
+          : tr(
+              `Cleared Steam App ID for ${selectedGame.title}.`,
+              `ID d’application Steam effacé pour ${selectedGame.title}.`,
+            ),
         'trophy',
       );
     },
-    [persistUpdate, pushNotification, selectedGame],
+    [persistUpdate, pushNotification, selectedGame, tr],
   );
 
   const handleTogglePinGame = useCallback(
@@ -1764,8 +2309,37 @@ export default function App() {
     [persistUpdate],
   );
 
+  const handleRenameGame = useCallback(
+    (gameId: string, nextTitle: string) => {
+      const cleanTitle = nextTitle.trim().slice(0, 120);
+      if (!cleanTitle) return;
+      const existing = games.find((g) => g.id === gameId);
+      if (!existing || existing.title.trim() === cleanTitle) return;
+      const next = games.map((g) =>
+        g.id === gameId ? { ...g, title: cleanTitle } : g,
+      );
+      setGames(next);
+      persistUpdate({ games: next });
+      pushNotification(
+        tr('Game Renamed', 'Jeu renommé'),
+        tr(
+          `Renamed "${existing.title}" to "${cleanTitle}".`,
+          `« ${existing.title} » renommé en « ${cleanTitle} ».`,
+        ),
+        'trophy',
+      );
+    },
+    [games, persistUpdate, pushNotification, tr],
+  );
+
   const handleUpdateProfile = useCallback(
     (nextProf: UserProfile) => {
+      saveLocalProfileCosmeticsCache(nextProf.id, {
+        profileEffect: nextProf.profileEffect,
+        bannerPreset: nextProf.bannerPreset,
+        displayNameFont: nextProf.displayNameFont,
+        nameplate: nextProf.nameplate,
+      });
       setActiveProfile(nextProf);
       setSavedAccounts((prev) => {
         const next = upsertAccountList(prev, nextProf);
@@ -1840,11 +2414,14 @@ export default function App() {
       return;
     }
     pushNotification(
-      'Exit Ready',
-      'Presence set offline. Close the browser tab or run Electron desktop build to quit.',
+      tr('Exit Ready', 'Prêt à quitter'),
+      tr(
+        'Presence set offline. Close the browser tab or run Electron desktop build to quit.',
+        'Statut défini hors ligne. Fermez l’onglet du navigateur ou utilisez l’application bureau Electron pour quitter.',
+      ),
       'trophy',
     );
-  }, [activeProfile, pushNotification]);
+  }, [activeProfile, pushNotification, tr]);
 
   const handleOpenSettingsAtTab = useCallback((nextTab: SettingsTab) => {
     setProfileOpen(false);
@@ -2060,15 +2637,20 @@ export default function App() {
         if (res.connected && finalSteamId) {
           await handleSyncSteamProfile({ steamId: finalSteamId }).catch((err) => {
             pushNotification(
-              'Steam Sync Warning',
-              err instanceof Error ? err.message : 'Unable to sync Steam trophies yet.',
+              tr('Steam Sync Warning', 'Avertissement synchro Steam'),
+              err instanceof Error
+                ? err.message
+                : tr('Unable to sync Steam trophies yet.', 'Impossible de synchroniser les trophées Steam pour le moment.'),
               'trophy',
             );
           });
         } else if (res.connected && !finalSteamId) {
           pushNotification(
-            'Steam Key Captured',
-            'API key saved! Enter your 17-digit SteamID64 in Settings → API Vault to sync.',
+            tr('Steam Key Captured', 'Clé Steam enregistrée'),
+            tr(
+              'API key saved! Enter your 17-digit SteamID64 in Settings → API Vault to sync.',
+              'Clé API enregistrée ! Saisissez votre SteamID64 à 17 chiffres dans Paramètres → Coffre API pour synchroniser.',
+            ),
             'trophy',
           );
         }
@@ -2087,6 +2669,7 @@ export default function App() {
       pushNotification,
       settings.hasSteamWebKey,
       settings.steamId64,
+      tr,
     ],
   );
 
@@ -2336,6 +2919,7 @@ export default function App() {
             persistUpdate({ savedAccounts: nextSaved, activeProfileId: prof.id });
             audioEngine.setMusicScene('dashboard');
           }}
+          onExitApp={handleExitApp}
         />
 
         {introPhase !== 'done' && (
@@ -2408,11 +2992,13 @@ export default function App() {
               </div>
               <div className="space-y-1.5">
                 <h2 className="font-display text-2xl font-semibold text-white">
-                  Your Showcase Is Ready
+                  {t('Your Showcase Is Ready')}
                 </h2>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Add any Windows <code className="font-mono">.exe</code> game directly
-                  to display its sleek 2D showcase card and fetch artwork automatically.
+                  {tr(
+                    'Add any Windows .exe game directly to display its sleek 2D showcase card and fetch artwork automatically.',
+                    'Ajoutez directement un jeu Windows (.exe) pour afficher sa carte 2D et récupérer automatiquement ses visuels.',
+                  )}
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
@@ -2423,7 +3009,7 @@ export default function App() {
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-lg transition-colors"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Add Game (.exe)</span>
+                  <span>{t('Add Game (.exe)')}</span>
                 </button>
 
                 <button
@@ -2433,7 +3019,7 @@ export default function App() {
                   className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold text-white transition-colors"
                 >
                   <ScanSearch className={`w-4 h-4 ${scanningGames ? 'animate-pulse' : ''}`} />
-                  <span>{scanningGames ? 'Scanning...' : 'Scan Installed Games'}</span>
+                  <span>{scanningGames ? t('Scanning...') : t('Scan Installed Games')}</span>
                 </button>
               </div>
             </div>
@@ -2450,7 +3036,7 @@ export default function App() {
             AetherPlay
           </span>
           <span className="hidden sm:inline-block text-xs text-slate-400 tabular-nums">
-            {sortedGames.length} {sortedGames.length === 1 ? 'Title' : 'Titles'}
+            {sortedGames.length} {sortedGames.length === 1 ? t('Title') : t('Titles')}
           </span>
         </div>
 
@@ -2458,34 +3044,37 @@ export default function App() {
           <button
             type="button"
             onClick={() => setAddGameOpen(true)}
-            title="Quick Search & Add Game"
-            aria-label="Quick Search Library"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            title={t('Quick Search & Add Game')}
+            aria-label={t('Quick Search Library')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-white whitespace-nowrap transition-colors"
           >
-            <Search className="w-3.5 h-3.5 text-sky-300" />
-            <span className="hidden xl:inline">Search</span>
+            <Search className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+            <span className="hidden xl:inline">{t('Search')}</span>
           </button>
 
           <button
             type="button"
             disabled={scanningGames}
             onClick={handleScanInstalledGames}
-            title="Scan Steam & Epic Games installed on Windows"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            title={t('Scan Steam & Epic Games installed on Windows')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 disabled:opacity-45 border border-white/15 text-xs font-medium text-white whitespace-nowrap transition-colors"
           >
-            <ScanSearch className={`w-3.5 h-3.5 text-emerald-300 ${scanningGames ? 'animate-pulse' : ''}`} />
-            <span className="hidden lg:inline">
-              {scanningGames ? 'Scanning...' : 'Scan Installed Games'}
+            <ScanSearch className={`w-3.5 h-3.5 text-emerald-300 shrink-0 ${scanningGames ? 'animate-pulse' : ''}`} />
+            <span className="hidden lg:inline 2xl:hidden">
+              {scanningGames ? t('Scanning...') : tr('Scan', 'Analyser')}
+            </span>
+            <span className="hidden 2xl:inline">
+              {scanningGames ? t('Scanning...') : t('Scan Installed Games')}
             </span>
           </button>
 
           <button
             type="button"
             onClick={handleAddGameExe}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-md transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D] shadow-md whitespace-nowrap transition-colors"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Game</span>
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('Add Game')}</span>
           </button>
 
           <button
@@ -2494,12 +3083,12 @@ export default function App() {
               audioEngine.playConfirm();
               setNewsOpen(true);
             }}
-            title="Gaming News Hub"
-            aria-label="Open Gaming News Hub"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            title={t('Gaming News Hub')}
+            aria-label={t('Open Gaming News Hub')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-white whitespace-nowrap transition-colors"
           >
-            <Newspaper className="w-3.5 h-3.5 text-amber-300" />
-            <span className="hidden md:inline">News</span>
+            <Newspaper className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="hidden md:inline">{t('News')}</span>
           </button>
 
           <button
@@ -2508,10 +3097,10 @@ export default function App() {
               setFriendsInitialTab(null);
               setFriendsOpen((s) => !s);
             }}
-            className="relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            className="relative inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-white whitespace-nowrap transition-colors"
           >
-            <Users className="w-3.5 h-3.5 text-blue-300" />
-            <span className="hidden md:inline">Friends</span>
+            <Users className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+            <span className="hidden md:inline">{t('Friends')}</span>
             {totalUnreadMessages > 0 && (
               <span className="min-w-4 h-4 px-1 rounded-full bg-sky-500 text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
                 {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
@@ -2548,39 +3137,53 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleOpenOwnProfile('overview')}
-            className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            className="relative overflow-hidden inline-flex items-center gap-2 pl-1.5 pr-3 py-1.5 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
           >
-            <ProfileEffectFrame
-              effect={activeProfile.profileEffect}
+            <NameplateBackdrop
+              nameplate={activeProfile.nameplate}
+              accentColor={activeProfile.accentColor}
               paused={gameRunning}
-              className="w-6 h-6"
-            >
-              <div className="w-6 h-6 rounded-full overflow-hidden flex items-center justify-center">
-                <AvatarMedia
-                  src={activeProfile.avatarUrl}
-                  isVideo={activeProfile.avatarIsVideo}
-                  alt={activeProfile.username}
-                  fallbackText={activeProfile.username}
-                  accentColor={activeProfile.accentColor}
-                  paused={gameRunning}
-                  videoRef={headerAvatarVideoRef}
-                  className="w-6 h-6 rounded-full object-cover"
-                  fallbackClassName="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
-                />
-              </div>
-            </ProfileEffectFrame>
-            <span className="max-w-24 truncate">{activeProfile.username}</span>
-            <span className="hidden sm:inline font-mono text-slate-300">
-              {activeProfile.tagCode}
+              compact
+            />
+            <span className="relative z-10 inline-flex items-center gap-2">
+              <ProfileEffectFrame
+                effect={activeProfile.profileEffect}
+                paused={gameRunning}
+                showOrnaments={false}
+                className="w-6 h-6"
+              >
+                <div className="w-6 h-6 rounded-full overflow-hidden flex items-center justify-center">
+                  <AvatarMedia
+                    src={activeProfile.avatarUrl}
+                    isVideo={activeProfile.avatarIsVideo}
+                    alt={activeProfile.username}
+                    fallbackText={activeProfile.username}
+                    accentColor={activeProfile.accentColor}
+                    paused={gameRunning}
+                    videoRef={headerAvatarVideoRef}
+                    className="w-6 h-6 rounded-full object-cover"
+                    fallbackClassName="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-bold text-white"
+                  />
+                </div>
+              </ProfileEffectFrame>
+              <DisplayNameText
+                username={activeProfile.username}
+                fontId={activeProfile.displayNameFont}
+                nameplate={activeProfile.nameplate}
+                className="max-w-28 truncate"
+              />
+              <span className="hidden sm:inline font-mono text-slate-300">
+                {activeProfile.tagCode}
+              </span>
             </span>
           </button>
 
           <button
             type="button"
             onClick={() => setGuideOpen(true)}
-            title="Controller Tester & Guide"
-            aria-label="Controller Tester and Guide"
-            className="p-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-slate-200 transition-colors"
+            title={t('Controller Tester & Guide')}
+            aria-label={t('Controller Tester & Guide')}
+            className="p-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-slate-200 transition-colors"
           >
             <Gamepad2
               className={`w-4 h-4 ${
@@ -2592,11 +3195,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => handleOpenSettingsAtTab('general')}
-            aria-label="Open Settings"
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-white transition-colors"
+            aria-label={t('Open Settings')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-white transition-colors"
           >
             <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Settings</span>
+            <span className="hidden sm:inline">{t('Settings')}</span>
           </button>
 
           <button
@@ -2605,9 +3208,9 @@ export default function App() {
               audioEngine.playSelect();
               setPowerMenuOpen(true);
             }}
-            title="Power & Exit"
-            aria-label="Power & Exit"
-            className="p-2 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 hover:border-rose-400/40 text-slate-200 hover:text-rose-100 transition-colors"
+            title={t('Power & Exit')}
+            aria-label={t('Power & Exit')}
+            className="p-2 rounded-xl bg-[#0B101B]/80 hover:bg-rose-500/25 border border-white/15 hover:border-rose-400/40 text-slate-200 hover:text-rose-100 transition-colors"
           >
             <Power className="w-4 h-4" />
           </button>
@@ -2624,7 +3227,7 @@ export default function App() {
               <div
                 className={`${
                   navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
-                } flex flex-nowrap items-center gap-2 text-xs text-slate-300 tabular-nums whitespace-nowrap min-w-0`}
+                } flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300 tabular-nums min-w-0`}
                 style={{ animationDelay: '0ms' }}
               >
                 <span className="shrink-0 px-2 py-0.5 rounded-md bg-white/10 border border-white/15 font-semibold uppercase text-[10px] tracking-wider text-white">
@@ -2632,10 +3235,14 @@ export default function App() {
                     ? 'Steam'
                     : selectedGame.source === 'epic'
                       ? 'Epic Games'
-                      : 'PC'}
+                      : selectedGame.source === 'ps3'
+                        ? 'PS3 · RPCS3'
+                        : selectedGame.source === 'ps2'
+                          ? 'PS2 · PCSX2'
+                          : 'PC'}
                 </span>
                 <span className="shrink-0 font-mono text-slate-200">
-                  {selectedGame.playtimeHours.toFixed(1)} hrs played
+                  {selectedGame.playtimeHours.toFixed(1)} {t('hrs played')}
                 </span>
                 <span aria-hidden="true" className="shrink-0 text-slate-500">
                   ·
@@ -2644,8 +3251,8 @@ export default function App() {
                   <Trophy className="w-3.5 h-3.5 text-amber-300" />
                   <span>
                     {selectedGameTrophy
-                      ? `${selectedGameTrophy.unlockedCount}/${selectedGameTrophy.totalCount} Trophies`
-                      : '0 Trophies'}
+                      ? `${selectedGameTrophy.unlockedCount}/${selectedGameTrophy.totalCount} ${t('Trophies')}`
+                      : t('0 Trophies')}
                   </span>
                 </span>
                 <span aria-hidden="true" className="shrink-0 text-slate-500">
@@ -2666,7 +3273,7 @@ export default function App() {
               </h1>
             </div>
 
-            <div className="flex flex-nowrap items-center gap-2.5 pt-4 whitespace-nowrap">
+            <div className="flex flex-wrap items-center gap-2.5 pt-4">
               <button
                 type="button"
                 onClick={handleLaunchGame}
@@ -2676,7 +3283,7 @@ export default function App() {
                 } shrink-0 inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs md:text-sm font-semibold text-[#06080D] shadow-xl transition-transform active:scale-95`}
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Play</span>
+                <span>{t('Play')}</span>
                 {gamepadConnected && (
                   <ControllerGlyph button="confirm" layout={layout} />
                 )}
@@ -2686,25 +3293,25 @@ export default function App() {
                 style={{ animationDelay: '105ms' }}
                 className={`${
                   navDirection >= 0 ? 'aether-switch-reveal-next' : 'aether-switch-reveal-prev'
-                } flex flex-nowrap items-center gap-2.5`}
+                } flex flex-wrap items-center gap-2.5`}
               >
                 <button
                   type="button"
                   disabled={refreshingArt}
                   onClick={handleRefreshSelectedArtwork}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 disabled:opacity-45 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 disabled:opacity-45 border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${refreshingArt ? 'animate-spin' : ''}`} />
-                  <span>{refreshingArt ? 'Fetching...' : 'Refresh Artwork'}</span>
+                  <span>{refreshingArt ? t('Fetching...') : t('Refresh Artwork')}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleSetManualCover}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
-                  <span>Set Cover</span>
+                  <span>{t('Set Cover')}</span>
                 </button>
 
                 <button
@@ -2713,20 +3320,20 @@ export default function App() {
                     audioEngine.playConfirm();
                     setGameOptionsOpen(true);
                   }}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-100 transition-colors"
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-100 transition-colors"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Options</span>
+                  <span>{t('Options')}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleRemoveSelectedGame}
-                  aria-label={`Remove ${selectedGame.title}`}
-                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-black/45 hover:bg-rose-500/25 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors"
+                  aria-label={`${t('Remove')} ${selectedGame.title}`}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-[#0B101B]/80 hover:bg-rose-500/25 border border-white/15 text-xs font-medium text-slate-300 hover:text-rose-200 transition-colors"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Remove</span>
+                  <span>{t('Remove')}</span>
                 </button>
               </div>
             </div>
@@ -2787,6 +3394,19 @@ export default function App() {
           setSettingsOpen(false);
           setGuideOpen(true);
         }}
+        emulatorStatuses={emulatorStatuses}
+        emulatorProgress={emulatorProgress}
+        onInstallEmulator={async (id) => {
+          await handleInstallEmulator(id);
+        }}
+        onCancelEmulatorInstall={handleCancelEmulatorInstall}
+        onUninstallEmulator={handleUninstallEmulator}
+        onOpenEmulatorApp={handleOpenEmulatorApp}
+        onOpenEmulatorFolder={handleOpenEmulatorFolder}
+        onPickCustomEmulatorExe={handlePickCustomEmulatorExe}
+        onAddConsoleGame={handleAddConsoleGame}
+        onScanConsoleFolder={handleScanConsoleFolder}
+        onAutoInstallAllEmulators={handleAutoInstallAllEmulators}
       />
 
       <FriendsSidebar
@@ -2812,6 +3432,7 @@ export default function App() {
         isOpen={addGameOpen}
         scanningGames={scanningGames}
         games={sortedGames}
+        emulatorStatuses={emulatorStatuses}
         onClose={() => setAddGameOpen(false)}
         onPickExe={handleAddGameExe}
         onScanInstalled={handleScanInstalledGames}
@@ -2819,6 +3440,13 @@ export default function App() {
           setSelectedId(gameId);
           audioEngine.playNavigate();
         }}
+        onAddConsoleGame={(id, pickFolder) => {
+          void handleAddConsoleGame(id, pickFolder);
+        }}
+        onScanConsoleFolder={(id) => {
+          void handleScanConsoleFolder(id);
+        }}
+        onOpenEmulatorsSettings={() => handleOpenSettingsAtTab('emulators')}
       />
 
       <GameOptionsModal
@@ -2828,6 +3456,9 @@ export default function App() {
         gameRunning={gameRunning}
         onClose={() => setGameOptionsOpen(false)}
         onPlay={handleLaunchGame}
+        onRenameGame={(nextTitle) => {
+          if (selectedGame) handleRenameGame(selectedGame.id, nextTitle);
+        }}
         onChangeCover={handleSetManualCover}
         onChangeHero={handleSetManualHero}
         onRefreshArt={handleRefreshSelectedArtwork}
@@ -2835,6 +3466,15 @@ export default function App() {
           if (selectedGame) handleTogglePinGame(selectedGame.id);
         }}
         onSaveSteamAppId={handleSaveSelectedGameSteamAppId}
+        onOpenEmulatorApp={
+          selectedGame?.source === 'ps3' || selectedGame?.source === 'ps2'
+            ? () => {
+                void handleOpenEmulatorApp(
+                  selectedGame.source === 'ps3' ? 'rpcs3' : 'pcsx2',
+                );
+              }
+            : undefined
+        }
         onRemoveGame={handleRemoveSelectedGame}
       />
 
@@ -2896,7 +3536,11 @@ export default function App() {
           ];
           setWishlist(merged);
           persistUpdate({ wishlist: merged });
-          pushNotification('Steam Wishlist Synced', `${items.length} items imported.`, 'trophy');
+          pushNotification(
+            tr('Steam Wishlist Synced', 'Liste de souhaits Steam synchronisée'),
+            tr(`${items.length} items imported.`, `${items.length} éléments importés.`),
+            'trophy',
+          );
         }}
         onSendMessageToFriend={handleSendMessageToFriend}
         onStartVoiceCall={handleStartDirectVoiceCall}
@@ -2953,10 +3597,10 @@ export default function App() {
                   id="power-menu-title"
                   className="font-display text-lg font-semibold text-white"
                 >
-                  Power &amp; Session
+                  {t('Power & Session')}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Switch active user or close AetherPlay cleanly
+                  {t('Switch active user or close AetherPlay cleanly')}
                 </p>
               </div>
             </div>
@@ -2970,7 +3614,7 @@ export default function App() {
                 onClick={() => void handleExitApp()}
                 className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-xs font-semibold text-rose-100 transition-colors"
               >
-                <span>Close AetherPlay (Exit to Windows)</span>
+                <span>{t('Close AetherPlay (Exit to Windows)')}</span>
                 <Power className="w-4 h-4" />
               </button>
 
@@ -3006,7 +3650,7 @@ export default function App() {
                 }}
                 className="w-full flex items-center justify-between gap-2 px-4 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-medium text-white transition-colors"
               >
-                <span>Switch Aether Account</span>
+                <span>{t('Switch Aether Account')}</span>
                 <Users className="w-4 h-4 text-sky-300" />
               </button>
 
@@ -3020,7 +3664,7 @@ export default function App() {
                 }}
                 className="w-full py-2.5 rounded-xl bg-black/40 hover:bg-white/10 border border-white/10 text-xs text-slate-300 transition-colors"
               >
-                Cancel
+                {t('Cancel')}
               </button>
             </div>
           </div>

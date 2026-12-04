@@ -10,13 +10,54 @@ const {fetchGamingNews} = require('./electron/newsFetcher.js');
 
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, '.', '');
-  const supabaseUrl = env.VITE_SUPABASE_URL || env.SUPABASE_URL || '';
-  const supabaseAnonKey = env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '';
-  const giphyApiKey = env.VITE_GIPHY_API_KEY || env.GIPHY_API_KEY || '';
-  const tenorApiKey = env.VITE_TENOR_API_KEY || env.TENOR_API_KEY || '';
+  const extractFromConfigJs = (content: string, constName: string, propName: string): string => {
+    const constMatch = content.match(new RegExp(`(?:const|let|var)\\s+${constName}\\s*=([^;]+);`));
+    if (constMatch) {
+      const literals = Array.from(constMatch[1].matchAll(/['"`]([^'"`\r\n]+)['"`]/g)).map((m) =>
+        m[1].trim(),
+      );
+      const candidate = literals.reverse().find((v) => v && !v.startsWith('VITE_'));
+      if (candidate) return candidate;
+    }
+    const propMatch = content.match(new RegExp(`${propName}\\s*:\\s*['"\`]([^'"\`\\r\\n]+)['"\`]`));
+    if (propMatch && propMatch[1].trim()) return propMatch[1].trim();
+    return '';
+  };
+
+  let legacyConfigContent = '';
+  const legacyConfigJsPath = path.resolve(__dirname, 'src/config.js');
+  if (fs.existsSync(legacyConfigJsPath)) {
+    try {
+      legacyConfigContent = fs.readFileSync(legacyConfigJsPath, 'utf8');
+    } catch {
+    }
+  }
+
+  const supabaseUrl =
+    env.VITE_SUPABASE_URL ||
+    env.SUPABASE_URL ||
+    (legacyConfigContent ? extractFromConfigJs(legacyConfigContent, 'SUPABASE_URL', 'supabaseUrl') : '') ||
+    '';
+  const supabaseAnonKey =
+    env.VITE_SUPABASE_ANON_KEY ||
+    env.SUPABASE_ANON_KEY ||
+    (legacyConfigContent
+      ? extractFromConfigJs(legacyConfigContent, 'SUPABASE_ANON_KEY', 'supabaseAnonKey')
+      : '') ||
+    '';
+  const giphyApiKey =
+    env.VITE_GIPHY_API_KEY ||
+    env.GIPHY_API_KEY ||
+    (legacyConfigContent ? extractFromConfigJs(legacyConfigContent, 'GIPHY_API_KEY', 'giphyApiKey') : '') ||
+    '';
+  const tenorApiKey =
+    env.VITE_TENOR_API_KEY ||
+    env.TENOR_API_KEY ||
+    (legacyConfigContent ? extractFromConfigJs(legacyConfigContent, 'TENOR_API_KEY', 'tenorApiKey') : '') ||
+    '';
 
   const pkgJsonPath = path.resolve(__dirname, 'package.json');
-  let appVersion = '1.0.6';
+  let appVersion = '1.1.2';
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
     if (pkg?.version) appVersion = String(pkg.version);

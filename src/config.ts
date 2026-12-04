@@ -1,8 +1,16 @@
-const SUPABASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) || '';
+const RAW_SUPABASE_URL =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
+  'https://ysontpbqljffotjcoqus.supabase.co';
+
+const SUPABASE_URL = RAW_SUPABASE_URL.trim()
+  .replace(/\/rest\/v1\/?$/i, '')
+  .replace(/\/+$/, '');
 
 const SUPABASE_ANON_KEY =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) || '';
+  (
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
+    'sb_publishable_hFtvMR1LukEvIuY13kXWrw_axXq0n6A'
+  ).trim();
 
 const GIPHY_API_KEY =
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GIPHY_API_KEY) || '';

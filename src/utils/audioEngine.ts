@@ -232,10 +232,10 @@ class ConsoleAudioEngine {
       lpf.Q.value = 0.55;
 
       const reverb = ctx.createConvolver();
-      reverb.buffer = this.buildStereoHallImpulse(ctx, 2.8, 2.6);
+      reverb.buffer = this.buildStereoHallImpulse(ctx, 1.35, 2.6);
 
       const reverbWet = ctx.createGain();
-      reverbWet.gain.value = 0.34;
+      reverbWet.gain.value = 0.24;
 
       const musicGain = ctx.createGain();
       musicGain.gain.value = this.getEffectiveMusicGainValue();
@@ -253,17 +253,9 @@ class ConsoleAudioEngine {
 
       musicGain.connect(lpf);
       lpf.connect(master);
-      lpf.connect(reverb);
-      reverb.connect(reverbWet);
-      reverbWet.connect(master);
 
       sfxGain.connect(sfxFilter);
       sfxFilter.connect(master);
-
-      const sfxReverbSend = ctx.createGain();
-      sfxReverbSend.gain.value = 0.14;
-      sfxFilter.connect(sfxReverbSend);
-      sfxReverbSend.connect(reverb);
 
       master.connect(ctx.destination);
       alertGain.connect(ctx.destination);

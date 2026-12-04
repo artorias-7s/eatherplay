@@ -4,6 +4,7 @@ import {
   useController,
   useControllerScopeActions,
 } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import {
   SAFE_EMOJI_ENTRIES,
   SAFE_PG_GIFS,
@@ -27,6 +28,7 @@ interface TypingDotsBubbleProps {
 export const TypingDotsBubble: React.FC<TypingDotsBubbleProps> = ({
   participants,
 }) => {
+  const { tr } = useLanguage();
   if (participants.length === 0) return null;
 
   const choosingGifUsers = participants.filter((p) => p.kind === 'choosing_gif');
@@ -34,11 +36,19 @@ export const TypingDotsBubble: React.FC<TypingDotsBubbleProps> = ({
   let statusText = '';
   if (participants.length === 1) {
     statusText =
-      primary.kind === 'choosing_gif' ? 'is choosing a GIF' : 'is typing';
+      primary.kind === 'choosing_gif'
+        ? tr('is choosing a GIF', 'choisit un GIF')
+        : tr('is typing', 'écrit');
   } else if (choosingGifUsers.length > 0) {
-    statusText = `${participants.length} people typing / choosing a GIF`;
+    statusText = tr(
+      `${participants.length} people typing / choosing a GIF`,
+      `${participants.length} personnes écrivent / choisissent un GIF`,
+    );
   } else {
-    statusText = `${participants.length} people typing`;
+    statusText = tr(
+      `${participants.length} people typing`,
+      `${participants.length} personnes écrivent`,
+    );
   }
 
   return (
@@ -196,6 +206,7 @@ export const SearchableEmojiPicker: React.FC<SearchableEmojiPickerProps> = ({
   compact = false,
 }) => {
   const [query, setQuery] = useState('');
+  const { tr } = useLanguage();
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -215,14 +226,17 @@ export const SearchableEmojiPicker: React.FC<SearchableEmojiPickerProps> = ({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search emojis (fire, trophy, gg, lol)..."
+          placeholder={tr(
+            'Search emojis (fire, trophy, gg, lol)...',
+            'Rechercher un emoji (fire, trophy, gg, lol)...',
+          )}
           className="w-full bg-black/50 border border-white/10 rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-white placeholder:text-slate-500"
         />
       </div>
 
       {filtered.length === 0 ? (
         <p className="text-[11px] text-slate-400 text-center py-3">
-          No matching safe emojis found.
+          {tr('No matching safe emojis found.', 'Aucun emoji correspondant trouvé.')}
         </p>
       ) : (
         <div className="max-h-36 overflow-y-auto launcher-scroll flex flex-wrap gap-1">
@@ -248,13 +262,13 @@ export const SearchableEmojiPicker: React.FC<SearchableEmojiPickerProps> = ({
 
 let cachedTrendingGifs: SafeGifItem[] | null = null;
 
-const GIF_QUICK_TAGS: { label: string; query: string }[] = [
-  { label: 'Trending', query: '' },
-  { label: 'GG', query: 'gg' },
-  { label: 'Victory', query: 'victory' },
-  { label: 'Funny', query: 'funny' },
-  { label: 'Hype', query: 'hype' },
-  { label: 'Gaming', query: 'gaming' },
+const GIF_QUICK_TAGS: { labelEn: string; labelFr: string; query: string }[] = [
+  { labelEn: 'Trending', labelFr: 'Tendances', query: '' },
+  { labelEn: 'GG', labelFr: 'GG', query: 'gg' },
+  { labelEn: 'Victory', labelFr: 'Victoire', query: 'victory' },
+  { labelEn: 'Funny', labelFr: 'Drôle', query: 'funny' },
+  { labelEn: 'Hype', labelFr: 'Hype', query: 'hype' },
+  { labelEn: 'Gaming', labelFr: 'Gaming', query: 'gaming' },
 ];
 
 export const GIF_PICKER_VISIBLE_TARGET = 4;
@@ -278,7 +292,8 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
   );
   const [searching, setSearching] = useState(!cachedTrendingGifs);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
-  const { gamepadConnected, rightStickRef, subscribeRightStick } = useController();
+  const { gamepadConnected } = useController();
+  const { t, tr } = useLanguage();
 
   useControllerScopeActions(
     'modal',
@@ -299,49 +314,6 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose, variant]);
-
-  useEffect(() => {
-    let targetY = rightStickRef.current.y;
-    let rafId = 0;
-    let lastTime = 0;
-
-    const tick = (now: number) => {
-      const prev = lastTime || now;
-      const dt = Math.min(0.05, Math.max(0.004, (now - prev) / 1000));
-      lastTime = now;
-
-      const container = gridScrollRef.current;
-      if (container && Math.abs(targetY) > 0.14) {
-        const speedPxPerSec = 680;
-        container.scrollTop += targetY * speedPxPerSec * dt;
-        rafId = window.requestAnimationFrame(tick);
-      } else {
-        rafId = 0;
-        lastTime = 0;
-      }
-    };
-
-    const ensureLoop = () => {
-      if (!rafId && Math.abs(targetY) > 0.14) {
-        lastTime = performance.now();
-        rafId = window.requestAnimationFrame(tick);
-      }
-    };
-
-    if (Math.abs(targetY) > 0.14) {
-      ensureLoop();
-    }
-
-    const unsubscribe = subscribeRightStick((_sx, sy) => {
-      targetY = sy;
-      ensureLoop();
-    });
-
-    return () => {
-      unsubscribe();
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [rightStickRef, subscribeRightStick]);
 
   useEffect(() => {
     let cancelled = false;
@@ -420,13 +392,16 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
             GIFs
           </h3>
           <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-semibold text-emerald-300 shrink-0">
-            PG Safe
+            {tr('PG Safe', 'Tout public')}
           </span>
           {gifs.length > GIF_PICKER_VISIBLE_TARGET && (
             <span className="hidden sm:inline-flex text-[11px] text-slate-400 truncate">
               {gamepadConnected
-                ? 'Right Stick ↕ or Scroll for more'
-                : 'Scroll down/up for more'}
+                ? tr(
+                    'Right Stick ↕ or Scroll for more',
+                    'Stick droit ↕ ou défiler pour voir plus',
+                  )
+                : tr('Scroll down/up for more', 'Faites défiler pour voir plus')}
             </span>
           )}
         </div>
@@ -439,8 +414,8 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
                 onClick={() =>
                   gridScrollRef.current?.scrollBy({ top: -220, behavior: 'smooth' })
                 }
-                aria-label="Scroll GIFs Up"
-                title="Scroll Up"
+                aria-label={tr('Scroll GIFs Up', 'Défiler les GIF vers le haut')}
+                title={tr('Scroll Up', 'Monter')}
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition-colors"
               >
                 <ChevronUp className="w-4 h-4" />
@@ -450,8 +425,8 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
                 onClick={() =>
                   gridScrollRef.current?.scrollBy({ top: 220, behavior: 'smooth' })
                 }
-                aria-label="Scroll GIFs Down"
-                title="Scroll Down"
+                aria-label={tr('Scroll GIFs Down', 'Défiler les GIF vers le bas')}
+                title={tr('Scroll Down', 'Descendre')}
                 className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition-colors"
               >
                 <ChevronDown className="w-4 h-4" />
@@ -462,7 +437,7 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close GIF Picker"
+              aria-label={tr('Close GIF Picker', 'Fermer le sélecteur de GIF')}
               className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 hover:text-white transition-colors"
             >
               <X className="w-4 h-4" />
@@ -479,7 +454,10 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
             autoFocus={variant === 'modal'}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search GIFs (gta 6, elden ring, memes, gg)..."
+            placeholder={tr(
+              'Search GIFs (gta 6, elden ring, memes, gg)...',
+              'Rechercher des GIF (gta 6, elden ring, memes, gg)...',
+            )}
             className="w-full bg-black/55 border border-white/15 rounded-xl pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-slate-500"
           />
         </div>
@@ -489,7 +467,7 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
             const active = query.trim().toLowerCase() === tag.query;
             return (
               <button
-                key={tag.label}
+                key={tag.labelEn}
                 type="button"
                 onClick={() => setQuery(tag.query)}
                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
@@ -498,7 +476,7 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
                     : 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-300 hover:text-white'
                 }`}
               >
-                {tag.label}
+                {tr(tag.labelEn, tag.labelFr)}
               </button>
             );
           })}
@@ -508,18 +486,24 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
       {searching ? (
         <div className="h-[416px] sm:h-[448px] flex items-center justify-center">
           <p className="text-xs text-slate-400">
-            {query.trim() ? 'Searching GIFs...' : 'Loading trending GIFs...'}
+            {query.trim()
+              ? tr('Searching GIFs...', 'Recherche de GIF...')
+              : tr('Loading trending GIFs...', 'Chargement des GIF tendances...')}
           </p>
         </div>
       ) : gifs.length === 0 ? (
         <div className="h-[416px] sm:h-[448px] flex items-center justify-center">
           <p className="text-xs text-slate-400">
-            No safe GIFs matched that search.
+            {tr(
+              'No safe GIFs matched that search.',
+              'Aucun GIF sûr ne correspond à cette recherche.',
+            )}
           </p>
         </div>
       ) : (
         <div
           ref={gridScrollRef}
+          data-right-stick-scroll="primary"
           className={`${
             variant === 'modal'
               ? 'h-[416px] sm:h-[448px]'
@@ -563,7 +547,7 @@ export const SearchableGifPicker: React.FC<SearchableGifPickerProps> = ({
         className="fixed inset-0 z-[85] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 sm:p-6"
         role="dialog"
         aria-modal="true"
-        aria-label="Choose a GIF"
+        aria-label={t('Choose a GIF')}
         onClick={() => onClose?.()}
       >
         {pickerBody}

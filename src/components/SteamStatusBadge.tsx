@@ -1,4 +1,5 @@
 import React from 'react';
+import { useLanguage } from '../context/LanguageContext';
 
 interface SteamStatusBadgeProps {
   linked: boolean;
@@ -28,11 +29,12 @@ export const SteamStatusBadge: React.FC<SteamStatusBadgeProps> = ({
   syncing = false,
   onClick,
 }) => {
+  const { tr } = useLanguage();
   const label = linked
     ? personaName
-      ? `Steam Linked • ${personaName}`
-      : 'Steam Linked'
-    : 'Steam Not Linked';
+      ? `${tr('Steam Linked', 'Steam lié')} • ${personaName}`
+      : tr('Steam Linked', 'Steam lié')
+    : tr('Steam Not Linked', 'Steam non lié');
 
   return (
     <button
@@ -42,8 +44,11 @@ export const SteamStatusBadge: React.FC<SteamStatusBadgeProps> = ({
       onClick={onClick}
       title={
         linked
-          ? `${label} — Click to view or refresh synced Steam library`
-          : 'Steam Not Linked — Click to configure Steam Web API Key & SteamID64 in Settings'
+          ? `${label} — ${tr('Click to view or refresh synced Steam library', 'Cliquez pour afficher ou actualiser votre bibliothèque Steam')}`
+          : tr(
+              'Steam Not Linked — Click to configure Steam Web API Key & SteamID64 in Settings',
+              'Steam non lié — Cliquez pour configurer la clé API Steam et le SteamID64 dans les paramètres',
+            )
       }
       className={`inline-flex items-center gap-1.5 rounded-xl border transition-all cursor-pointer select-none ${
         compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-1 text-xs'

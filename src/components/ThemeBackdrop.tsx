@@ -33,6 +33,11 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const parallaxRef = useRef<HTMLDivElement | null>(null);
+  const slotRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
+  const imgRefs = useRef<[HTMLImageElement | null, HTMLImageElement | null]>([null, null]);
+  const fadeAnimsRef = useRef<[Animation | null, Animation | null]>([null, null]);
+  const kenBurnsAnimsRef = useRef<[Animation | null, Animation | null]>([null, null]);
+
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
   const { activeScope, launcherZone, rightStickRef, subscribeRightStick } = useController();
   const stickCarouselActive =
@@ -41,25 +46,80 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
   const isDynamicGameArt = backgroundMode === 'dynamic-game';
   const resolvedHeroUrl = isDynamicGameArt ? dynamicHeroUrl || '' : '';
 
-  const [heroSlots, setHeroSlots] = useState<[string, string]>([
-    resolvedHeroUrl,
-    '',
-  ]);
-  const [slotEpochs, setSlotEpochs] = useState<[number, number]>([
-    resolvedHeroUrl ? 1 : 0,
-    0,
-  ]);
-  const [visibleSlot, setVisibleSlot] = useState<0 | 1 | null>(
-    resolvedHeroUrl ? 0 : null,
-  );
+  const [heroSlots, setHeroSlots] = useState<[string, string]>(['', '']);
+  const [visibleSlot, setVisibleSlot] = useState<0 | 1 | null>(null);
   const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+
   const failedUrlsRef = useRef<Record<string, boolean>>({});
-  const activeUrlRef = useRef<string>(resolvedHeroUrl);
-  const requestedUrlRef = useRef<string>(resolvedHeroUrl);
-  const activeSlotRef = useRef<0 | 1>(0);
+  const activeUrlRef = useRef<string>('');
+  const requestedUrlRef = useRef<string>('');
+  const activeSlotRef = useRef<0 | 1 | null>(null);
   const loadSeqRef = useRef<number>(0);
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
 
   useEffect(() => {
+    const cancelSlotAnimations = (slotIdx: 0 | 1) => {
+      try {
+        fadeAnimsRef.current[slotIdx]?.cancel();
+      } catch {
+      }
+      fadeAnimsRef.current[slotIdx] = null;
+      try {
+        kenBurnsAnimsRef.current[slotIdx]?.cancel();
+      } catch {
+      }
+      kenBurnsAnimsRef.current[slotIdx] = null;
+    };
+
+    const fadeOutSlot = (slotIdx: 0 | 1, durationMs: number, onDone?: () => void) => {
+      const slotEl = slotRefs.current[slotIdx];
+      if (!slotEl) {
+        onDone?.();
+        return;
+      }
+      try {
+        fadeAnimsRef.current[slotIdx]?.cancel();
+      } catch {
+      }
+      fadeAnimsRef.current[slotIdx] = null;
+
+      if (pausedRef.current || typeof slotEl.animate !== 'function') {
+        slotEl.style.opacity = '0';
+        onDone?.();
+        return;
+      }
+
+      const computedOpacity = Number.parseFloat(getComputedStyle(slotEl).opacity || '1');
+      const startOpacity = Number.isFinite(computedOpacity) ? computedOpacity : 1;
+      if (startOpacity <= 0.01) {
+        slotEl.style.opacity = '0';
+        onDone?.();
+        return;
+      }
+
+      const anim = slotEl.animate(
+        [{ opacity: startOpacity }, { opacity: 0 }],
+        {
+          duration: durationMs,
+          easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+          fill: 'forwards',
+        },
+      );
+      fadeAnimsRef.current[slotIdx] = anim;
+      anim.onfinish = () => {
+        if (fadeAnimsRef.current[slotIdx] === anim) {
+          fadeAnimsRef.current[slotIdx] = null;
+        }
+        slotEl.style.opacity = '0';
+        try {
+          anim.cancel();
+        } catch {
+        }
+        onDone?.();
+      };
+    };
+
     let cancelled = false;
     let rafId1 = 0;
     let rafId2 = 0;
@@ -70,17 +130,32 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
     requestedUrlRef.current = resolvedHeroUrl;
 
     if (!isDynamicGameArt || !resolvedHeroUrl) {
+      const prevSlot = activeSlotRef.current;
       activeUrlRef.current = '';
+      activeSlotRef.current = null;
       setVisibleSlot(null);
+
       if (!isDynamicGameArt) {
+        cancelSlotAnimations(0);
+        cancelSlotAnimations(1);
+        if (slotRefs.current[0]) slotRefs.current[0].style.opacity = '0';
+        if (slotRefs.current[1]) slotRefs.current[1].style.opacity = '0';
         setHeroSlots(['', '']);
-      } else {
+      } else if (prevSlot !== null) {
+        fadeOutSlot(prevSlot, 460, () => {
+          if (!cancelled && loadSeqRef.current === seq) {
+            setHeroSlots(['', '']);
+          }
+        });
         cleanupTimer = window.setTimeout(() => {
           if (!cancelled && loadSeqRef.current === seq) {
             setHeroSlots(['', '']);
           }
-        }, 520);
+        }, 560);
+      } else {
+        setHeroSlots(['', '']);
       }
+
       return () => {
         cancelled = true;
         if (cleanupTimer) window.clearTimeout(cleanupTimer);
@@ -94,16 +169,19 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
       return;
     }
 
-    // Fade previous artwork out first so the new artwork never pops in abruptly on switch
-    setVisibleSlot(null);
-
     if (failedUrlsRef.current[resolvedHeroUrl]) {
+      const prevSlot = activeSlotRef.current;
       activeUrlRef.current = '';
+      activeSlotRef.current = null;
+      setVisibleSlot(null);
+      if (prevSlot !== null) {
+        fadeOutSlot(prevSlot, 420);
+      }
       cleanupTimer = window.setTimeout(() => {
         if (!cancelled && loadSeqRef.current === seq) {
           setHeroSlots(['', '']);
         }
-      }, 520);
+      }, 500);
       return () => {
         cancelled = true;
         if (cleanupTimer) window.clearTimeout(cleanupTimer);
@@ -118,19 +196,23 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
       ) {
         return;
       }
-      const nextSlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+
+      const prevSlot = activeSlotRef.current;
+      const nextSlot: 0 | 1 = prevSlot === 0 ? 1 : 0;
       const oldSlot: 0 | 1 = nextSlot === 0 ? 1 : 0;
+
       activeUrlRef.current = resolvedHeroUrl;
       activeSlotRef.current = nextSlot;
+
+      cancelSlotAnimations(nextSlot);
+      if (slotRefs.current[nextSlot]) {
+        slotRefs.current[nextSlot]!.style.opacity = '0';
+      }
 
       setHeroSlots((prev) =>
         nextSlot === 0 ? [resolvedHeroUrl, prev[1]] : [prev[0], resolvedHeroUrl],
       );
-      setSlotEpochs((prev) =>
-        nextSlot === 0 ? [prev[0] + 1, prev[1]] : [prev[0], prev[1] + 1],
-      );
 
-      // Paint two frames at opacity: 0 on a promoted layer before triggering the CSS fade-in
       rafId1 = window.requestAnimationFrame(() => {
         if (
           cancelled ||
@@ -141,29 +223,97 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         }
         rafId2 = window.requestAnimationFrame(() => {
           if (
-            !cancelled &&
-            loadSeqRef.current === seq &&
-            activeSlotRef.current === nextSlot
+            cancelled ||
+            loadSeqRef.current !== seq ||
+            activeSlotRef.current !== nextSlot
           ) {
-            setVisibleSlot(nextSlot);
+            return;
           }
+
+          setVisibleSlot(nextSlot);
+          const nextSlotEl = slotRefs.current[nextSlot];
+          const nextImgEl = imgRefs.current[nextSlot];
+
+          if (nextSlotEl) {
+            if (!pausedRef.current && typeof nextSlotEl.animate === 'function') {
+              nextSlotEl.style.opacity = '0';
+              const fadeAnim = nextSlotEl.animate(
+                [{ opacity: 0 }, { opacity: 1 }],
+                {
+                  duration: 920,
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  fill: 'forwards',
+                },
+              );
+              fadeAnimsRef.current[nextSlot] = fadeAnim;
+              fadeAnim.onfinish = () => {
+                if (fadeAnimsRef.current[nextSlot] === fadeAnim) {
+                  fadeAnimsRef.current[nextSlot] = null;
+                }
+                nextSlotEl.style.opacity = '1';
+                try {
+                  fadeAnim.cancel();
+                } catch {
+                }
+              };
+            } else {
+              nextSlotEl.style.opacity = '1';
+            }
+          }
+
+          if (nextImgEl) {
+            if (!pausedRef.current && typeof nextImgEl.animate === 'function') {
+              const kbAnim = nextImgEl.animate(
+                [
+                  { transform: 'scale3d(1.045, 1.045, 1)' },
+                  { transform: 'scale3d(1, 1, 1)' },
+                ],
+                {
+                  duration: 2600,
+                  easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+                  fill: 'forwards',
+                },
+              );
+              kenBurnsAnimsRef.current[nextSlot] = kbAnim;
+              kbAnim.onfinish = () => {
+                if (kenBurnsAnimsRef.current[nextSlot] === kbAnim) {
+                  kenBurnsAnimsRef.current[nextSlot] = null;
+                }
+                nextImgEl.style.transform = 'scale3d(1, 1, 1)';
+                try {
+                  kbAnim.cancel();
+                } catch {
+                }
+              };
+            } else {
+              nextImgEl.style.transform = 'scale3d(1, 1, 1)';
+            }
+          }
+
+          if (prevSlot !== null && prevSlot === oldSlot) {
+            fadeOutSlot(oldSlot, 640);
+          }
+
+          cleanupTimer = window.setTimeout(() => {
+            if (
+              !cancelled &&
+              loadSeqRef.current === seq &&
+              activeSlotRef.current === nextSlot
+            ) {
+              cancelSlotAnimations(oldSlot);
+              if (slotRefs.current[oldSlot]) {
+                slotRefs.current[oldSlot]!.style.opacity = '0';
+              }
+              setHeroSlots((prev) =>
+                oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
+              );
+            }
+          }, 960);
         });
       });
-
-      cleanupTimer = window.setTimeout(() => {
-        if (
-          !cancelled &&
-          loadSeqRef.current === seq &&
-          activeSlotRef.current === nextSlot
-        ) {
-          setHeroSlots((prev) =>
-            oldSlot === 0 ? ['', prev[1]] : [prev[0], ''],
-          );
-        }
-      }, 650);
     };
 
-    // Deliberate 260ms settle beat when switching games: skips intermediate high-res decodes during rapid scrolling
+    // Short settle beat skips redundant high-res decodes when rapidly scrubbing the carousel
     settleTimer = window.setTimeout(() => {
       if (
         cancelled ||
@@ -189,17 +339,22 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         failedUrlsRef.current[resolvedHeroUrl] = true;
         setFailedUrls((prev) => ({ ...prev, [resolvedHeroUrl]: true }));
         if (requestedUrlRef.current === resolvedHeroUrl) {
+          const prevSlot = activeSlotRef.current;
           activeUrlRef.current = '';
+          activeSlotRef.current = null;
           setVisibleSlot(null);
+          if (prevSlot !== null) {
+            fadeOutSlot(prevSlot, 420);
+          }
           cleanupTimer = window.setTimeout(() => {
             if (!cancelled && loadSeqRef.current === seq) {
               setHeroSlots(['', '']);
             }
-          }, 520);
+          }, 500);
         }
       };
       preload.src = resolvedHeroUrl;
-    }, 260);
+    }, 180);
 
     return () => {
       cancelled = true;
@@ -215,54 +370,82 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
   }, [isDynamicGameArt, resolvedHeroUrl]);
 
   useEffect(() => {
+    if (!paused) return;
+    ([0, 1] as const).forEach((slotIdx) => {
+      try {
+        fadeAnimsRef.current[slotIdx]?.finish();
+      } catch {
+      }
+      fadeAnimsRef.current[slotIdx] = null;
+      try {
+        kenBurnsAnimsRef.current[slotIdx]?.finish();
+      } catch {
+      }
+      kenBurnsAnimsRef.current[slotIdx] = null;
+    });
+  }, [paused]);
+
+  const stickCarouselActiveRef = useRef(stickCarouselActive);
+  stickCarouselActiveRef.current = stickCarouselActive;
+  const ensureParallaxLoopRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    ensureParallaxLoopRef.current?.();
+  }, [stickCarouselActive]);
+
+  useEffect(() => {
     const el = parallaxRef.current;
     if (!el) return;
-    if (!isDynamicGameArt || paused || !stickCarouselActive) {
-      el.style.transform = 'perspective(1200px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) scale3d(1, 1, 1)';
+    if (!isDynamicGameArt || paused) {
+      el.style.transform = 'none';
       return;
     }
 
-    let targetX = rightStickRef.current.x;
-    let targetY = rightStickRef.current.y;
+    let targetX = stickCarouselActiveRef.current ? rightStickRef.current.x : 0;
+    let targetY = stickCarouselActiveRef.current ? rightStickRef.current.y : 0;
     let curX = 0;
     let curY = 0;
     let rafId = 0;
     let lastTime = 0;
 
-    const applyTransform = (x: number, y: number) => {
+    const applyTransform = (x: number, y: number, active: boolean) => {
       const node = parallaxRef.current;
       if (!node) return;
-      const tx = (-x * 10).toFixed(2);
-      const ty = (-y * 8).toFixed(2);
-      const rx = (-y * 1.6).toFixed(3);
-      const ry = (x * 1.6).toFixed(3);
-      node.style.transform = `perspective(1200px) translate3d(${tx}px, ${ty}px, 0) rotateX(${rx}deg) rotateY(${ry}deg) scale3d(1.035, 1.035, 1)`;
+      if (!active) {
+        node.style.transform = 'translate3d(0, 0, 0) scale3d(1.035, 1.035, 1)';
+        return;
+      }
+      const tx = (-x * 12).toFixed(2);
+      const ty = (-y * 9).toFixed(2);
+      node.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale3d(1.035, 1.035, 1)`;
     };
 
     const tick = (now: number) => {
       const prev = lastTime || now;
-      const dt = Math.min(0.05, Math.max(0.004, (now - prev) / 1000));
+      const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
       lastTime = now;
+      const desiredX = stickCarouselActiveRef.current ? targetX : 0;
+      const desiredY = stickCarouselActiveRef.current ? targetY : 0;
       const alpha = 1 - Math.exp(-10 * dt);
-      curX += (targetX - curX) * alpha;
-      curY += (targetY - curY) * alpha;
+      curX += (desiredX - curX) * alpha;
+      curY += (desiredY - curY) * alpha;
 
       const settled =
-        Math.abs(targetX) < 0.001 &&
-        Math.abs(targetY) < 0.001 &&
+        Math.abs(desiredX) < 0.001 &&
+        Math.abs(desiredY) < 0.001 &&
         Math.abs(curX) < 0.0015 &&
         Math.abs(curY) < 0.0015;
 
       if (settled) {
         curX = 0;
         curY = 0;
-        applyTransform(0, 0);
+        applyTransform(0, 0, false);
         rafId = 0;
         lastTime = 0;
         return;
       }
 
-      applyTransform(curX, curY);
+      applyTransform(curX, curY, true);
       rafId = window.requestAnimationFrame(tick);
     };
 
@@ -271,23 +454,33 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         rafId = window.requestAnimationFrame(tick);
       }
     };
+    ensureParallaxLoopRef.current = ensureLoop;
 
-    applyTransform(0, 0);
     if (Math.abs(targetX) > 0.001 || Math.abs(targetY) > 0.001) {
       ensureLoop();
+    } else {
+      applyTransform(0, 0, false);
     }
 
     const unsubscribe = subscribeRightStick((sx, sy) => {
-      targetX = sx;
-      targetY = sy;
-      ensureLoop();
+      const nx = stickCarouselActiveRef.current ? sx : 0;
+      const ny = stickCarouselActiveRef.current ? sy : 0;
+      targetX = nx;
+      targetY = ny;
+      if (Math.abs(nx) > 0.001 || Math.abs(ny) > 0.001 || Math.abs(curX) > 0.0015 || Math.abs(curY) > 0.0015) {
+        ensureLoop();
+      }
     });
 
     return () => {
+      ensureParallaxLoopRef.current = null;
       unsubscribe();
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (parallaxRef.current) {
+        parallaxRef.current.style.transform = 'none';
+      }
     };
-  }, [isDynamicGameArt, paused, rightStickRef, stickCarouselActive, subscribeRightStick]);
+  }, [isDynamicGameArt, paused, rightStickRef, subscribeRightStick]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -303,7 +496,7 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
     if (backgroundMode !== 'theme' && backgroundMode !== 'dynamic-game') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     if (paused) {
@@ -313,9 +506,44 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
 
     let disposed = false;
     let rafId = 0;
-    let width = (canvas.width = window.innerWidth);
-    let height = (canvas.height = window.innerHeight);
+    let dpr = 1;
+    let width = Math.max(320, window.innerWidth);
+    let height = Math.max(200, window.innerHeight);
+    let windowFocused = typeof document !== 'undefined' ? document.hasFocus() : true;
+
+    const computeCanvasScale = (w: number, h: number) => {
+      const rawDpr = window.devicePixelRatio || 1;
+      // Soft ambient waves & particles upscale cleanly via GPU bilinear filtering, avoiding 2M+ pixel Canvas2D fills on Intel CPUs
+      const budgetScale = Math.sqrt((960 * 540) / Math.max(1, w * h));
+      return Math.max(0.5, Math.min(1.0, rawDpr, budgetScale));
+    };
+
+    const applyCanvasSize = () => {
+      width = Math.max(320, window.innerWidth);
+      height = Math.max(200, window.innerHeight);
+      dpr = computeCanvasScale(width, height);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+    };
+
+    applyCanvasSize();
     let cachedGradients: CanvasGradient[] = [];
+
+    // Pre-render particle dot sprite once per theme to replace 28 arc() tessellations per frame with fast blits
+    const dotSpriteSize = 16;
+    const dotSpriteRadius = 6;
+    const dotSprite = document.createElement('canvas');
+    dotSprite.width = dotSpriteSize;
+    dotSprite.height = dotSpriteSize;
+    const dotCtx = dotSprite.getContext('2d');
+    if (dotCtx) {
+      dotCtx.fillStyle = theme.accentHex;
+      dotCtx.beginPath();
+      dotCtx.arc(dotSpriteSize / 2, dotSpriteSize / 2, dotSpriteRadius, 0, Math.PI * 2);
+      dotCtx.fill();
+    }
 
     const rebuildGradients = () => {
       cachedGradients = [];
@@ -341,42 +569,66 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
 
     const onResize = () => {
       if (!canvas) return;
-      width = canvas.width = window.innerWidth;
-      height = canvas.height = window.innerHeight;
+      applyCanvasSize();
       rebuildGradients();
     };
-    window.addEventListener('resize', onResize);
+    const onWindowFocus = () => {
+      windowFocused = true;
+    };
+    const onWindowBlur = () => {
+      windowFocused = false;
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('focus', onWindowFocus, { passive: true });
+    window.addEventListener('blur', onWindowBlur, { passive: true });
 
-    const particles: Particle[] = Array.from({ length: 42 }, () => ({
+    const particles: Particle[] = Array.from({ length: 28 }, () => ({
       x: Math.random() * width,
       y: Math.random() * height,
-      r: 0.9 + Math.random() * 2.2,
-      vx: (Math.random() - 0.5) * 0.22,
-      vy: -0.15 - Math.random() * 0.28,
-      alpha: 0.16 + Math.random() * 0.45,
+      r: 0.9 + Math.random() * 1.6,
+      vx: (Math.random() - 0.5) * 12,
+      vy: -9 - Math.random() * 14,
+      alpha: 0.18 + Math.random() * 0.45,
       phase: Math.random() * Math.PI * 2,
     }));
 
     let t = 0;
+    let lastDrawAt = 0;
+    const spriteRadiusScale = dotSpriteSize / (dotSpriteRadius * 2);
 
-    const renderFrame = () => {
+    const renderFrame = (now: number) => {
+      rafId = 0;
       if (disposed || document.hidden) {
-        rafId = 0;
         return;
       }
+
+      // Pace ambient backdrop at native 60Hz (skipping redundant 144Hz/240Hz intermediate draws) and ~30fps when unfocused
+      const minFrameMs = windowFocused ? 11.5 : 30;
+      if (lastDrawAt > 0 && now - lastDrawAt < minFrameMs) {
+        rafId = requestAnimationFrame(renderFrame);
+        return;
+      }
+
+      const dtSec =
+        lastDrawAt > 0
+          ? Math.min(0.06, Math.max(0.001, (now - lastDrawAt) / 1000))
+          : 0.0167;
+      lastDrawAt = now;
+
       ctx.clearRect(0, 0, width, height);
 
       if (theme.visualStyle === 'waves' || theme.visualStyle === 'aurora') {
+        const waveStep = Math.max(40, Math.round(width / 18));
         for (let w = 0; w < 3; w++) {
           ctx.beginPath();
           const baseY = height * (0.38 + w * 0.14);
           const amp = height * (0.07 + w * 0.025);
           ctx.moveTo(0, height);
-          for (let x = 0; x <= width; x += 32) {
+          for (let x = 0; x <= width; x += waveStep) {
             const y =
               baseY +
-              Math.sin(x * 0.0022 + t * (0.65 + w * 0.2) + w * 1.6) * amp +
-              Math.cos(x * 0.0011 - t * 0.4) * (amp * 0.45);
+              Math.sin(x * 0.0024 + t * (0.65 + w * 0.2) + w * 1.6) * amp +
+              Math.cos(x * 0.0012 - t * 0.4) * (amp * 0.45);
             ctx.lineTo(x, y);
           }
           ctx.lineTo(width, height);
@@ -389,10 +641,11 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         }
       }
 
-      for (const p of particles) {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.phase += 0.02;
+      for (let i = 0; i < particles.length; i += 1) {
+        const p = particles[i];
+        p.x += p.vx * dtSec;
+        p.y += p.vy * dtSec;
+        p.phase += 1.2 * dtSec;
         if (p.y < -12) {
           p.y = height + 12;
           p.x = Math.random() * width;
@@ -401,15 +654,13 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         if (p.x > width + 12) p.x = -12;
 
         const twinkle = 0.55 + Math.sin(p.phase) * 0.45;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fillStyle = theme.accentHex;
         ctx.globalAlpha = p.alpha * twinkle;
-        ctx.fill();
+        const drawHalf = p.r * spriteRadiusScale;
+        ctx.drawImage(dotSprite, p.x - drawHalf, p.y - drawHalf, drawHalf * 2, drawHalf * 2);
       }
       ctx.globalAlpha = 1;
 
-      t += 0.014;
+      t += 0.84 * dtSec;
       rafId = requestAnimationFrame(renderFrame);
     };
 
@@ -421,6 +672,7 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
           rafId = 0;
         }
       } else if (!rafId) {
+        lastDrawAt = 0;
         rafId = requestAnimationFrame(renderFrame);
       }
     };
@@ -434,6 +686,8 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
       disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('blur', onWindowBlur);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [backgroundMode, theme, paused]);
@@ -452,9 +706,6 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
         <div
           ref={parallaxRef}
           className="absolute inset-0 overflow-hidden"
-          style={{
-            transform: 'perspective(1200px) translate3d(0px, 0px, 0) rotateX(0deg) rotateY(0deg) scale3d(1.035, 1.035, 1)',
-          }}
         >
           {([0, 1] as const).map((slotIdx) => {
             const url = heroSlots[slotIdx];
@@ -464,34 +715,31 @@ const ThemeBackdropInner: React.FC<ThemeBackdropProps> = ({
             return (
               <div
                 key={slotIdx}
-                className={`aether-hero-layer ${
-                  isVisible ? 'aether-hero-layer--visible' : ''
-                } absolute inset-0 overflow-hidden`}
+                ref={(el) => {
+                  slotRefs.current[slotIdx] = el;
+                }}
+                className="aether-hero-layer absolute inset-0 overflow-hidden"
                 style={{
                   zIndex: isVisible ? 2 : 1,
-                  opacity: isVisible ? 1 : 0,
                   transform: 'translate3d(0, 0, 0)',
-                  transition: paused ? 'none' : undefined,
                 }}
               >
                 {hasValidUrl && (
                   <>
                     <img
-                      key={`hero-slot-${slotIdx}-${slotEpochs[slotIdx]}`}
+                      ref={(el) => {
+                        imgRefs.current[slotIdx] = el;
+                      }}
                       src={url}
                       alt=""
                       aria-hidden="true"
-                      decoding="async"
+                      decoding="sync"
                       referrerPolicy="no-referrer"
                       onError={() => {
                         failedUrlsRef.current[url] = true;
                         setFailedUrls((prev) => ({ ...prev, [url]: true }));
                       }}
-                      className={`w-full h-full object-cover ${
-                        paused || !isVisible
-                          ? 'aether-hero-kenburns-paused'
-                          : 'aether-hero-kenburns'
-                      }`}
+                      className="aether-hero-kenburns-img w-full h-full object-cover"
                     />
                     <div
                       aria-hidden="true"

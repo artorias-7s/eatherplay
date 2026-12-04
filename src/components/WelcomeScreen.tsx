@@ -10,10 +10,12 @@ import {
   ShieldCheck,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { isSupabaseConfigured } from '../config';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { ThemeId, UserProfile } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import {
@@ -39,6 +41,7 @@ import {
 import { CONSOLE_THEMES } from '../utils/themes';
 import { AvatarMedia } from './AvatarMedia';
 import { ControllerGlyph } from './ControllerGlyph';
+import { DisplayNameText, NameplateBackdrop } from './ProfileCosmetics';
 import { ProfileEffectFrame } from './ProfileEffectFrame';
 import { TermsModal } from './TermsModal';
 import { ThemeBackdrop } from './ThemeBackdrop';
@@ -53,6 +56,7 @@ interface WelcomeScreenProps {
   onSelectSavedAccount: (profile: UserProfile) => Promise<boolean>;
   onRemoveSavedAccount: (profileId: string) => void;
   onAuthenticated: (profile: UserProfile, refreshToken?: string) => void;
+  onExitApp?: () => void | Promise<void>;
 }
 
 type AccountView = 'list' | 'signin' | 'signup' | 'verify';
@@ -76,6 +80,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
   onSelectSavedAccount,
   onRemoveSavedAccount,
   onAuthenticated,
+  onExitApp,
 }) => {
   const [accountView, setAccountView] = useState<AccountView>('list');
 
@@ -96,6 +101,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
   const cloudReady = isSupabaseConfigured();
   const { layout } = useController();
+  const { language, setLanguage, t, tr } = useLanguage();
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
 
   const signupEmailDomain = React.useMemo(() => {
@@ -108,7 +114,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     accountView === 'signup' &&
     signupEmailDomain &&
     isDisposableOrFakeEmailDomain(signupEmailDomain)
-      ? 'Please use a permanent personal email address (Gmail, Outlook, Yahoo, iCloud, etc.).'
+      ? tr(
+          'Please use a permanent personal email address (Gmail, Outlook, Yahoo, iCloud, etc.).',
+          'Veuillez utiliser une adresse e-mail personnelle permanente (Gmail, Outlook, Yahoo, iCloud, etc.).',
+        )
       : null;
 
   useEffect(() => {
@@ -129,7 +138,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       completingSignalRef.current = true;
       setBusy(true);
       setErrorMsg(null);
-      setNoticeMsg('Confirmation received! Opening your Aether Account...');
+      setNoticeMsg(
+        tr(
+          'Confirmation received! Opening your Aether Account...',
+          'Confirmation reçue ! Ouverture de votre compte Aether...',
+        ),
+      );
       try {
         const res = await completeEmailConfirmationFromSignal(signal, {
           fallbackUsername: pendingVerification?.username,
@@ -137,7 +151,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         });
         if (!res.session?.user?.email_confirmed_at) {
           throw new EmailNotConfirmedError(
-            'Email confirmation could not be verified yet. Please click Confirm Account in your email.',
+            tr(
+              'Email confirmation could not be verified yet. Please click Confirm Account in your email.',
+              'La confirmation de l’e-mail n’a pas encore été vérifiée. Cliquez sur Confirmer le compte dans votre e-mail.',
+            ),
           );
         }
         await stopEmailCallbackServer();
@@ -148,7 +165,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         completingSignalRef.current = false;
         setNoticeMsg(null);
         setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to complete email confirmation.',
+          err instanceof Error
+            ? err.message
+            : tr('Unable to complete email confirmation.', 'Impossible de finaliser la confirmation de l’e-mail.'),
         );
         startEmailCallbackServer().catch(() => undefined);
       } finally {
@@ -220,14 +239,22 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
     if (clean.length < 2) {
       setUsernameStatus('invalid');
-      setUsernameFeedback('Gamertag must be at least 2 characters.');
+      setUsernameFeedback(
+        tr(
+          'Gamertag must be at least 2 characters.',
+          'Le Gamertag doit contenir au moins 2 caractères.',
+        ),
+      );
       return;
     }
 
     const safety = evaluateTextSafety(clean);
     if (!safety.allowed) {
       setUsernameStatus('invalid');
-      setUsernameFeedback(safety.reason || 'Gamertag rejected by safety policy.');
+      setUsernameFeedback(
+        safety.reason ||
+          tr('Gamertag rejected by safety policy.', 'Gamertag refusé par les règles de sécurité.'),
+      );
       return;
     }
 
@@ -245,7 +272,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
           } else {
             setUsernameStatus('taken');
             setUsernameFeedback(
-              res.reason || 'That Gamertag is already taken — choose another',
+              res.reason ||
+                tr(
+                  'That Gamertag is already taken — choose another',
+                  'Ce Gamertag est déjà pris — choisissez-en un autre',
+                ),
             );
           }
         })
@@ -298,7 +329,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
+      setErrorMsg(t('Configure Supabase (.env) to enable Aether Accounts'));
       return;
     }
 
@@ -310,7 +341,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         setEmail(prof.email || '');
         setPassword('');
         setNoticeMsg(
-          `Sign in with your password to continue as ${prof.username} (${prof.tagCode}).`,
+          tr(
+            `Sign in with your password to continue as ${prof.username} (${prof.tagCode}).`,
+            `Connectez-vous avec votre mot de passe pour continuer en tant que ${prof.username} (${prof.tagCode}).`,
+          ),
         );
         setAccountView('signin');
       }
@@ -324,7 +358,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
+      setErrorMsg(t('Configure Supabase (.env) to enable Aether Accounts'));
       return;
     }
     setBusy(true);
@@ -354,7 +388,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         setAccountView('verify');
         return;
       }
-      setErrorMsg(err instanceof Error ? err.message : 'Sign in failed.');
+      setErrorMsg(err instanceof Error ? err.message : tr('Sign in failed.', 'Échec de la connexion.'));
     } finally {
       setBusy(false);
     }
@@ -365,29 +399,44 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     setErrorMsg(null);
     setNoticeMsg(null);
     if (!cloudReady) {
-      setErrorMsg('Configure Supabase (.env) to enable Aether Accounts.');
+      setErrorMsg(t('Configure Supabase (.env) to enable Aether Accounts'));
       return;
     }
 
     const cleanName = username.trim();
     const safety = evaluateTextSafety(cleanName);
     if (!safety.allowed) {
-      setErrorMsg(safety.reason || 'Gamertag rejected by safety policy.');
+      setErrorMsg(
+        safety.reason ||
+          tr('Gamertag rejected by safety policy.', 'Gamertag refusé par les règles de sécurité.'),
+      );
       return;
     }
     if (cleanName.length < 2 || cleanName.length > 24) {
-      setErrorMsg('Enter a Gamertag between 2 and 24 characters.');
+      setErrorMsg(
+        tr(
+          'Enter a Gamertag between 2 and 24 characters.',
+          'Entrez un Gamertag entre 2 et 24 caractères.',
+        ),
+      );
       return;
     }
 
     const emailCheck = validateRealEmail(email);
     if (!emailCheck.valid) {
-      setErrorMsg(emailCheck.reason || 'Enter a valid email address.');
+      setErrorMsg(
+        emailCheck.reason || tr('Enter a valid email address.', 'Entrez une adresse e-mail valide.'),
+      );
       return;
     }
 
     if (password.length < 6) {
-      setErrorMsg('Password must be at least 6 characters.');
+      setErrorMsg(
+        tr(
+          'Password must be at least 6 characters.',
+          'Le mot de passe doit contenir au moins 6 caractères.',
+        ),
+      );
       return;
     }
 
@@ -397,7 +446,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       if (!availability.available) {
         setUsernameStatus('taken');
         const reason =
-          availability.reason || 'That Gamertag is already taken — choose another';
+          availability.reason ||
+          tr(
+            'That Gamertag is already taken — choose another',
+            'Ce Gamertag est déjà pris — choisissez-en un autre',
+          );
         setUsernameFeedback(reason);
         setErrorMsg(reason);
         return;
@@ -406,7 +459,11 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       setUsernameFeedback(null);
       setTermsOpen(true);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to validate Gamertag.');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : tr('Unable to validate Gamertag.', 'Impossible de vérifier le Gamertag.'),
+      );
     } finally {
       setBusy(false);
     }
@@ -447,10 +504,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     } catch (err) {
       await stopEmailCallbackServer().catch(() => undefined);
       const message =
-        err instanceof Error ? err.message : 'Aether Account creation failed.';
+        err instanceof Error
+          ? err.message
+          : tr('Aether Account creation failed.', 'Échec de la création du compte Aether.');
       if (/already taken/i.test(message)) {
         setUsernameStatus('taken');
-        setUsernameFeedback('That Gamertag is already taken — choose another');
+        setUsernameFeedback(
+          tr(
+            'That Gamertag is already taken — choose another',
+            'Ce Gamertag est déjà pris — choisissez-en un autre',
+          ),
+        );
       }
       setErrorMsg(message);
     } finally {
@@ -468,10 +532,17 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       const redirectUrl = cb.redirectUrl || pendingVerification.redirectUrl;
       await resendSignupVerificationEmail(pendingVerification.email, redirectUrl);
       setResendCooldownSec(30);
-      setNoticeMsg(`Confirmation link resent to ${pendingVerification.email}.`);
+      setNoticeMsg(
+        tr(
+          `Confirmation link resent to ${pendingVerification.email}.`,
+          `Lien de confirmation renvoyé à ${pendingVerification.email}.`,
+        ),
+      );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to resend confirmation email.',
+        err instanceof Error
+          ? err.message
+          : tr('Unable to resend confirmation email.', 'Impossible de renvoyer l’e-mail de confirmation.'),
       );
     } finally {
       setBusy(false);
@@ -499,17 +570,54 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
     >
       <ThemeBackdrop themeId={themeId} backgroundMode="theme" paused={introActive} />
 
-      <header className="relative z-10 flex items-center justify-between px-[clamp(20px,4vw,56px)] pt-[clamp(18px,3vh,36px)]">
+      <header className="relative z-10 flex flex-wrap items-center justify-between gap-4 px-[clamp(20px,4vw,56px)] pt-[clamp(18px,3vh,36px)]">
         <div className="space-y-1">
           <p className="text-xs uppercase tracking-[0.2em] text-slate-400">
-            Aether Account Selection
+            {t('Aether Account Selection')}
           </p>
           <h1 className="font-display text-[clamp(1.6rem,2.8vw,2.4rem)] font-semibold text-white">
-            Who&apos;s using this controller?
+            {t("Who's using this controller?")}
           </h1>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="group"
+            aria-label={t('Language & Region')}
+            className="inline-flex items-center p-1 rounded-xl bg-[#0B101B]/85 border border-white/15"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                audioEngine.playConfirm();
+                setLanguage('en');
+              }}
+              aria-pressed={language === 'en'}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                language === 'en'
+                  ? 'bg-white text-[#06080D]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                audioEngine.playConfirm();
+                setLanguage('fr');
+              }}
+              aria-pressed={language === 'fr'}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                language === 'fr'
+                  ? 'bg-white text-[#06080D]'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              FR
+            </button>
+          </div>
+
           {onChangeWelcomeAudio && (
             <>
               <button
@@ -517,29 +625,52 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 onClick={handlePickWelcomeMusic}
                 title={
                   welcomeAudioName
-                    ? `Current login music: ${welcomeAudioName}`
-                    : 'Choose custom Welcome & Account Screen music (.mp3, .wav, .ogg)'
+                    ? tr(`Current login music: ${welcomeAudioName}`, `Musique d’accueil actuelle : ${welcomeAudioName}`)
+                    : tr(
+                        'Choose custom Welcome & Account Screen music (.mp3, .wav, .ogg)',
+                        'Choisir une musique personnalisée pour l’écran d’accueil (.mp3, .wav, .ogg)',
+                      )
                 }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-md border border-white/15 text-xs font-medium text-slate-200 transition-colors max-w-[200px]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-xs font-medium text-slate-200 transition-colors max-w-[200px]"
               >
                 <Music className="w-3.5 h-3.5 text-sky-300 shrink-0" />
                 <span className="truncate">
-                  {welcomeAudioName ? welcomeAudioName : 'Login Music'}
+                  {welcomeAudioName ? welcomeAudioName : t('Login Music')}
                 </span>
               </button>
               {welcomeAudioUrl && (
                 <button
                   type="button"
                   onClick={() => onChangeWelcomeAudio('', '')}
-                  title="Reset to built-in Welcome & Account Screen audio"
-                  aria-label="Reset login music"
-                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 backdrop-blur-md border border-white/15 text-slate-300 hover:text-white transition-colors"
+                  title={t('Reset login music')}
+                  aria-label={t('Reset login music')}
+                  className="p-2 rounded-xl bg-[#0B101B]/80 hover:bg-white/15 border border-white/15 text-slate-300 hover:text-white transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               )}
             </>
           )}
+
+          <button
+            type="button"
+            data-focusable="true"
+            data-controller-focusable="true"
+            onClick={() => {
+              audioEngine.playBack();
+              if (onExitApp) {
+                void onExitApp();
+              } else {
+                void window.electronAPI?.quitApp?.();
+              }
+            }}
+            title={t('Close AetherPlay (Exit to Windows)')}
+            aria-label={t('Close AetherPlay (Exit to Windows)')}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0B101B]/80 hover:bg-rose-500/25 border border-white/15 hover:border-rose-400/40 text-xs font-medium text-slate-200 hover:text-rose-100 transition-colors"
+          >
+            <X className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+            <span>{t('Close')}</span>
+          </button>
         </div>
       </header>
 
@@ -557,7 +688,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
               >
                 {!cloudReady && (
                   <div className="max-w-lg mx-auto p-4 rounded-2xl bg-amber-500/10 border border-amber-400/35 text-center text-xs text-amber-200 leading-relaxed">
-                    Configure Supabase (.env) to enable Aether Accounts
+                    {t('Configure Supabase (.env) to enable Aether Accounts')}
                   </div>
                 )}
 
@@ -605,24 +736,42 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                             e.stopPropagation();
                             onRemoveSavedAccount(prof.id);
                           }}
-                          aria-label={`Remove ${prof.username} from device`}
-                          title="Remove from quick sign-in"
+                          aria-label={tr(
+                            `Remove ${prof.username} from device`,
+                            `Retirer ${prof.username} de l’appareil`,
+                          )}
+                          title={t('Remove from quick sign-in')}
                           className="absolute top-0 right-2 w-7 h-7 rounded-full bg-black/75 border border-white/20 flex items-center justify-center text-slate-400 hover:text-rose-300 hover:border-rose-400/50 opacity-80 group-hover:opacity-100 transition-all"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
 
-                        <div className="text-center min-w-0 w-full space-y-0.5">
-                          <p className="text-sm font-semibold text-white truncate">
-                            {busyThis ? 'Signing In...' : prof.username}
-                          </p>
-                          <p className="text-xs font-mono text-slate-300">{prof.tagCode}</p>
+                        <div className="relative overflow-hidden text-center min-w-0 w-full rounded-xl px-2 py-1.5 space-y-0.5">
+                          <NameplateBackdrop
+                            nameplate={prof.nameplate}
+                            accentColor={prof.accentColor}
+                            compact
+                          />
+                          <div className="relative z-10 min-w-0">
+                            <p className="text-sm font-semibold text-white truncate">
+                              {busyThis ? (
+                                t('Signing In...')
+                              ) : (
+                                <DisplayNameText
+                                  username={prof.username}
+                                  fontId={prof.displayNameFont}
+                                  nameplate={prof.nameplate}
+                                />
+                              )}
+                            </p>
+                            <p className="text-xs font-mono text-slate-300">{prof.tagCode}</p>
+                          </div>
                         </div>
                       </div>
                     );
                   })}
 
-                  <div className="flex flex-col items-center gap-3 w-36">
+                  <div className="flex flex-col items-center gap-3 w-40">
                     <button
                       type="button"
                       data-controller-default={savedAccounts.length === 0 ? 'true' : undefined}
@@ -634,14 +783,14 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                         setPassword('');
                         setAccountView('signin');
                       }}
-                      aria-label="Add Aether Account"
-                      className="w-24 h-24 rounded-full border-2 border-dashed border-white/30 hover:border-white/75 bg-white/10 hover:bg-white/15 backdrop-blur-xl flex items-center justify-center text-white transition-all duration-200 hover:scale-105 shadow-xl"
+                      aria-label={t('Add Aether Account')}
+                      className="w-24 h-24 rounded-full border-2 border-dashed border-white/30 hover:border-white/75 bg-[#0B101B]/75 hover:bg-white/15 flex items-center justify-center text-white transition-all duration-200 hover:scale-105 shadow-xl"
                     >
                       <Plus className="w-8 h-8" />
                     </button>
                     <div className="text-center space-y-0.5">
-                      <p className="text-sm font-semibold text-white">Add Aether Account</p>
-                      <p className="text-[11px] text-slate-400">Sign In or Register</p>
+                      <p className="text-sm font-semibold text-white">{t('Add Aether Account')}</p>
+                      <p className="text-[11px] text-slate-400">{t('Sign In or Register')}</p>
                     </div>
                   </div>
                 </div>
@@ -655,20 +804,20 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
-                className="p-7 rounded-2xl border border-white/15 backdrop-blur-xl space-y-4 max-w-lg mx-auto"
+                className="p-7 rounded-2xl border border-white/15 space-y-4 max-w-lg mx-auto shadow-2xl"
                 style={{ backgroundColor: theme.glassTint }}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-xl font-semibold text-white">
                       {accountView === 'signin'
-                        ? 'Aether Account Sign In'
-                        : 'Create Aether Account'}
+                        ? t('Aether Account Sign In')
+                        : t('Create Aether Account')}
                     </h2>
                     <p className="text-xs text-slate-300 mt-0.5">
                       {cloudReady
-                        ? 'Synced Aether Account with sequential #00001 tag'
-                        : 'Configure Supabase (.env) to enable Aether Accounts'}
+                        ? t('Synced Aether Account with sequential #00001 tag')
+                        : t('Configure Supabase (.env) to enable Aether Accounts')}
                     </p>
                   </div>
                   <button
@@ -680,13 +829,13 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     }}
                     className="px-3 py-1.5 rounded-lg text-xs text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
                   >
-                    Back
+                    {t('Back')}
                   </button>
                 </div>
 
                 {!cloudReady && (
                   <p className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-200">
-                    Configure Supabase (.env) to enable Aether Accounts
+                    {t('Configure Supabase (.env) to enable Aether Accounts')}
                   </p>
                 )}
 
@@ -705,7 +854,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 {accountView === 'signup' && (
                   <div className="space-y-1.5">
                     <label htmlFor="aether-gamertag" className="block text-xs text-slate-300">
-                      Gamertag (Assigned sequential #00001 tag)
+                      {t('Gamertag (Assigned sequential #00001 tag)')}
                     </label>
                     <input
                       id="aether-gamertag"
@@ -715,7 +864,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                       maxLength={24}
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder="Choose a unique Gamertag..."
+                      placeholder={t('Choose a unique Gamertag...')}
                       className={`w-full bg-black/45 border rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
                         usernameStatus === 'taken' || usernameStatus === 'invalid'
                           ? 'border-rose-400/70'
@@ -726,7 +875,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     />
                     {usernameStatus === 'checking' && (
                       <p className="text-[11px] text-slate-400">
-                        Checking Gamertag availability...
+                        {t('Checking Gamertag availability...')}
                       </p>
                     )}
                     {usernameFeedback && (
@@ -735,7 +884,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     {usernameStatus === 'available' && (
                       <p className="inline-flex items-center gap-1 text-[11px] text-emerald-300">
                         <CheckCircle2 className="w-3 h-3" />
-                        <span>Gamertag available</span>
+                        <span>{t('Gamertag available')}</span>
                       </p>
                     )}
                   </div>
@@ -743,7 +892,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
                 <div className="space-y-1.5">
                   <label htmlFor="aether-email" className="block text-xs text-slate-300">
-                    Email
+                    {t('Email')}
                   </label>
                   <input
                     id="aether-email"
@@ -752,7 +901,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@gmail.com"
+                    placeholder={tr('you@gmail.com', 'vous@gmail.com')}
                     className={`w-full bg-black/45 border rounded-xl px-4 py-2.5 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
                       signupDisposableError ? 'border-rose-400/70' : 'border-white/15'
                     }`}
@@ -764,7 +913,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
                 <div className="space-y-1.5">
                   <label htmlFor="aether-pass" className="block text-xs text-slate-300">
-                    Password
+                    {t('Password')}
                   </label>
                   <input
                     id="aether-pass"
@@ -778,7 +927,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center justify-between pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -791,12 +940,12 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     {accountView === 'signin' ? (
                       <>
                         <UserPlus className="w-3.5 h-3.5" />
-                        <span>Create Aether Account</span>
+                        <span>{t('Create Aether Account')}</span>
                       </>
                     ) : (
                       <>
                         <LogIn className="w-3.5 h-3.5" />
-                        <span>Already have an Aether Account?</span>
+                        <span>{t('Already have an Aether Account?')}</span>
                       </>
                     )}
                   </button>
@@ -817,10 +966,10 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     <ShieldCheck className="w-4 h-4" />
                     <span>
                       {busy
-                        ? 'Connecting...'
+                        ? t('Connecting...')
                         : accountView === 'signin'
-                          ? 'Sign In'
-                          : 'Review Terms & Continue'}
+                          ? t('Sign In')
+                          : t('Review Terms & Continue')}
                     </span>
                   </button>
                 </div>
@@ -833,7 +982,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 initial={{ opacity: 0, y: 12 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -10 }}
-                className="p-8 rounded-2xl border border-white/15 backdrop-blur-xl space-y-5 max-w-lg mx-auto text-center"
+                className="p-8 rounded-2xl border border-white/15 space-y-5 max-w-lg mx-auto text-center shadow-2xl"
                 style={{ backgroundColor: theme.glassTint }}
               >
                 <div className="w-16 h-16 mx-auto rounded-2xl bg-sky-500/20 border border-sky-400/35 flex items-center justify-center shadow-lg">
@@ -842,21 +991,26 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
 
                 <div className="space-y-2.5">
                   <h2 className="font-display text-2xl font-semibold text-white">
-                    Waiting for Confirmation
+                    {t('Waiting for Confirmation')}
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-                    We sent a confirmation link to{' '}
+                    {tr('We sent a confirmation link to ', 'Nous avons envoyé un lien de confirmation à ')}
                     <span className="font-semibold text-white">
                       {pendingVerification.email}
                     </span>
-                    . Open your email and click Confirm Account to continue.
+                    {tr(
+                      '. Open your email and click Confirm Account to continue.',
+                      '. Ouvrez votre boîte mail et cliquez sur Confirmer le compte pour continuer.',
+                    )}
                   </p>
                 </div>
 
                 <div className="inline-flex items-center justify-center gap-2.5 px-4 py-2 rounded-full bg-sky-500/10 border border-sky-400/25 text-xs font-medium text-sky-200">
                   <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shadow-[0_0_8px_rgba(56,189,248,0.85)]" />
                   <span>
-                    {busy ? 'Opening your Aether Account...' : 'Waiting for email confirmation...'}
+                    {busy
+                      ? tr('Opening your Aether Account...', 'Ouverture de votre compte Aether...')
+                      : tr('Waiting for email confirmation...', 'En attente de confirmation par e-mail...')}
                   </span>
                 </div>
 
@@ -883,8 +1037,8 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     <RotateCcw className="w-3.5 h-3.5" />
                     <span>
                       {resendCooldownSec > 0
-                        ? `Resend Email (${resendCooldownSec}s)`
-                        : 'Resend Email'}
+                        ? tr(`Resend Email (${resendCooldownSec}s)`, `Renvoyer l’e-mail (${resendCooldownSec}s)`)
+                        : tr('Resend Email', 'Renvoyer l’e-mail')}
                     </span>
                   </button>
 
@@ -895,7 +1049,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                     className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-45 border border-white/15 text-xs font-medium text-white transition-colors"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
-                    <span>Back / Cancel</span>
+                    <span>{tr('Back / Cancel', 'Retour / Annuler')}</span>
                   </button>
                 </div>
               </motion.div>
@@ -904,20 +1058,25 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         </div>
       </main>
 
-      <footer className="relative z-10 px-[clamp(20px,4vw,56px)] pb-5 flex items-center justify-between text-xs text-slate-300/80">
-        <span>Aether Accounts · Encrypted local vault ready</span>
+      <footer className="relative z-10 px-[clamp(20px,4vw,56px)] pb-5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300/80">
+        <span>
+          {tr(
+            'Aether Accounts · Encrypted local vault ready',
+            'Comptes Aether · Coffre local chiffré prêt',
+          )}
+        </span>
         <div className="flex items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="dpad" layout={layout} />
-            <span>Navigate</span>
+            <span>{t('Navigate')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="confirm" layout={layout} />
-            <span>Select</span>
+            <span>{t('Select')}</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <ControllerGlyph button="back" layout={layout} />
-            <span>Back</span>
+            <span>{t('Back')}</span>
           </span>
         </div>
       </footer>

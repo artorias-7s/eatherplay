@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useController, useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import {
   LauncherNotification,
   LauncherSettings,
@@ -89,9 +90,10 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
   const [busy, setBusy] = useState(false);
 
   const { layout } = useController();
+  const { t, tr } = useLanguage();
 
   const stepTab = (dir: -1 | 1) => {
-    const idx = OVERLAY_TABS.findIndex((t) => t.id === tab);
+    const idx = OVERLAY_TABS.findIndex((tabItem) => tabItem.id === tab);
     const next = (idx + dir + OVERLAY_TABS.length) % OVERLAY_TABS.length;
     audioEngine.playNavigate();
     setTab(OVERLAY_TABS[next].id);
@@ -119,11 +121,17 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
     try {
       const shot = await captureScreenshotDataUrl();
       setLastCapture({ dataUrl: shot.dataUrl, fileName: shot.fileName });
-      onNotify('Screenshot Captured', `Saved ${shot.fileName}`, 'screenshot');
+      onNotify(
+        tr('Screenshot Captured', 'Capture enregistrée'),
+        tr(`Saved ${shot.fileName}`, `${shot.fileName} enregistrée`),
+        'screenshot',
+      );
     } catch (err) {
       onNotify(
-        'Capture Failed',
-        err instanceof Error ? err.message : 'Unable to capture screen.',
+        tr('Capture Failed', 'Échec de la capture'),
+        err instanceof Error
+          ? err.message
+          : tr('Unable to capture screen.', 'Impossible de capturer l’écran.'),
         'safety',
       );
     } finally {
@@ -134,7 +142,11 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
   const handleForceQuit = async () => {
     if (window.electronAPI) {
       await window.electronAPI.forceQuitActiveGame();
-      onNotify('Game Closed', 'Returned control to launcher.', 'trophy');
+      onNotify(
+        tr('Game Closed', 'Jeu fermé'),
+        tr('Returned control to launcher.', 'Contrôle rendu au lanceur.'),
+        'trophy',
+      );
       onClose();
     }
   };
@@ -166,7 +178,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
       }`}
       role="dialog"
       aria-modal="true"
-      aria-label="In-Game Control Center Overlay"
+      aria-label={tr('In-Game Control Center Overlay', 'Overlay du centre de contrôle en jeu')}
     >
       <div
         className={`w-full rounded-3xl border shadow-2xl overflow-hidden flex flex-col transition-[max-width,height] duration-200 ${
@@ -188,27 +200,30 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
             />
             <div>
               <h2 className="font-display text-base font-semibold text-white">
-                AetherPlay Control Center Overlay
+                {t('AetherPlay Control Center Overlay')}
               </h2>
               <p className="text-[11px] text-slate-300">
                 {activeGameTitle
-                  ? `Active Session: ${activeGameTitle}`
-                  : `Shortcut: ${settings.overlay.shortcut} or Guide Button`}
+                  ? tr(`Active Session: ${activeGameTitle}`, `Session active : ${activeGameTitle}`)
+                  : tr(
+                      `Shortcut: ${settings.overlay.shortcut} or Guide Button`,
+                      `Raccourci : ${settings.overlay.shortcut} ou bouton Guide`,
+                    )}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {OVERLAY_TABS.map((t) => {
-              const active = t.id === tab;
+            {OVERLAY_TABS.map((tabItem) => {
+              const active = tabItem.id === tab;
               return (
                 <button
-                  key={t.id}
+                  key={tabItem.id}
                   type="button"
                   data-controller-default={active ? 'true' : undefined}
                   onClick={() => {
                     audioEngine.playNavigate();
-                    setTab(t.id);
+                    setTab(tabItem.id);
                   }}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
                     active
@@ -216,8 +231,8 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                       : 'text-slate-300 border-white/5 bg-black/25 hover:text-white'
                   }`}
                 >
-                  {t.icon}
-                  <span className="hidden sm:inline">{t.label}</span>
+                  {tabItem.icon}
+                  <span className="hidden sm:inline">{t(tabItem.label)}</span>
                 </button>
               );
             })}
@@ -225,7 +240,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close Overlay"
+              aria-label={tr('Close Overlay', 'Fermer l’overlay')}
               className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
             >
               <X className="w-4 h-4" />
@@ -270,7 +285,10 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
 
           {tab === 'chat' && !currentUser && (
             <div className="py-16 text-center text-sm text-slate-300">
-              Sign in with an Aether Account on the Welcome Screen to open Friends &amp; Chat.
+              {tr(
+                'Sign in with an Aether Account on the Welcome Screen to open Friends & Chat.',
+                'Connectez-vous avec un compte Aether sur l’écran d’accueil pour ouvrir Amis et discussion.',
+              )}
             </div>
           )}
 
@@ -279,10 +297,13 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-white">
-                    Instant In-Game Capture
+                    {tr('Instant In-Game Capture', 'Capture instantanée en jeu')}
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Saved locally inside your encrypted app media folder
+                    {tr(
+                      'Saved locally inside your encrypted app media folder',
+                      'Enregistrée localement dans le dossier média chiffré de l’application',
+                    )}
                   </p>
                 </div>
                 <button
@@ -292,7 +313,11 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
                 >
                   <Camera className="w-4 h-4" />
-                  <span>{busy ? 'Capturing...' : 'Take Screenshot'}</span>
+                  <span>
+                    {busy
+                      ? tr('Capturing...', 'Capture...')
+                      : tr('Take Screenshot', 'Prendre une capture')}
+                  </span>
                 </button>
               </div>
 
@@ -300,7 +325,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                 <div className="rounded-2xl overflow-hidden border border-white/15 bg-black/50">
                   <img
                     src={lastCapture.dataUrl}
-                    alt="Captured screen"
+                    alt={tr('Captured screen', 'Écran capturé')}
                     className="w-full max-h-[360px] object-contain"
                   />
                   <p className="px-4 py-2 text-xs font-mono text-slate-300 border-t border-white/10">
@@ -309,7 +334,10 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                 </div>
               ) : (
                 <div className="p-14 rounded-2xl border border-dashed border-white/15 text-center text-xs text-slate-400">
-                  Click &quot;Take Screenshot&quot; to capture your active display.
+                  {tr(
+                    'Click "Take Screenshot" to capture your active display.',
+                    'Cliquez sur « Prendre une capture » pour capturer votre écran actif.',
+                  )}
                 </div>
               )}
             </div>
@@ -322,9 +350,11 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
           {tab === 'controls' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               <div className="p-5 rounded-2xl bg-black/35 border border-white/10 space-y-4">
-                <h3 className="text-sm font-semibold text-white">Quick Controls</h3>
+                <h3 className="text-sm font-semibold text-white">
+                  {tr('Quick Controls', 'Contrôles rapides')}
+                </h3>
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-300">Do Not Disturb</span>
+                  <span className="text-xs text-slate-300">{t('Do Not Disturb')}</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -336,12 +366,14 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                         : 'bg-white/10 border-white/15 text-white'
                     }`}
                   >
-                    {settings.doNotDisturb ? 'DND On' : 'DND Off'}
+                    {settings.doNotDisturb ? tr('DND On', 'NPD actif') : tr('DND Off', 'NPD inactif')}
                   </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-300">Launcher Music</span>
+                  <span className="text-xs text-slate-300">
+                    {tr('Launcher Music', 'Musique du lanceur')}
+                  </span>
                   <button
                     type="button"
                     onClick={() =>
@@ -352,12 +384,12 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                     {settings.soundEnabled ? (
                       <>
                         <Volume2 className="w-3.5 h-3.5" />
-                        <span>Unmuted</span>
+                        <span>{tr('Unmuted', 'Son activé')}</span>
                       </>
                     ) : (
                       <>
                         <VolumeX className="w-3.5 h-3.5" />
-                        <span>Muted</span>
+                        <span>{tr('Muted', 'Muet')}</span>
                       </>
                     )}
                   </button>
@@ -369,7 +401,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                     onClick={onClose}
                     className="flex-1 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-xs font-semibold text-[#06080D]"
                   >
-                    Resume
+                    {tr('Resume', 'Reprendre')}
                   </button>
                   {activeGameTitle && isElectronRuntime() && (
                     <button
@@ -378,7 +410,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-xs font-semibold text-rose-200"
                     >
                       <Power className="w-3.5 h-3.5" />
-                      <span>Force Quit Game</span>
+                      <span>{tr('Force Quit Game', 'Forcer l’arrêt du jeu')}</span>
                     </button>
                   )}
                 </div>
@@ -387,7 +419,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
               <div className="p-5 rounded-2xl bg-black/35 border border-white/10 space-y-3">
                 <div className="flex items-center gap-2">
                   <Trophy className="w-4 h-4 text-amber-400" />
-                  <h3 className="text-sm font-semibold text-white">Steam Trophies</h3>
+                  <h3 className="text-sm font-semibold text-white">{t('Steam Trophies')}</h3>
                 </div>
                 <form onSubmit={handleFetchTrophies} className="flex items-center gap-2">
                   <input
@@ -402,7 +434,7 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                     disabled={busy || !isElectronRuntime()}
                     className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 disabled:opacity-40 text-xs text-white"
                   >
-                    Load
+                    {tr('Load', 'Charger')}
                   </button>
                 </form>
 
@@ -410,14 +442,18 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
                   <div className="p-3 rounded-xl bg-black/40 border border-white/10 text-xs space-y-1">
                     <p className="font-semibold text-white">{trophies.gameName}</p>
                     <p className="text-slate-300 tabular-nums">
-                      Bronze {trophies.summary.bronze} · Silver {trophies.summary.silver}{' '}
-                      · Gold {trophies.summary.gold} · {trophies.summary.completionPct}%
+                      {tr(
+                        `Bronze ${trophies.summary.bronze} · Silver ${trophies.summary.silver} · Gold ${trophies.summary.gold} · ${trophies.summary.completionPct}%`,
+                        `Bronze ${trophies.summary.bronze} · Argent ${trophies.summary.silver} · Or ${trophies.summary.gold} · ${trophies.summary.completionPct}%`,
+                      )}
                     </p>
                   </div>
                 ) : (
                   <p className="text-xs text-slate-400">
-                    Enter a Steam AppID with your Steam Web API key configured to check
-                    real achievement progress in-game.
+                    {tr(
+                      'Enter a Steam AppID with your Steam Web API key configured to check real achievement progress in-game.',
+                      'Entrez un Steam AppID avec votre clé API Web Steam configurée pour consulter vos succès en jeu.',
+                    )}
                   </p>
                 )}
               </div>
@@ -431,15 +467,15 @@ export const OverlayWindow: React.FC<OverlayWindowProps> = ({
               <ControllerGlyph button="lb" layout={layout} />
               <span>/</span>
               <ControllerGlyph button="rb" layout={layout} />
-              <span>Switch Module</span>
+              <span>{tr('Switch Module', 'Changer de module')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="confirm" layout={layout} />
-              <span>Select</span>
+              <span>{t('Select')}</span>
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ControllerGlyph button="back" layout={layout} />
-              <span>Close Overlay</span>
+              <span>{tr('Close Overlay', 'Fermer l’overlay')}</span>
             </span>
           </div>
           <span className="hidden sm:inline text-slate-400 font-mono">

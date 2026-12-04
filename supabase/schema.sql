@@ -711,6 +711,12 @@ CREATE POLICY "party_groups_insert" ON public.party_groups
 FOR INSERT TO authenticated
 WITH CHECK (creator_id = auth.uid() AND public.is_caller_active());
 
+DROP POLICY IF EXISTS "party_groups_update" ON public.party_groups;
+CREATE POLICY "party_groups_update" ON public.party_groups
+FOR UPDATE TO authenticated
+USING (creator_id = auth.uid() AND public.is_caller_active())
+WITH CHECK (public.is_caller_active());
+
 DROP POLICY IF EXISTS "party_groups_delete" ON public.party_groups;
 CREATE POLICY "party_groups_delete" ON public.party_groups
 FOR DELETE TO authenticated

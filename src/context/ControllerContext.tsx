@@ -176,15 +176,31 @@ const ControllerContext = createContext<ControllerContextValue | null>(null);
 const FOCUSABLE_SELECTOR =
   'button:not(:disabled), [role="switch"]:not([aria-disabled="true"]), input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), select:not(:disabled), [data-focusable="true"]:not([aria-disabled="true"]), [data-controller-focusable="true"]';
 
+const controllerProfileCache = new Map<string, DetectedControllerProfile>();
+
+function getCachedControllerProfile(
+  id: string,
+  mapping: string,
+): DetectedControllerProfile {
+  const key = `${mapping}::${id}`;
+  let cached = controllerProfileCache.get(key);
+  if (!cached) {
+    cached = detectControllerProfile(id, mapping);
+    if (controllerProfileCache.size > 64) {
+      controllerProfileCache.clear();
+    }
+    controllerProfileCache.set(key, cached);
+  }
+  return cached;
+}
+
 function isElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
   if (el.closest('[data-controller-ignore="true"]')) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-    return false;
-  }
   const rect = el.getBoundingClientRect();
-  return rect.width > 2 && rect.height > 2;
+  if (rect.width <= 2 || rect.height <= 2) return false;
+  const style = window.getComputedStyle(el);
+  return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
 }
 
 function getFocusables(container: HTMLElement): HTMLElement[] {
@@ -193,21 +209,46 @@ function getFocusables(container: HTMLElement): HTMLElement[] {
   );
 }
 
+function getNumericZIndex(el: HTMLElement): number {
+  const raw =
+    typeof window !== 'undefined' && window.getComputedStyle
+      ? window.getComputedStyle(el).zIndex
+      : '0';
+  const parsed = Number.parseInt(raw || '0', 10);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 function getActiveScopeElement(): {
   scope: ControllerScopeName;
   el: HTMLElement;
 } | null {
-  const priority: ControllerScopeName[] = [
-    'vk',
-    'select-picker',
-    'profile-page',
-    'modal',
-    'overlay',
-    'welcome',
-    'account',
-    'launcher',
-  ];
-  for (const scope of priority) {
+  for (const topScope of ['vk', 'select-picker'] as const) {
+    const matches = document.querySelectorAll<HTMLElement>(
+      `[data-controller-scope="${topScope}"]`,
+    );
+    if (matches.length > 0) {
+      return { scope: topScope, el: matches[matches.length - 1] };
+    }
+  }
+
+  const layeredScopes: ControllerScopeName[] = ['profile-page', 'modal', 'overlay'];
+  let bestLayered: { scope: ControllerScopeName; el: HTMLElement; z: number } | null = null;
+  for (const scope of layeredScopes) {
+    const matches = document.querySelectorAll<HTMLElement>(
+      `[data-controller-scope="${scope}"]`,
+    );
+    for (const el of Array.from(matches)) {
+      const z = getNumericZIndex(el);
+      if (!bestLayered || z >= bestLayered.z) {
+        bestLayered = { scope, el, z };
+      }
+    }
+  }
+  if (bestLayered) {
+    return { scope: bestLayered.scope, el: bestLayered.el };
+  }
+
+  for (const scope of ['welcome', 'account', 'launcher'] as const) {
     const matches = document.querySelectorAll<HTMLElement>(
       `[data-controller-scope="${scope}"]`,
     );
@@ -216,6 +257,132 @@ function getActiveScopeElement(): {
     }
   }
   return null;
+}
+
+export type RightStickScrollAxis = 'x' | 'y';
+
+export function computeRightStickScrollDelta(
+  axisValue: number,
+  dtSec: number,
+  deadzone = 0.12,
+  maxSpeedPxPerSec = 860,
+): number {
+  const abs = Math.abs(axisValue);
+  if (abs <= deadzone) return 0;
+  const normalized = Math.min(1, (abs - deadzone) / (1 - deadzone));
+  const curved = Math.pow(normalized, 1.35);
+  return Math.sign(axisValue) * curved * maxSpeedPxPerSec * dtSec;
+}
+
+function isRightStickElementVisible(el: HTMLElement): boolean {
+  if (el.isConnected === false) return false;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 4 || rect.height <= 4) return false;
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+function canElementScrollInDirection(
+  el: HTMLElement,
+  axis: RightStickScrollAxis,
+  delta: number,
+): boolean {
+  if (!isRightStickElementVisible(el)) return false;
+  if (el.closest?.('[data-right-stick-ignore="true"]')) return false;
+  if (el.dataset?.rightStickScroll === 'off') return false;
+
+  const hasOverflowProp =
+    typeof window !== 'undefined' && typeof window.getComputedStyle === 'function';
+  const style = hasOverflowProp ? window.getComputedStyle(el) : null;
+  const overflowVal = style
+    ? axis === 'y'
+      ? style.overflowY
+      : style.overflowX
+    : '';
+  const classNameStr = typeof el.className === 'string' ? el.className : '';
+  const hasScrollClass =
+    el.dataset?.rightStickScroll === 'primary' ||
+    el.dataset?.rightStickScroll === 'true' ||
+    (axis === 'y'
+      ? /\boverflow-y-(auto|scroll)\b|\boverflow-(auto|scroll)\b/.test(classNameStr)
+      : /\boverflow-x-(auto|scroll)\b|\boverflow-(auto|scroll)\b/.test(classNameStr));
+
+  const overflowAllowed =
+    overflowVal === 'auto' ||
+    overflowVal === 'scroll' ||
+    overflowVal === 'overlay' ||
+    hasScrollClass;
+
+  if (!overflowAllowed) return false;
+
+  if (axis === 'y') {
+    const maxScroll = el.scrollHeight - el.clientHeight;
+    if (maxScroll <= 2) return false;
+    return delta > 0 ? el.scrollTop < maxScroll - 1 : el.scrollTop > 1;
+  }
+
+  const maxScroll = el.scrollWidth - el.clientWidth;
+  if (maxScroll <= 2) return false;
+  return delta > 0 ? el.scrollLeft < maxScroll - 1 : el.scrollLeft > 1;
+}
+
+export function findRightStickScrollTarget(
+  scopeEl: HTMLElement | null,
+  focusedEl: HTMLElement | null,
+  axis: RightStickScrollAxis,
+  delta: number,
+): HTMLElement | null {
+  if (!scopeEl || delta === 0) return null;
+  if (scopeEl.dataset?.rightStickScroll === 'off') return null;
+
+  const blocker = scopeEl.querySelector?.<HTMLElement>('[data-right-stick-scroll="off"]');
+  if (blocker && isRightStickElementVisible(blocker)) {
+    return null;
+  }
+
+  if (focusedEl && scopeEl.contains(focusedEl)) {
+    let cur: HTMLElement | null = focusedEl;
+    while (cur) {
+      if (canElementScrollInDirection(cur, axis, delta)) {
+        return cur;
+      }
+      if (cur === scopeEl) break;
+      cur = cur.parentElement;
+    }
+  }
+
+  const rawCandidates: HTMLElement[] = [];
+  if (typeof scopeEl.querySelectorAll === 'function') {
+    rawCandidates.push(
+      ...Array.from(
+        scopeEl.querySelectorAll<HTMLElement>(
+          '[data-right-stick-scroll="primary"], .launcher-scroll, [class*="overflow-"]',
+        ),
+      ),
+    );
+  }
+  if (!rawCandidates.includes(scopeEl)) {
+    rawCandidates.push(scopeEl);
+  }
+
+  let bestEl: HTMLElement | null = null;
+  let bestScore = -1;
+
+  for (const cand of rawCandidates) {
+    if (!canElementScrollInDirection(cand, axis, delta)) continue;
+    const rect = cand.getBoundingClientRect();
+    const isPrimary = cand.dataset?.rightStickScroll === 'primary';
+    const areaScore = rect.width * rect.height + (isPrimary ? 10_000_000 : 0);
+    if (areaScore > bestScore) {
+      bestScore = areaScore;
+      bestEl = cand;
+    }
+  }
+
+  return bestEl;
 }
 
 export type NavigationDirection = 'up' | 'down' | 'left' | 'right';
@@ -863,6 +1030,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     let rafId = 0;
     let preferredPadIndex: number | null = null;
     const prevButtonsByPad = new Map<number, boolean[]>();
+    const scratchButtonsByPad = new Map<number, boolean[]>();
     const lastEdgeAtByPad = new Map<number, number[]>();
     const lastGlobalBtnAt: Record<number, number> = {};
     let comboSelectStartLock = false;
@@ -871,47 +1039,111 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     let lastDirStepAt = 0;
     let lastCatTime = 0;
     let lastPollAt = 0;
+    let lastRightStickScrollAt = 0;
+    let lastPadActivityAt = performance.now();
+    let lastScopeSyncAt = 0;
     let lastGuideTriggerAt = -1000;
     let prevScopeKey = '';
     let lastPadSignature = '';
+
+    const fillNormalizedButtons = (
+      pad: Gamepad,
+      profile: DetectedControllerProfile,
+      targetMap: Map<number, boolean[]>,
+    ): boolean[] => {
+      let buf = targetMap.get(pad.index);
+      const len = pad.buttons.length;
+      if (!buf) {
+        buf = new Array<boolean>(len);
+        targetMap.set(pad.index, buf);
+      } else if (buf.length !== len) {
+        buf.length = len;
+      }
+      for (let i = 0; i < len; i += 1) {
+        buf[i] = normalizeStandardButtonPress(pad, i, profile);
+      }
+      return buf;
+    };
+
+    const commitPrevButtons = (padIndex: number, src: boolean[]) => {
+      let prev = prevButtonsByPad.get(padIndex);
+      if (!prev) {
+        prev = new Array<boolean>(src.length);
+        prevButtonsByPad.set(padIndex, prev);
+      } else if (prev.length !== src.length) {
+        prev.length = src.length;
+      }
+      for (let i = 0; i < src.length; i += 1) {
+        prev[i] = src[i];
+      }
+    };
 
     const scheduleNext = () => {
       if (disposed) return;
       window.clearTimeout(timerId);
       cancelAnimationFrame(rafId);
 
+      if (!gamepadConnectedRef.current && document.hidden) {
+        return;
+      }
+
       const inBackgroundGameStandby =
         standbyModeRef.current && !windowFocusedRef.current;
+      const isCaptureOrTester =
+        Boolean(captureActionRef.current) ||
+        liveMonitorEnabledRef.current ||
+        testerModeActiveRef.current;
+      const isPadIdle =
+        performance.now() - lastPadActivityAt > 1200 && !isCaptureOrTester;
 
       const delay = !gamepadConnectedRef.current
-        ? 1400
-        : inBackgroundGameStandby
-          ? 50
-          : standbyModeRef.current
-            ? 32
-            : 16;
+        ? 2500
+        : document.hidden && !inBackgroundGameStandby
+          ? 250
+          : inBackgroundGameStandby
+            ? 90
+            : !windowFocusedRef.current
+              ? 120
+              : standbyModeRef.current
+                ? 45
+                : isPadIdle
+                  ? 75
+                  : 0;
+
+      if (delay === 0) {
+        rafId = requestAnimationFrame(poll);
+        return;
+      }
 
       timerId = window.setTimeout(() => {
         if (disposed) return;
-        if (!gamepadConnectedRef.current || inBackgroundGameStandby) {
-          poll(performance.now());
-        } else {
-          rafId = requestAnimationFrame(poll);
-        }
+        poll(performance.now());
       }, delay);
     };
 
     const pickActivePad = (pads: (Gamepad | null)[]): Gamepad | null => {
-      const connected = pads.filter((p): p is Gamepad => Boolean(p && p.connected));
-      if (connected.length === 0) return null;
+      let firstConnected: Gamepad | null = null;
+      let firstStandard: Gamepad | null = null;
+      let preferredPad: Gamepad | null = null;
 
-      for (const candidate of connected) {
-        const prev = prevButtonsByPad.get(candidate.index) || [];
-        const candProfile = detectControllerProfile(candidate.id, candidate.mapping);
-        const hasNewButton = candidate.buttons.some((_b, idx) => {
+      for (const candidate of pads) {
+        if (!candidate || !candidate.connected) continue;
+        if (!firstConnected) firstConnected = candidate;
+        if (!firstStandard && candidate.mapping === 'standard') firstStandard = candidate;
+        if (preferredPadIndex !== null && candidate.index === preferredPadIndex) {
+          preferredPad = candidate;
+        }
+
+        const prev = prevButtonsByPad.get(candidate.index);
+        const candProfile = getCachedControllerProfile(candidate.id, candidate.mapping);
+        let hasNewButton = false;
+        for (let idx = 0; idx < candidate.buttons.length; idx += 1) {
           const down = normalizeStandardButtonPress(candidate, idx, candProfile);
-          return down && !prev[idx];
-        });
+          if (down && !(prev && prev[idx])) {
+            hasNewButton = true;
+            break;
+          }
+        }
         const hasLeftStick =
           Math.abs(candidate.axes[0] ?? 0) > 0.42 ||
           Math.abs(candidate.axes[1] ?? 0) > 0.42;
@@ -934,12 +1166,10 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      if (preferredPadIndex !== null) {
-        const same = connected.find((c) => c.index === preferredPadIndex);
-        if (same) return same;
-      }
+      if (!firstConnected) return null;
+      if (preferredPad) return preferredPad;
 
-      const stdPad = connected.find((c) => c.mapping === 'standard') || connected[0];
+      const stdPad = firstStandard || firstConnected;
       preferredPadIndex = stdPad.index;
       return stdPad;
     };
@@ -954,7 +1184,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!active) {
         setGamepadName(null);
         setPadButtonCount(17);
-        const fallbackProfile = detectControllerProfile('', 'standard');
+        const fallbackProfile = getCachedControllerProfile('', 'standard');
         detectedProfileRef.current = fallbackProfile;
         effectiveBindingsRef.current = resolveEffectiveBindings(
           fallbackProfile,
@@ -968,7 +1198,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
-      const nextProfile = detectControllerProfile(active.id, active.mapping);
+      const nextProfile = getCachedControllerProfile(active.id, active.mapping);
       detectedProfileRef.current = nextProfile;
       effectiveBindingsRef.current = resolveEffectiveBindings(
         nextProfile,
@@ -990,6 +1220,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       if (e?.type === 'gamepaddisconnected' && e.gamepad) {
         prevButtonsByPad.delete(e.gamepad.index);
+        scratchButtonsByPad.delete(e.gamepad.index);
         lastEdgeAtByPad.delete(e.gamepad.index);
         if (preferredPadIndex === e.gamepad.index) {
           preferredPadIndex = null;
@@ -1248,7 +1479,12 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
     const poll = (now: number) => {
       if (disposed) return;
 
-      const minStepMs = standbyModeRef.current ? 40 : 14;
+      if (!gamepadConnectedRef.current && document.hidden) {
+        emitRightStick(0, 0);
+        return;
+      }
+
+      const minStepMs = standbyModeRef.current ? 40 : 2;
       if (gamepadConnectedRef.current && now - lastPollAt < minStepMs) {
         scheduleNext();
         return;
@@ -1271,24 +1507,73 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
 
-      const active = getActiveScopeElement();
-      syncScopeTransitions(active);
-
       const padProfile = detectedProfileRef.current;
       const bindings = effectiveBindingsRef.current;
       const prevButtons = prevButtonsByPad.get(pad.index) || [];
       const padEdgeTimes = lastEdgeAtByPad.get(pad.index) || [];
-      const pressedNow = pad.buttons.map((_, i) =>
-        normalizeStandardButtonPress(pad, i, padProfile),
-      );
+      const pressedNow = fillNormalizedButtons(pad, padProfile, scratchButtonsByPad);
+
+      const anyButtonDown = pressedNow.some(Boolean);
+      const anyButtonPrevDown = prevButtons.some(Boolean);
+      const leftX = pad.axes[0] ?? 0;
+      const leftY = pad.axes[1] ?? 0;
+      const rightX = pad.axes[2] ?? 0;
+      const rightY =
+        !padProfile.isStandardMapping &&
+        (padProfile.id === 'ds4' || padProfile.id === 'dualsense') &&
+        pad.axes.length >= 6
+          ? (pad.axes[5] ?? 0)
+          : (pad.axes[3] ?? 0);
+      const hasHatMotion =
+        (!padProfile.isStandardMapping &&
+          pad.axes.length >= 10 &&
+          decodeRawHatDirection(pad.axes[9]) !== null) ||
+        (!padProfile.isStandardMapping &&
+          pad.axes.length >= 8 &&
+          !(padProfile.id === 'ds4' || padProfile.id === 'dualsense') &&
+          (Math.abs(pad.axes[6] ?? 0) > 0.6 || Math.abs(pad.axes[7] ?? 0) > 0.6));
+      const hasStickMotion =
+        Math.abs(leftX) > 0.14 ||
+        Math.abs(leftY) > 0.14 ||
+        Math.abs(rightX) > 0.12 ||
+        Math.abs(rightY) > 0.12 ||
+        hasHatMotion;
+
+      if (
+        anyButtonDown ||
+        hasStickMotion ||
+        Boolean(captureActionRef.current) ||
+        liveMonitorEnabledRef.current ||
+        testerModeActiveRef.current
+      ) {
+        lastPadActivityAt = now;
+      }
+
+      const needsScopeSync =
+        anyButtonDown ||
+        anyButtonPrevDown ||
+        hasStickMotion ||
+        Boolean(captureActionRef.current) ||
+        liveMonitorEnabledRef.current ||
+        testerModeActiveRef.current ||
+        (!document.hidden && !standbyModeRef.current && now - lastScopeSyncAt >= 1000);
+
+      if (!needsScopeSync) {
+        emitRightStick(0, 0);
+        lastDir = null;
+        lastRightStickScrollAt = 0;
+        scheduleNext();
+        return;
+      }
+
+      lastScopeSyncAt = now;
+      const active = getActiveScopeElement();
+      syncScopeTransitions(active);
 
       for (const p of pads) {
         if (p && p.connected && p.index !== pad.index) {
-          const otherProfile = detectControllerProfile(p.id, p.mapping);
-          prevButtonsByPad.set(
-            p.index,
-            p.buttons.map((_, i) => normalizeStandardButtonPress(p, i, otherProfile)),
-          );
+          const otherProfile = getCachedControllerProfile(p.id, p.mapping);
+          fillNormalizedButtons(p, otherProfile, prevButtonsByPad);
         }
       }
 
@@ -1307,7 +1592,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       if (capturingFor) {
         emitRightStick(0, 0);
         const capturedIndex = pressedNow.findIndex((down, i) => down && !prevButtons[i]);
-        prevButtonsByPad.set(pad.index, pressedNow);
+        commitPrevButtons(pad.index, pressedNow);
         if (capturedIndex >= 0) {
           captureActionRef.current = null;
           awaitCaptureReleaseRef.current = true;
@@ -1346,7 +1631,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (awaitCaptureReleaseRef.current) {
         if (pressedNow.some(Boolean)) {
-          prevButtonsByPad.set(pad.index, pressedNow);
+          commitPrevButtons(pad.index, pressedNow);
           scheduleNext();
           return;
         }
@@ -1355,7 +1640,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (testerModeActiveRef.current) {
         emitRightStick(0, 0);
-        prevButtonsByPad.set(pad.index, pressedNow);
+        commitPrevButtons(pad.index, pressedNow);
         scheduleNext();
         return;
       }
@@ -1410,41 +1695,72 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         audioEngine.playNotification();
         pulseConfirm();
         globalShortcutsRef.current.onGuide?.();
-        prevButtonsByPad.set(pad.index, pressedNow);
+        commitPrevButtons(pad.index, pressedNow);
         scheduleNext();
         return;
       }
 
       if (standbyModeRef.current && !windowFocusedRef.current) {
         emitRightStick(0, 0);
-        prevButtonsByPad.set(pad.index, pressedNow);
+        lastRightStickScrollAt = 0;
+        commitPrevButtons(pad.index, pressedNow);
         scheduleNext();
         return;
       }
 
-      const leftX = pad.axes[0] ?? 0;
-      const leftY = pad.axes[1] ?? 0;
-      const rightX = pad.axes[2] ?? 0;
-      const rightY =
-        !padProfile.isStandardMapping &&
-        (padProfile.id === 'ds4' || padProfile.id === 'dualsense') &&
-        pad.axes.length >= 6
-          ? (pad.axes[5] ?? 0)
-          : (pad.axes[3] ?? 0);
+      const canEmitRightStick =
+        !standbyModeRef.current && windowFocusedRef.current && active?.scope !== 'vk';
 
-      if (
-        !standbyModeRef.current &&
-        ((active?.scope === 'launcher' && launcherZoneRef.current === 'carousel') ||
-          active?.scope === 'modal' ||
-          active?.scope === 'overlay' ||
-          active?.scope === 'profile-page')
-      ) {
-        emitRightStick(
-          applyStickDeadzone(rightX, 0.08),
-          applyStickDeadzone(rightY, 0.08),
-        );
+      if (canEmitRightStick) {
+        const deadRightX = applyStickDeadzone(rightX, 0.08);
+        const deadRightY = applyStickDeadzone(rightY, 0.08);
+        emitRightStick(deadRightX, deadRightY);
+
+        const dtSec =
+          lastRightStickScrollAt > 0
+            ? Math.min(0.05, Math.max(0.004, (now - lastRightStickScrollAt) / 1000))
+            : 1 / 60;
+        const rawDeltaY = computeRightStickScrollDelta(rightY, dtSec);
+        const rawDeltaX = computeRightStickScrollDelta(rightX, dtSec);
+
+        const allowLauncherAutoScroll =
+          active?.scope !== 'launcher' || launcherZoneRef.current !== 'carousel';
+
+        if (active?.el && allowLauncherAutoScroll && (rawDeltaY !== 0 || rawDeltaX !== 0)) {
+          lastRightStickScrollAt = now;
+          let scrolledVertically = false;
+          if (rawDeltaY !== 0) {
+            const targetY = findRightStickScrollTarget(
+              active.el,
+              focusedElRef.current,
+              'y',
+              rawDeltaY,
+            );
+            if (targetY) {
+              targetY.scrollTop += rawDeltaY;
+              scrolledVertically = true;
+            }
+          }
+          if (
+            rawDeltaX !== 0 &&
+            (!scrolledVertically || Math.abs(rightX) >= Math.abs(rightY) * 0.55)
+          ) {
+            const targetX = findRightStickScrollTarget(
+              active.el,
+              focusedElRef.current,
+              'x',
+              rawDeltaX,
+            );
+            if (targetX) {
+              targetX.scrollLeft += rawDeltaX;
+            }
+          }
+        } else {
+          lastRightStickScrollAt = 0;
+        }
       } else {
         emitRightStick(0, 0);
+        lastRightStickScrollAt = 0;
       }
 
       let dir: NavigationDirection | null = null;
@@ -1515,7 +1831,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
           pulseConfirm();
           handlersRef.current.welcome?.onAnyButton?.();
         }
-        prevButtonsByPad.set(pad.index, pressedNow);
+        commitPrevButtons(pad.index, pressedNow);
         scheduleNext();
         return;
       }
@@ -1716,12 +2032,19 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      prevButtonsByPad.set(pad.index, pressedNow);
+      commitPrevButtons(pad.index, pressedNow);
       scheduleNext();
+    };
+
+    const onVisibilityChange = () => {
+      if (!document.hidden && !disposed) {
+        scheduleNext();
+      }
     };
 
     window.addEventListener('gamepadconnected', updateGamepadStatus);
     window.addEventListener('gamepaddisconnected', updateGamepadStatus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     updateGamepadStatus();
     scheduleNext();
 
@@ -1732,6 +2055,7 @@ export const ControllerProvider: React.FC<{ children: React.ReactNode }> = ({
       emitRightStick(0, 0);
       window.removeEventListener('gamepadconnected', updateGamepadStatus);
       window.removeEventListener('gamepaddisconnected', updateGamepadStatus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [
     activateFocusedElement,

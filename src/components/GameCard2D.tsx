@@ -3,6 +3,7 @@ import { Gamepad2, Play } from 'lucide-react';
 import { ExeGame, ThemeId } from '../types/launcher';
 import { CONSOLE_THEMES } from '../utils/themes';
 import { useController } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 
 export interface GameCard2DProps {
   game: ExeGame;
@@ -47,27 +48,13 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
     useController();
   const carouselStickActive =
     activeScope === 'launcher' && launcherZone === 'carousel';
-
-  const [reducedMotion, setReducedMotion] = useState(() =>
-    typeof window !== 'undefined'
-      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
-      : false,
-  );
+  const carouselStickActiveRef = useRef(carouselStickActive);
+  carouselStickActiveRef.current = carouselStickActive;
 
   const stickTargetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const currentTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const rafRef = useRef<number | null>(null);
   const lastFrameTimeRef = useRef<number>(0);
-
-  const allowAmbientFloat = !reducedMotion;
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setReducedMotion(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
 
   const applyTiltDom = useCallback(
     (nx: number, ny: number, elevated: boolean) => {
@@ -77,7 +64,7 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
 
       if (tiltStageRef.current) {
         tiltStageRef.current.style.transform = elevated
-          ? `perspective(1050px) rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`
+          ? `rotateX(${rotX.toFixed(3)}deg) rotateY(${rotY.toFixed(3)}deg)`
           : 'none';
       }
       if (coverLayerRef.current) {
@@ -86,17 +73,24 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
           : 'none';
       }
       if (sheenRef.current) {
-        sheenRef.current.style.transform = `translate3d(${(-nx * 24).toFixed(2)}%, ${(-ny * 24).toFixed(2)}%, 0)`;
-        sheenRef.current.style.opacity = elevated ? (0.08 + mag * 0.6).toFixed(3) : '0';
+        const sx = elevated ? (-nx * 12).toFixed(2) : '0';
+        const sy = elevated ? (-ny * 12 - (1 - mag) * 4).toFixed(2) : '-4';
+        sheenRef.current.style.transform = `translate3d(${sx}%, ${sy}%, 0)`;
+        sheenRef.current.style.opacity = elevated
+          ? (0.36 + mag * 0.44).toFixed(3)
+          : '0';
       }
       if (ringRef.current) {
-        ringRef.current.style.transform = elevated
-          ? `translate3d(0, 0, ${(2 + mag * 2).toFixed(2)}px)`
-          : 'none';
+        const rx = elevated ? (-nx * 28).toFixed(2) : '0';
+        const ry = elevated ? (-ny * 28).toFixed(2) : '0';
+        ringRef.current.style.transform = `translate3d(${rx}%, ${ry}%, 0)`;
+        ringRef.current.style.opacity = elevated
+          ? (0.45 + mag * 0.55).toFixed(3)
+          : '0';
       }
       if (badgeLayerRef.current) {
         badgeLayerRef.current.style.transform = elevated
-          ? `translate3d(${(nx * 5).toFixed(2)}px, ${(ny * 5).toFixed(2)}px, ${(18 + mag * 8).toFixed(2)}px)`
+          ? `translate3d(${(nx * 5).toFixed(2)}px, ${(ny * 5).toFixed(2)}px, 0)`
           : 'none';
       }
     },
@@ -121,7 +115,7 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
       }
 
       const prev = lastFrameTimeRef.current || now;
-      const dt = Math.min(0.05, Math.max(0.004, (now - prev) / 1000));
+      const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
       lastFrameTimeRef.current = now;
 
       const stick = stickTargetRef.current;
@@ -136,10 +130,6 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
       } else if (pointer.active) {
         targetX = pointer.x;
         targetY = pointer.y;
-      } else if (allowAmbientFloat) {
-        const t = now * 0.0011;
-        targetX = Math.sin(t) * 0.16;
-        targetY = Math.cos(t * 0.82) * 0.11;
       }
 
       const alpha = 1 - Math.exp(-15 * dt);
@@ -148,9 +138,8 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
       curr.y += (targetY - curr.y) * alpha;
 
       const settled =
-        !allowAmbientFloat &&
-        Math.abs(targetX) < 0.001 &&
-        Math.abs(targetY) < 0.001 &&
+        !hasStick &&
+        !pointer.active &&
         Math.abs(curr.x) < 0.0015 &&
         Math.abs(curr.y) < 0.0015;
 
@@ -167,18 +156,35 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
     };
 
     rafRef.current = requestAnimationFrame(step);
-  }, [allowAmbientFloat, applyTiltDom, pointerTargetRef, stopLoop]);
+  }, [applyTiltDom, pointerTargetRef, stopLoop]);
+
+  useEffect(() => {
+    if (!carouselStickActive) {
+      stickTargetRef.current = { x: 0, y: 0 };
+      if (
+        Math.abs(currentTiltRef.current.x) > 0.0015 ||
+        Math.abs(currentTiltRef.current.y) > 0.0015
+      ) {
+        startTiltLoop();
+      }
+    } else {
+      const s = rightStickRef.current;
+      if (Math.abs(s.x) > 0.001 || Math.abs(s.y) > 0.001) {
+        stickTargetRef.current = { x: s.x, y: s.y };
+        startTiltLoop();
+      }
+    }
+  }, [carouselStickActive, rightStickRef, startTiltLoop]);
 
   useEffect(() => {
     startLoopRef.current = startTiltLoop;
-    const initialStick = carouselStickActive
+    const initialStick = carouselStickActiveRef.current
       ? rightStickRef.current
       : { x: 0, y: 0 };
     stickTargetRef.current = { x: initialStick.x, y: initialStick.y };
     applyTiltDom(currentTiltRef.current.x, currentTiltRef.current.y, true);
 
     if (
-      allowAmbientFloat ||
       Math.abs(initialStick.x) > 0.001 ||
       Math.abs(initialStick.y) > 0.001 ||
       pointerTargetRef.current.active
@@ -187,14 +193,31 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
     }
 
     const unsubscribe = subscribeRightStick((sx, sy) => {
-      stickTargetRef.current = carouselStickActive
+      const nextStick = carouselStickActiveRef.current
         ? { x: sx, y: sy }
         : { x: 0, y: 0 };
-      startTiltLoop();
+      const changed =
+        Math.abs(nextStick.x - stickTargetRef.current.x) > 0.001 ||
+        Math.abs(nextStick.y - stickTargetRef.current.y) > 0.001;
+      stickTargetRef.current = nextStick;
+      if (
+        changed ||
+        Math.abs(nextStick.x) > 0.001 ||
+        Math.abs(nextStick.y) > 0.001 ||
+        Math.abs(currentTiltRef.current.x) > 0.0015 ||
+        Math.abs(currentTiltRef.current.y) > 0.0015
+      ) {
+        startTiltLoop();
+      }
     });
 
     const onVisibilityChange = () => {
-      if (!document.hidden) {
+      if (
+        !document.hidden &&
+        (pointerTargetRef.current.active ||
+          Math.abs(stickTargetRef.current.x) > 0.001 ||
+          Math.abs(stickTargetRef.current.y) > 0.001)
+      ) {
         startTiltLoop();
       }
     };
@@ -211,9 +234,7 @@ const SelectedCardTiltRig: React.FC<TiltDomRefs> = ({
       applyTiltDom(0, 0, false);
     };
   }, [
-    allowAmbientFloat,
     applyTiltDom,
-    carouselStickActive,
     pointerTargetRef,
     rightStickRef,
     startLoopRef,
@@ -237,20 +258,22 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
   onSelectIndex,
   onLaunch,
 }) => {
+  const { t, tr } = useLanguage();
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
   const coverSrc = game.coverUrl || game.cover || game.boxArt || '';
   const [imgFailed, setImgFailed] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const [switchPulse, setSwitchPulse] = useState<{ key: number; dir: 1 | -1 } | null>(
-    null,
-  );
 
   const prevSelectedRef = useRef(isSelected);
   const tiltStageRef = useRef<HTMLDivElement | null>(null);
+  const switchStageRef = useRef<HTMLDivElement | null>(null);
+  const sheenOnceRef = useRef<HTMLDivElement | null>(null);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const sheenRef = useRef<HTMLDivElement | null>(null);
   const badgeLayerRef = useRef<HTMLDivElement | null>(null);
   const coverLayerRef = useRef<HTMLDivElement | null>(null);
+  const switchAnimRef = useRef<Animation | null>(null);
+  const sheenAnimRef = useRef<Animation | null>(null);
   const pointerTargetRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -265,36 +288,117 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
   }, [coverSrc]);
 
   useEffect(() => {
-    if (isSelected && !prevSelectedRef.current && !gameRunning) {
-      setSwitchPulse((prev) => ({
-        key: (prev?.key ?? 0) + 1,
-        dir: navDirection,
-      }));
-    } else if (!isSelected && switchPulse !== null) {
-      setSwitchPulse(null);
-    }
+    const wasSelected = prevSelectedRef.current;
     prevSelectedRef.current = isSelected;
-  }, [gameRunning, isSelected, navDirection, switchPulse]);
+
+    if (!isSelected || gameRunning) {
+      try {
+        switchAnimRef.current?.cancel();
+      } catch {
+      }
+      switchAnimRef.current = null;
+      try {
+        sheenAnimRef.current?.cancel();
+      } catch {
+      }
+      sheenAnimRef.current = null;
+      return;
+    }
+
+    if (!wasSelected) {
+      const switchEl = switchStageRef.current;
+      if (switchEl && typeof switchEl.animate === 'function') {
+        try {
+          switchAnimRef.current?.cancel();
+        } catch {
+        }
+        const yawStart = navDirection >= 0 ? 11 : -11;
+        const yawOvershoot = navDirection >= 0 ? -2.6 : 2.6;
+        const xStart = navDirection >= 0 ? 18 : -18;
+        const anim = switchEl.animate(
+          [
+            {
+              transform: `rotateY(${yawStart}deg) rotateX(2.5deg) translate3d(${xStart}px, 0, -24px) scale3d(0.955, 0.955, 1)`,
+            },
+            {
+              transform: `rotateY(${yawOvershoot}deg) rotateX(-0.8deg) translate3d(0, -2px, 14px) scale3d(1.018, 1.018, 1)`,
+              offset: 0.48,
+            },
+            {
+              transform: 'rotateY(0deg) rotateX(0deg) translate3d(0, 0, 0) scale3d(1, 1, 1)',
+            },
+          ],
+          {
+            duration: 460,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            fill: 'none',
+          },
+        );
+        switchAnimRef.current = anim;
+        anim.onfinish = () => {
+          if (switchAnimRef.current === anim) {
+            switchAnimRef.current = null;
+          }
+        };
+      }
+
+      const sheenEl = sheenOnceRef.current;
+      if (sheenEl && typeof sheenEl.animate === 'function') {
+        try {
+          sheenAnimRef.current?.cancel();
+        } catch {
+        }
+        const sheenAnim = sheenEl.animate(
+          [
+            { opacity: 0, transform: 'translate3d(-145%, 0, 0) skewX(-22deg)' },
+            { opacity: 1, offset: 0.18 },
+            { opacity: 0.9, offset: 0.82 },
+            { opacity: 0, transform: 'translate3d(245%, 0, 0) skewX(-22deg)' },
+          ],
+          {
+            duration: 780,
+            easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+            fill: 'forwards',
+          },
+        );
+        sheenAnimRef.current = sheenAnim;
+        sheenAnim.onfinish = () => {
+          if (sheenAnimRef.current === sheenAnim) {
+            sheenAnimRef.current = null;
+          }
+        };
+      }
+    }
+  }, [gameRunning, isSelected, navDirection]);
 
   const activeHighlight = isSelected || hovered;
   const sourceLabel =
-    game.source === 'steam' ? 'Steam' : game.source === 'epic' ? 'Epic' : 'PC';
+    game.source === 'steam'
+      ? 'Steam'
+      : game.source === 'epic'
+        ? 'Epic'
+        : game.source === 'ps3'
+          ? 'PS3'
+          : game.source === 'ps2'
+            ? 'PS2'
+            : 'PC';
 
   const clampedOffset = Math.max(-2, Math.min(2, visualOffset));
   const absOffset = Math.abs(clampedOffset);
 
-  // Keep the 3rd+ cards on both sides (|offset| >= 2) strictly upright and vertically centered
-  // so they never skew, drop off-axis, or detach from their frame edges.
-  let cardTransform = 'scale3d(0.88, 0.88, 1) translate3d(0, 0, 0)';
+  // Use identical transform-function order across all card slots so GPU interpolation never falls back to matrix decomposition
+  let cardTransform =
+    'perspective(1200px) rotateY(0deg) translate3d(0, 0, 0) scale3d(0.88, 0.88, 1)';
   if (isSelected) {
-    cardTransform = 'scale3d(1.09, 1.09, 1) translate3d(0, -6px, 0)';
+    cardTransform =
+      'perspective(1200px) rotateY(0deg) translate3d(0, -6px, 0) scale3d(1.09, 1.09, 1)';
   } else if (absOffset === 1) {
     const gentleYaw = -clampedOffset * (hovered ? 2.5 : 5);
     const neighborScale = hovered ? 0.98 : 0.93;
-    cardTransform = `perspective(1200px) rotateY(${gentleYaw.toFixed(1)}deg) scale3d(${neighborScale}, ${neighborScale}, 1) translate3d(0, 0, 0)`;
+    cardTransform = `perspective(1200px) rotateY(${gentleYaw.toFixed(1)}deg) translate3d(0, 0, 0) scale3d(${neighborScale}, ${neighborScale}, 1)`;
   } else {
     const outerScale = hovered ? 0.95 : 0.88;
-    cardTransform = `scale3d(${outerScale}, ${outerScale}, 1) translate3d(0, 0, 0)`;
+    cardTransform = `perspective(1200px) rotateY(0deg) translate3d(0, 0, 0) scale3d(${outerScale}, ${outerScale}, 1)`;
   }
 
   const cardZIndex = isSelected ? 20 : hovered ? 12 : Math.max(1, 5 - absOffset);
@@ -354,7 +458,7 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
         transform: cardTransform,
         zIndex: cardZIndex,
       }}
-      className="group relative shrink-0 w-[205px] sm:w-[235px] lg:w-[258px] aspect-[2/3] cursor-pointer select-none aether-card-transition focus:outline-none"
+      className="group relative shrink-0 w-[clamp(200px,min(14.2vw,28vh),400px)] aspect-[2/3] cursor-pointer select-none aether-card-transition focus:outline-none"
     >
       {canTilt && (
         <SelectedCardTiltRig
@@ -368,215 +472,206 @@ const GameCard2DInner: React.FC<GameCard2DProps> = ({
         />
       )}
 
+      {isSelected && !gameRunning && (
+        <div
+          aria-hidden="true"
+          className="aether-card-ambient-glow pointer-events-none absolute -inset-7 z-0 rounded-[42px] opacity-90 aether-opacity-transition"
+          style={{
+            background: `radial-gradient(circle at 50% 48%, ${theme.accentHex}54 0%, ${theme.secondaryHex}24 44%, transparent 72%)`,
+          }}
+        />
+      )}
+
       <div
-        ref={tiltStageRef}
-        className="relative w-full h-full"
+        className="relative z-10 w-full h-full"
         style={{
-          transformStyle: canTilt ? 'preserve-3d' : undefined,
-          willChange: canTilt ? 'transform' : undefined,
+          perspective: canTilt ? '1050px' : undefined,
         }}
       >
         <div
-          key={switchPulse ? `switch-3d-${switchPulse.key}` : 'switch-3d-idle'}
-          onAnimationEnd={() => setSwitchPulse(null)}
-          className={`relative w-full h-full ${
-            switchPulse && canTilt
-              ? switchPulse.dir >= 0
-                ? 'aether-card-3d-switch-next'
-                : 'aether-card-3d-switch-prev'
-              : ''
-          }`}
+          ref={tiltStageRef}
+          className="relative w-full h-full"
           style={{
-            transformStyle: canTilt ? 'preserve-3d' : undefined,
-          }}
-        >
-        {isSelected && !gameRunning && (
-          <div
-            aria-hidden="true"
-            className="aether-card-ambient-glow pointer-events-none absolute -inset-7 rounded-[42px] opacity-90 aether-opacity-transition"
-            style={{
-              transform: 'translate3d(0, 0, -20px)',
-              background: `radial-gradient(circle at 50% 48%, ${theme.accentHex}4a 0%, ${theme.secondaryHex}20 42%, transparent 72%)`,
-            }}
-          />
-        )}
-
-        <div
-          className="relative w-full h-full rounded-[24px] p-[2px] bg-[#0B101B]"
-          style={{
-            transformStyle: canTilt ? 'preserve-3d' : undefined,
-            boxShadow:
-              activeHighlight && !gameRunning
-                ? `0 22px 46px -14px rgba(0, 0, 0, 0.88), 0 0 24px ${theme.accentHex}44`
-                : '0 14px 32px -12px rgba(0, 0, 0, 0.72)',
+            willChange: canTilt ? 'transform' : undefined,
           }}
         >
           <div
-            ref={ringRef}
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 rounded-[24px] aether-opacity-transition ${
-              activeHighlight ? 'opacity-100' : 'opacity-25'
-            }`}
+            ref={switchStageRef}
+            className="relative w-full h-full"
             style={{
-              padding: '2px',
-              WebkitMask:
-                'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
-              WebkitMaskComposite: 'xor',
-              mask: 'linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0)',
-              maskComposite: 'exclude',
-              ...(activeHighlight
-                ? gameRunning
-                  ? { backgroundColor: theme.accentHex }
-                  : {
-                      backgroundImage: `linear-gradient(125deg, ${theme.accentHex}, #ffffff, ${theme.secondaryHex}, ${theme.accentHex})`,
-                    }
-                : { backgroundColor: 'rgba(255, 255, 255, 0.45)' }),
-            }}
-          />
-
-          <div
-            className="relative z-10 w-full h-full rounded-[22px] overflow-hidden bg-[#0B101B]"
-            style={{
-              transform: canTilt ? 'translate3d(0, 0, 6px)' : undefined,
-              transformStyle: canTilt ? 'preserve-3d' : undefined,
+              willChange: canTilt ? 'transform' : undefined,
             }}
           >
-            <div ref={coverLayerRef} className="w-full h-full">
-              {coverSrc && !imgFailed ? (
-                <img
-                  src={coverSrc}
-                  alt={game.title}
-                  draggable={false}
-                  loading={eagerImage ? 'eager' : 'lazy'}
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={() => setImgFailed(true)}
-                  className="w-full h-full object-cover object-center transition-transform duration-300 ease-out"
-                  style={{
-                    transform: isSelected
-                      ? hovered
-                        ? 'scale3d(1.03, 1.03, 1)'
-                        : 'scale3d(1.01, 1.01, 1)'
-                      : 'scale3d(1, 1, 1)',
-                  }}
-                />
-              ) : (
-                <div
-                  className="w-full h-full flex flex-col items-center justify-center p-5 text-center relative overflow-hidden"
-                  style={{
-                    background: `linear-gradient(155deg, ${theme.bgBaseHex} 0%, #141C2E 52%, #070A12 100%)`,
-                  }}
-                >
+            <div
+              className="relative w-full h-full rounded-[24px] p-[2px] bg-[#0B101B]"
+              style={{
+                boxShadow:
+                  activeHighlight && !gameRunning
+                    ? `0 22px 46px -14px rgba(0, 0, 0, 0.88), 0 0 26px ${theme.accentHex}48`
+                    : '0 14px 32px -12px rgba(0, 0, 0, 0.72)',
+              }}
+            >
+              {/* Maskless 2px bezel outline layer: opaque cover inner surface masks the center naturally on AMD & NVIDIA */}
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 z-0 rounded-[24px] overflow-hidden aether-opacity-transition ${
+                  activeHighlight ? 'opacity-100' : 'opacity-45'
+                }`}
+                style={{
+                  background: activeHighlight
+                    ? gameRunning
+                      ? theme.accentHex
+                      : `linear-gradient(135deg, ${theme.accentHex}dd 0%, rgba(255,255,255,0.42) 50%, ${theme.secondaryHex}dd 100%)`
+                    : 'rgba(255, 255, 255, 0.24)',
+                }}
+              >
+                {activeHighlight && !gameRunning && (
                   <div
-                    aria-hidden="true"
-                    className="absolute inset-0 opacity-35"
+                    className="aether-card-outline-shine"
                     style={{
-                      background: `radial-gradient(circle at 50% 35%, ${theme.accentHex}40, transparent 68%)`,
+                      background: `conic-gradient(from 0deg, transparent 0deg, ${theme.accentHex} 24deg, rgba(255,255,255,0.98) 44deg, ${theme.secondaryHex} 64deg, transparent 90deg, transparent 180deg, ${theme.accentHex} 204deg, rgba(255,255,255,0.92) 224deg, ${theme.secondaryHex} 244deg, transparent 270deg, transparent 360deg)`,
                     }}
                   />
-                  <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mb-4">
-                    <Gamepad2 className="w-7 h-7 text-slate-100" />
-                  </div>
-                  <p className="relative z-10 font-display text-base font-semibold text-white line-clamp-3 leading-snug">
-                    {game.title}
-                  </p>
-                  <span className="relative z-10 mt-2 text-[10px] font-mono uppercase tracking-widest text-slate-400">
-                    {sourceLabel}
-                  </span>
+                )}
+                {canTilt && (
+                  <div
+                    ref={ringRef}
+                    className="pointer-events-none absolute -inset-[55%] will-change-transform"
+                    style={{
+                      opacity: 0.45,
+                      background: `radial-gradient(circle at 50% 50%, rgba(255,255,255,0.96) 0%, ${theme.accentHex}cc 34%, transparent 68%)`,
+                    }}
+                  />
+                )}
+              </div>
+
+              <div className="relative z-10 w-full h-full rounded-[22px] overflow-hidden bg-[#0B101B]">
+                <div ref={coverLayerRef} className="relative z-[1] w-full h-full">
+                  {coverSrc && !imgFailed ? (
+                    <img
+                      src={coverSrc}
+                      alt={game.title}
+                      draggable={false}
+                      loading={eagerImage ? 'eager' : 'lazy'}
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={() => setImgFailed(true)}
+                      className="w-full h-full object-cover object-center transition-transform duration-300 ease-out"
+                      style={{
+                        transform: isSelected
+                          ? hovered
+                            ? 'scale3d(1.03, 1.03, 1)'
+                            : 'scale3d(1.01, 1.01, 1)'
+                          : 'scale3d(1, 1, 1)',
+                      }}
+                    />
+                  ) : (
+                    <div
+                      className="w-full h-full flex flex-col items-center justify-center p-5 text-center relative overflow-hidden"
+                      style={{
+                        background: `linear-gradient(155deg, ${theme.bgBaseHex} 0%, #141C2E 52%, #070A12 100%)`,
+                      }}
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 opacity-35"
+                        style={{
+                          background: `radial-gradient(circle at 50% 35%, ${theme.accentHex}40, transparent 68%)`,
+                        }}
+                      />
+                      <div className="relative z-10 w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center mb-4">
+                        <Gamepad2 className="w-7 h-7 text-slate-100" />
+                      </div>
+                      <p className="relative z-10 font-display text-base font-semibold text-white line-clamp-3 leading-snug">
+                        {game.title}
+                      </p>
+                      <span className="relative z-10 mt-2 text-[10px] font-mono uppercase tracking-widest text-slate-400">
+                        {sourceLabel}
+                      </span>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
 
-            {/* Internal opaque-card dimming overlay: keeps unselected cards solid without letting background bleed through */}
-            {!isSelected && (
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-0 bg-[#06080D] aether-opacity-transition ${
-                  hovered ? 'opacity-10' : 'opacity-28'
-                }`}
-              />
-            )}
+                {/* Internal opaque-card dimming overlay: keeps unselected cards solid without letting background bleed through */}
+                {!isSelected && (
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 z-[5] bg-[#06080D] aether-opacity-transition ${
+                      hovered ? 'opacity-10' : 'opacity-28'
+                    }`}
+                  />
+                )}
 
-            {canTilt && (
-              <div
-                ref={sheenRef}
-                aria-hidden="true"
-                className="pointer-events-none absolute -inset-[45%] will-change-transform"
-                style={{
-                  opacity: 0,
-                  background:
-                    'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.44) 0%, rgba(190,225,255,0.2) 26%, rgba(255,255,255,0.05) 48%, transparent 72%)',
-                  mixBlendMode: 'screen',
-                  transform: 'translate3d(0%, 0%, 0)',
-                }}
-              />
-            )}
+                {canTilt && (
+                  <div
+                    ref={sheenRef}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-[45%] z-[12] will-change-transform"
+                    style={{
+                      background:
+                        'radial-gradient(circle at 50% 50%, rgba(255,255,255,0.34) 0%, rgba(195,228,255,0.16) 28%, rgba(255,255,255,0.05) 52%, transparent 76%), linear-gradient(135deg, rgba(255,255,255,0.1) 0%, transparent 45%, rgba(255,255,255,0.06) 100%)',
+                    }}
+                  />
+                )}
 
-            {isSelected && !gameRunning && (
-              <div
-                key={`focus-sheen-${game.id}`}
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden"
-              >
                 <div
-                  className="aether-sheen-once absolute -inset-y-12 -left-1/2 w-1/2"
-                  style={{
-                    background:
-                      'linear-gradient(105deg, transparent 10%, rgba(255,255,255,0.26) 48%, rgba(255,255,255,0.06) 62%, transparent 90%)',
-                  }}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-[14] overflow-hidden"
+                >
+                  <div
+                    ref={sheenOnceRef}
+                    className="absolute -inset-y-12 -left-1/2 w-1/2 will-change-transform"
+                    style={{
+                      opacity: 0,
+                      background:
+                        'linear-gradient(105deg, transparent 10%, rgba(255,255,255,0.26) 48%, rgba(255,255,255,0.06) 62%, transparent 90%)',
+                    }}
+                  />
+                </div>
+
+                <div
+                  className={`pointer-events-none absolute inset-x-0 bottom-0 z-[15] h-28 bg-gradient-to-t from-black/90 via-black/45 to-transparent aether-opacity-transition ${
+                    activeHighlight ? 'opacity-100' : 'opacity-80'
+                  }`}
                 />
               </div>
-            )}
 
-            <div
-              className={`pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/90 via-black/45 to-transparent aether-opacity-transition ${
-                activeHighlight ? 'opacity-100' : 'opacity-80'
-              }`}
-            />
-          </div>
-
-          <div
-            ref={badgeLayerRef}
-            className="pointer-events-none absolute inset-x-[2px] bottom-[2px] z-20 p-3.5 flex items-end justify-between gap-2"
-            style={{
-              transform: canTilt ? 'translate3d(0, 0, 18px)' : undefined,
-            }}
-          >
-            <div className="min-w-0">
-              <span
-                className={`inline-block px-2 py-0.5 rounded-md border border-white/15 text-[10px] font-semibold uppercase tracking-wider text-slate-100 ${
-                  isSelected && !gameRunning
-                    ? 'bg-black/60 backdrop-blur-md'
-                    : 'bg-[#090D16]/90'
-                }`}
+              <div
+                ref={badgeLayerRef}
+                className="pointer-events-none absolute inset-x-[2px] bottom-[2px] z-20 p-3.5 flex items-end justify-between gap-2"
               >
-                {sourceLabel}
-              </span>
-              {!coverSrc || imgFailed ? null : (
-                <p className="mt-1 text-xs font-semibold text-white truncate drop-shadow">
-                  {game.title}
-                </p>
-              )}
+                <div className="min-w-0">
+                  <span className="inline-block px-2 py-0.5 rounded-md border border-white/15 bg-[#090D16]/85 text-[10px] font-semibold uppercase tracking-wider text-slate-100">
+                    {sourceLabel}
+                  </span>
+                  {!coverSrc || imgFailed ? null : (
+                    <p className="mt-1 text-xs font-semibold text-white truncate drop-shadow">
+                      {game.title}
+                    </p>
+                  )}
+                </div>
+
+                {isSelected && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onLaunch();
+                    }}
+                    aria-label={
+                      gameRunning
+                        ? tr(`Switch warning for ${game.title}`, `Avertissement de changement pour ${game.title}`)
+                        : `${t('Play')} ${game.title}`
+                    }
+                    className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#06080D] shadow-lg transition-transform active:scale-95"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{t('Play')}</span>
+                  </button>
+                )}
+              </div>
             </div>
-
-            {isSelected && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onLaunch();
-                }}
-                aria-label={
-                  gameRunning ? `Switch warning for ${game.title}` : `Play ${game.title}`
-                }
-                className="pointer-events-auto shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-[11px] font-semibold text-[#06080D] shadow-lg transition-transform active:scale-95"
-              >
-                <Play className="w-3 h-3 fill-current" />
-                <span>Play</span>
-              </button>
-            )}
           </div>
-        </div>
         </div>
       </div>
     </div>

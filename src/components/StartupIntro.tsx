@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useControllerScopeActions } from '../context/ControllerContext';
+import { useLanguage } from '../context/LanguageContext';
 import { ThemeId } from '../types/launcher';
 import { audioEngine } from '../utils/audioEngine';
 import { CONSOLE_THEMES } from '../utils/themes';
@@ -25,6 +26,7 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
   onRevealStart,
   onComplete,
 }) => {
+  const { tr } = useLanguage();
   const theme = CONSOLE_THEMES[themeId] || CONSOLE_THEMES['aether-white-gold'];
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [dissolving, setDissolving] = useState(false);
@@ -119,7 +121,7 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
     if (reducedMotion) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return;
 
     let disposed = false;
@@ -127,17 +129,64 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
     let width = 0;
     let height = 0;
     let dpr = 1;
+    let radialBloom: CanvasGradient | null = null;
+    let ribbonGrads: CanvasGradient[] = [];
+
+    const dotSpriteSize = 16;
+    const dotSpriteRadius = 6;
+    const spriteRadiusScale = dotSpriteSize / (dotSpriteRadius * 2);
+    const makeDotSprite = (color: string) => {
+      const sp = document.createElement('canvas');
+      sp.width = dotSpriteSize;
+      sp.height = dotSpriteSize;
+      const sctx = sp.getContext('2d');
+      if (sctx) {
+        sctx.fillStyle = color;
+        sctx.beginPath();
+        sctx.arc(dotSpriteSize / 2, dotSpriteSize / 2, dotSpriteRadius, 0, Math.PI * 2);
+        sctx.fill();
+      }
+      return sp;
+    };
+    const warmSprite = makeDotSprite(theme.accentHex);
+    const coolSprite = makeDotSprite('#BAE6FD');
+
+    const rebuildVisualCache = () => {
+      const cx = width * 0.5;
+      const cy = height * 0.47;
+      const glowRadius = Math.max(width, height) * 0.44;
+      const radial = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
+      radial.addColorStop(0, `${theme.accentHex}2E`);
+      radial.addColorStop(0.35, 'rgba(56, 189, 248, 0.14)');
+      radial.addColorStop(0.7, 'rgba(15, 23, 42, 0.08)');
+      radial.addColorStop(1, 'rgba(4, 6, 11, 0)');
+      radialBloom = radial;
+
+      ribbonGrads = [];
+      for (let r = 0; r < 2; r++) {
+        const baseY = height * (0.52 + r * 0.11);
+        const amp = height * (0.045 + r * 0.02);
+        const grad = ctx.createLinearGradient(0, baseY - amp, width, baseY + amp);
+        grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+        grad.addColorStop(0.5, r === 0 ? `${theme.accentHex}20` : 'rgba(56, 189, 248, 0.13)');
+        grad.addColorStop(1, 'rgba(4, 6, 11, 0)');
+        ribbonGrads.push(grad);
+      }
+    };
 
     const resize = () => {
-      dpr = Math.min(2, window.devicePixelRatio || 1);
-      width = window.innerWidth;
-      height = window.innerHeight;
+      width = Math.max(320, window.innerWidth);
+      height = Math.max(200, window.innerHeight);
+      const rawDpr = window.devicePixelRatio || 1;
+      const budgetScale = Math.sqrt((1920 * 1080) / Math.max(1, width * height));
+      dpr = Math.max(0.65, Math.min(1.5, rawDpr, budgetScale));
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      rebuildVisualCache();
     };
     resize();
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', resize, { passive: true });
 
     const motes: BokehMote[] = Array.from({ length: 48 }, () => ({
       angle: Math.random() * Math.PI * 2,
@@ -150,39 +199,41 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
     }));
 
     const startTime = performance.now();
+    let lastDrawAt = 0;
 
     const drawFrame = (now: number) => {
       if (disposed || document.hidden) {
         rafId = 0;
         return;
       }
+      if (lastDrawAt > 0 && now - lastDrawAt < 11.5) {
+        rafId = window.requestAnimationFrame(drawFrame);
+        return;
+      }
+      const dtScale = lastDrawAt > 0 ? Math.min(2.5, (now - lastDrawAt) / 16.667) : 1;
+      lastDrawAt = now;
+
       const elapsedSec = (now - startTime) / 1000;
       const cx = width * 0.5;
       const cy = height * 0.47;
-      const maxDim = Math.max(width, height);
 
       ctx.clearRect(0, 0, width, height);
 
       // Deep atmospheric horizon bloom behind the emblem
-      const glowRadius = maxDim * (0.34 + Math.min(0.12, elapsedSec * 0.035));
       const bloomIntensity = Math.min(1, elapsedSec / 1.15);
-      const radial = ctx.createRadialGradient(cx, cy, 0, cx, cy, glowRadius);
-      radial.addColorStop(0, `${theme.accentHex}${Math.round(bloomIntensity * 46).toString(16).padStart(2, '0')}`);
-      radial.addColorStop(0.35, `rgba(56, 189, 248, ${(0.14 * bloomIntensity).toFixed(3)})`);
-      radial.addColorStop(0.7, `rgba(15, 23, 42, ${(0.08 * bloomIntensity).toFixed(3)})`);
-      radial.addColorStop(1, 'rgba(4, 6, 11, 0)');
-      ctx.fillStyle = radial;
-      ctx.fillRect(0, 0, width, height);
+      if (radialBloom) {
+        ctx.globalAlpha = bloomIntensity;
+        ctx.fillStyle = radialBloom;
+        ctx.fillRect(0, 0, width, height);
+      }
 
-      // Two silky flowing PlayStation-style translucent light ribbons gliding gently
+      // Two silky flowing translucent light ribbons gliding gently
+      const ribbonAlpha = Math.min(1, elapsedSec / 1.4);
+      ctx.globalAlpha = ribbonAlpha;
       for (let r = 0; r < 2; r++) {
         ctx.beginPath();
         const baseY = height * (0.52 + r * 0.11);
         const amp = height * (0.045 + r * 0.02);
-        const grad = ctx.createLinearGradient(0, baseY - amp, width, baseY + amp);
-        grad.addColorStop(0, 'rgba(56, 189, 248, 0)');
-        grad.addColorStop(0.5, r === 0 ? `${theme.accentHex}20` : 'rgba(56, 189, 248, 0.13)');
-        grad.addColorStop(1, 'rgba(4, 6, 11, 0)');
 
         ctx.moveTo(0, height);
         for (let x = 0; x <= width; x += 40) {
@@ -193,17 +244,19 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
         }
         ctx.lineTo(width, height);
         ctx.closePath();
-        ctx.fillStyle = grad;
-        ctx.globalAlpha = Math.min(1, elapsedSec / 1.4);
-        ctx.fill();
+        if (ribbonGrads[r]) {
+          ctx.fillStyle = ribbonGrads[r];
+          ctx.fill();
+        }
       }
-      ctx.globalAlpha = 1;
 
       // Soft outward-drifting luminous dust motes
       const travelLimit = Math.hypot(width, height) * 0.56;
-      for (const m of motes) {
-        m.dist += m.speed;
-        m.twinklePhase += 0.028;
+      const introAlpha = Math.min(1, elapsedSec / 0.8);
+      for (let i = 0; i < motes.length; i += 1) {
+        const m = motes[i];
+        m.dist += m.speed * dtScale;
+        m.twinklePhase += 0.028 * dtScale;
         if (m.dist > travelLimit) {
           m.dist = 24 + Math.random() * 55;
           m.angle = Math.random() * Math.PI * 2;
@@ -212,26 +265,41 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
         const py = cy + Math.sin(m.angle) * m.dist * 0.82;
         const edgeFade = Math.min(1, (m.dist - 24) / 80) * (1 - Math.max(0, (m.dist - travelLimit * 0.72) / (travelLimit * 0.28)));
         const twinkle = 0.55 + 0.45 * Math.sin(m.twinklePhase);
-        const alpha = Math.max(0, m.alpha * edgeFade * twinkle * Math.min(1, elapsedSec / 0.8));
+        const alpha = Math.max(0, m.alpha * edgeFade * twinkle * introAlpha);
         if (alpha <= 0.005) continue;
 
-        ctx.beginPath();
-        ctx.arc(px, py, m.radius, 0, Math.PI * 2);
-        ctx.fillStyle = m.warm ? theme.accentHex : '#BAE6FD';
         ctx.globalAlpha = alpha;
-        ctx.fill();
+        const drawHalf = m.radius * spriteRadiusScale;
+        ctx.drawImage(m.warm ? warmSprite : coolSprite, px - drawHalf, py - drawHalf, drawHalf * 2, drawHalf * 2);
       }
       ctx.globalAlpha = 1;
 
       rafId = window.requestAnimationFrame(drawFrame);
     };
 
-    rafId = window.requestAnimationFrame(drawFrame);
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastDrawAt = 0;
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (!document.hidden) {
+      rafId = window.requestAnimationFrame(drawFrame);
+    }
 
     return () => {
       disposed = true;
       if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [reducedMotion, theme.accentHex]);
 
@@ -395,7 +463,7 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
               reducedMotion ? 'opacity-80' : 'aether-intro-subtitle'
             }`}
           >
-            Console Launcher
+            {tr('Console Launcher', 'Lanceur Console')}
           </p>
         </div>
       </div>
@@ -407,7 +475,7 @@ export const StartupIntro: React.FC<StartupIntroProps> = ({
         }`}
       >
         <span className="text-[11px] tracking-[0.18em] uppercase text-slate-400/55">
-          Press any button to continue
+          {tr('Press any button to continue', 'Appuyez sur n’importe quel bouton pour continuer')}
         </span>
       </div>
     </div>
